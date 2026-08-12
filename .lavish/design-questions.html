@@ -1,0 +1,706 @@
+<title>Master Design Decisions</title>
+<style>
+  :root {
+    --bg: #0d1117;
+    --surface: #161b22;
+    --card: #1c2128;
+    --border: #2d333b;
+    --text: #c9d1d9;
+    --text-dim: #768390;
+    --text-muted: #545d68;
+    --accent: #d4a04a;
+    --accent-dim: rgba(212, 160, 74, 0.12);
+    --blue: #539bf5;
+    --blue-dim: rgba(83, 155, 245, 0.10);
+    --green: #57ab5a;
+    --follow-border: #2d333b;
+    --mono: ui-monospace, 'SF Mono', Menlo, 'Cascadia Mono', monospace;
+    --sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+  }
+
+  @media (prefers-color-scheme: light) {
+    :root:not([data-theme="dark"]) {
+      --bg: #f6f8fa;
+      --surface: #ffffff;
+      --card: #ffffff;
+      --border: #d0d7de;
+      --text: #1f2328;
+      --text-dim: #59636e;
+      --text-muted: #8c959f;
+      --accent: #b08020;
+      --accent-dim: rgba(176, 128, 32, 0.08);
+      --blue: #0969da;
+      --blue-dim: rgba(9, 105, 218, 0.06);
+      --green: #1a7f37;
+      --follow-border: #d0d7de;
+    }
+  }
+
+  :root[data-theme="dark"] {
+    --bg: #0d1117;
+    --surface: #161b22;
+    --card: #1c2128;
+    --border: #2d333b;
+    --text: #c9d1d9;
+    --text-dim: #768390;
+    --text-muted: #545d68;
+    --accent: #d4a04a;
+    --accent-dim: rgba(212, 160, 74, 0.12);
+    --blue: #539bf5;
+    --blue-dim: rgba(83, 155, 245, 0.10);
+    --green: #57ab5a;
+    --follow-border: #2d333b;
+  }
+
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 15px;
+    line-height: 1.6;
+    padding: 3rem 1.5rem 6rem;
+  }
+
+  .container {
+    max-width: 740px;
+    margin: 0 auto;
+  }
+
+  header {
+    margin-bottom: 3rem;
+  }
+
+  header h1 {
+    font-family: var(--mono);
+    font-size: 1.1rem;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    color: var(--text-dim);
+    text-transform: uppercase;
+    margin-bottom: 0.5rem;
+  }
+
+  header p {
+    color: var(--text-dim);
+    font-size: 0.9rem;
+    max-width: 560px;
+    line-height: 1.5;
+  }
+
+  .context-block {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 1.25rem 1.5rem;
+    margin-bottom: 3rem;
+  }
+
+  .context-block h2 {
+    font-family: var(--mono);
+    font-size: 0.75rem;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+    margin-bottom: 0.75rem;
+  }
+
+  .context-block ul {
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+  }
+
+  .context-block li {
+    font-size: 0.88rem;
+    color: var(--text-dim);
+    padding-left: 1rem;
+    position: relative;
+  }
+
+  .context-block li::before {
+    content: '—';
+    position: absolute;
+    left: 0;
+    color: var(--text-muted);
+  }
+
+  .question-card {
+    margin-bottom: 2.5rem;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 2.5rem;
+  }
+
+  .question-card:last-child {
+    border-bottom: none;
+    margin-bottom: 0;
+  }
+
+  .q-header {
+    display: flex;
+    align-items: baseline;
+    gap: 0.75rem;
+    margin-bottom: 0.4rem;
+  }
+
+  .q-num {
+    font-family: var(--mono);
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--blue);
+    flex-shrink: 0;
+    letter-spacing: 0.02em;
+  }
+
+  .q-title {
+    font-size: 1.05rem;
+    font-weight: 600;
+    color: var(--text);
+    line-height: 1.35;
+  }
+
+  .q-context {
+    color: var(--text-dim);
+    font-size: 0.85rem;
+    margin-bottom: 1.25rem;
+    margin-left: 2.75rem;
+  }
+
+  .options {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    margin-left: 2.75rem;
+  }
+
+  .option {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 0.85rem 1rem;
+    cursor: default;
+  }
+
+  .option.recommended {
+    border-color: var(--accent);
+    background: var(--accent-dim);
+  }
+
+  .option-header {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin-bottom: 0.25rem;
+  }
+
+  .option-label {
+    font-family: var(--mono);
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: var(--text);
+    letter-spacing: 0.01em;
+  }
+
+  .rec-badge {
+    font-family: var(--mono);
+    font-size: 0.65rem;
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--accent);
+    background: transparent;
+    padding: 0.1rem 0.4rem;
+    border: 1px solid var(--accent);
+    border-radius: 3px;
+    line-height: 1.4;
+  }
+
+  .option-desc {
+    color: var(--text-dim);
+    font-size: 0.84rem;
+    line-height: 1.45;
+  }
+
+  .follow-ups {
+    margin-top: 0.5rem;
+    border-left: 2px solid var(--follow-border);
+    padding-left: 0.85rem;
+    margin-left: 0.25rem;
+  }
+
+  .follow-ups-label {
+    font-family: var(--mono);
+    font-size: 0.7rem;
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+    margin-bottom: 0.3rem;
+  }
+
+  .follow-up {
+    color: var(--text-dim);
+    font-size: 0.82rem;
+    line-height: 1.4;
+    margin-bottom: 0.2rem;
+  }
+
+  .follow-up::before {
+    content: '→ ';
+    color: var(--text-muted);
+  }
+
+  .divider {
+    width: 2rem;
+    height: 1px;
+    background: var(--border);
+    margin: 3rem auto;
+  }
+
+  .section-label {
+    font-family: var(--mono);
+    font-size: 0.75rem;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+    margin-bottom: 1.5rem;
+  }
+</style>
+
+<div class="container">
+  <header>
+    <h1>master · design decisions</h1>
+    <p>8 questions with follow-ups for each answer. The recommended option is marked. Follow-ups show what we'd need to decide next if that path is chosen.</p>
+  </header>
+
+  <div class="context-block">
+    <h2>What's decided</h2>
+    <ul>
+      <li>Master-driven conversation (master prompts user, not the other way)</li>
+      <li>Hierarchical info compression: worker → manager → master → user</li>
+      <li>Voice input from user (always-on mic), text output from master (log stream)</li>
+      <li>Workers &amp; managers are live agent harness sessions via tmux</li>
+      <li>Day-one harness: OpenCode only (Claude Code later)</li>
+      <li>No direct model API calls — harnesses only</li>
+      <li>Two learning loops: meta (orchestrator) + project (per-repo)</li>
+      <li>Scoped preferences: (role × project), growing over time</li>
+      <li>Self-bootstrapping: master manages its own development</li>
+      <li>Independent of existing Firstmate setup</li>
+    </ul>
+  </div>
+
+  <div class="section-label">Questions</div>
+
+  <!-- Q1 -->
+  <div class="question-card">
+    <div class="q-header">
+      <span class="q-num">Q1</span>
+      <span class="q-title">Tech stack</span>
+    </div>
+    <p class="q-context">Your existing CLIs (enso, hn, nomind, podium) are all Python with venv + symlink. whisper-stream integration is subprocess-based regardless of language.</p>
+
+    <div class="options">
+      <div class="option recommended">
+        <div class="option-header">
+          <span class="option-label">Python</span>
+          <span class="rec-badge">recommended</span>
+        </div>
+        <div class="option-desc">Matches your tool ecosystem. asyncio for concurrency. Subprocess for tmux + whisper. Well-understood.</div>
+        <div class="follow-ups">
+          <div class="follow-ups-label">follow-ups</div>
+          <div class="follow-up">Async framework: asyncio (stdlib, zero deps) or trio (structured concurrency, cleaner cancellation)?</div>
+          <div class="follow-up">CLI framework: click, typer, or plain argparse?</div>
+          <div class="follow-up">Project structure: single package or split into core / harness-adapters / voice?</div>
+        </div>
+      </div>
+
+      <div class="option">
+        <div class="option-header">
+          <span class="option-label">Shell + Python hybrid</span>
+        </div>
+        <div class="option-desc">Shell scripts for tmux session management (like Firstmate's 135 scripts), Python for the orchestration brain and state management.</div>
+        <div class="follow-ups">
+          <div class="follow-ups-label">follow-ups</div>
+          <div class="follow-up">Boundary: shell for all tmux ops, Python for everything else?</div>
+          <div class="follow-up">State sharing: filesystem (like firstmate) or IPC (pipes, sockets)?</div>
+        </div>
+      </div>
+
+      <div class="option">
+        <div class="option-header">
+          <span class="option-label">TypeScript</span>
+        </div>
+        <div class="option-desc">Matches your SvelteKit apps. Strong Claude SDK. Could share types with a future web dashboard.</div>
+        <div class="follow-ups">
+          <div class="follow-ups-label">follow-ups</div>
+          <div class="follow-up">Runtime: Node (stable), Deno (better DX), or Bun (fast)?</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Q2 -->
+  <div class="question-card">
+    <div class="q-header">
+      <span class="q-num">Q2</span>
+      <span class="q-title">Planner placement</span>
+    </div>
+    <p class="q-context">The planner decomposes work into tasks. You mentioned being unsure whether it belongs at the master level, per-manager, or both.</p>
+
+    <div class="options">
+      <div class="option recommended">
+        <div class="option-header">
+          <span class="option-label">Per-manager only</span>
+          <span class="rec-badge">recommended</span>
+        </div>
+        <div class="option-desc">Each manager has its own planner scoped to its project. Master stays thin — just routing and multiplexing. Simpler, matches the "master shouldn't hold deep project context" principle.</div>
+        <div class="follow-ups">
+          <div class="follow-ups-label">follow-ups</div>
+          <div class="follow-up">Cross-project coordination: if a task spans repos, who decomposes it? Master picks a lead manager?</div>
+          <div class="follow-up">Does master prioritize across managers, or just round-robin their notification queues?</div>
+        </div>
+      </div>
+
+      <div class="option">
+        <div class="option-header">
+          <span class="option-label">Master-level only</span>
+        </div>
+        <div class="option-desc">Central planner at master decomposes all work, assigns tasks to managers. Managers become pure worker supervisors.</div>
+        <div class="follow-ups">
+          <div class="follow-ups-label">follow-ups</div>
+          <div class="follow-up">How does master planner get enough project context without holding deep project details?</div>
+          <div class="follow-up">Does this make managers too thin — just forwarding tasks to workers?</div>
+        </div>
+      </div>
+
+      <div class="option">
+        <div class="option-header">
+          <span class="option-label">Both levels</span>
+        </div>
+        <div class="option-desc">Master planner decomposes cross-project work into per-project chunks. Manager planner breaks each chunk into worker tasks.</div>
+        <div class="follow-ups">
+          <div class="follow-ups-label">follow-ups</div>
+          <div class="follow-up">Who resolves conflicts when master and manager planners disagree on priority or approach?</div>
+          <div class="follow-up">Is the master planner a separate agent session or logic within master itself?</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Q3 -->
+  <div class="question-card">
+    <div class="q-header">
+      <span class="q-num">Q3</span>
+      <span class="q-title">Manager scope</span>
+    </div>
+    <p class="q-context">Expected scale: 3-4 projects running in parallel.</p>
+
+    <div class="options">
+      <div class="option recommended">
+        <div class="option-header">
+          <span class="option-label">Per-project / per-repo</span>
+          <span class="rec-badge">recommended</span>
+        </div>
+        <div class="option-desc">One manager per repo. Clean boundary. Scoped preferences map directly to repos. Matches how you already think about work (podium, enso, who/studio, master).</div>
+        <div class="follow-ups">
+          <div class="follow-ups-label">follow-ups</div>
+          <div class="follow-up">Always-on or on-demand? Does a manager exist even when no work is queued for that repo?</div>
+          <div class="follow-up">Cross-repo tasks: escalate to master, or allow manager-to-manager direct messaging?</div>
+        </div>
+      </div>
+
+      <div class="option">
+        <div class="option-header">
+          <span class="option-label">Per-domain</span>
+        </div>
+        <div class="option-desc">One manager per work domain (e.g., "product engineering" spans emptycup + enso, "content" spans who/studio + podium). Broader scope, fewer managers.</div>
+        <div class="follow-ups">
+          <div class="follow-ups-label">follow-ups</div>
+          <div class="follow-up">How are domains defined? User-configured upfront, or emergent from usage?</div>
+          <div class="follow-up">How does a domain manager context-switch between the repos it owns?</div>
+        </div>
+      </div>
+
+      <div class="option">
+        <div class="option-header">
+          <span class="option-label">Dynamic / per-workstream</span>
+        </div>
+        <div class="option-desc">Managers spin up per work-stream (a feature, a bug, a campaign) and dissolve when done. No permanent managers.</div>
+        <div class="follow-ups">
+          <div class="follow-ups-label">follow-ups</div>
+          <div class="follow-up">Where do scoped preferences live if the manager is ephemeral?</div>
+          <div class="follow-up">How does master decide when to reuse an existing manager vs spawn a new one?</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Q4 -->
+  <div class="question-card">
+    <div class="q-header">
+      <span class="q-num">Q4</span>
+      <span class="q-title">Issue tracking</span>
+    </div>
+    <p class="q-context">tasks-axi is already installed and used by Firstmate — markdown-backed, CLI-driven, supports --json, states (queued/started/done), blocking/holding. You also want the system to auto-pick up eligible tasks.</p>
+
+    <div class="options">
+      <div class="option recommended">
+        <div class="option-header">
+          <span class="option-label">tasks-axi pattern, per-project backlogs</span>
+          <span class="rec-badge">recommended</span>
+        </div>
+        <div class="option-desc">Markdown backlog files in the master repo's data/ directory — one per managed project. Same CLI pattern you know. Machine-parseable with --json.</div>
+        <div class="follow-ups">
+          <div class="follow-ups-label">follow-ups</div>
+          <div class="follow-up">Use tasks-axi directly (Node dependency) or build a compatible Python reimplementation?</div>
+          <div class="follow-up">File layout: data/backlogs/podium.md, data/backlogs/enso.md, etc.?</div>
+        </div>
+      </div>
+
+      <div class="option">
+        <div class="option-header">
+          <span class="option-label">Custom tracker</span>
+        </div>
+        <div class="option-desc">Purpose-built for the orchestrator. Could add: auto-eligibility rules, dependency graphs, priority scoring, cross-project views.</div>
+        <div class="follow-ups">
+          <div class="follow-ups-label">follow-ups</div>
+          <div class="follow-up">Storage: markdown (human-readable, diffable) or structured (JSON/SQLite, queryable)?</div>
+          <div class="follow-up">How much auto-discovery? Can managers create issues from code analysis?</div>
+        </div>
+      </div>
+
+      <div class="option">
+        <div class="option-header">
+          <span class="option-label">Per-repo tracking files</span>
+        </div>
+        <div class="option-desc">Each managed repo gets its own .master/backlog.md or similar. Issues live next to the code.</div>
+        <div class="follow-ups">
+          <div class="follow-ups-label">follow-ups</div>
+          <div class="follow-up">Acceptable to add orchestrator files to managed repos (conflicts with clean-repos preference)?</div>
+          <div class="follow-up">How does master get a cross-project view without aggregating from all repos?</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Q5 -->
+  <div class="question-card">
+    <div class="q-header">
+      <span class="q-num">Q5</span>
+      <span class="q-title">Notification format</span>
+    </div>
+    <p class="q-context">Master's output is a growing text stream on screen. The more concise each notification, the higher throughput without overwhelming you.</p>
+
+    <div class="options">
+      <div class="option recommended">
+        <div class="option-header">
+          <span class="option-label">Structured one-liners</span>
+          <span class="rec-badge">recommended</span>
+        </div>
+        <div class="option-desc">Each notification is one line: [time] [project] [level] message. Scannable, greppable, compact. Inputs (requiring response) get a distinct marker.</div>
+        <div class="follow-ups">
+          <div class="follow-ups-label">follow-ups</div>
+          <div class="follow-up">Level taxonomy: info / decision / input / error — or something else?</div>
+          <div class="follow-up">How should pending inputs visually stand out from the stream? Color? Pinned section?</div>
+        </div>
+      </div>
+
+      <div class="option">
+        <div class="option-header">
+          <span class="option-label">Rich terminal output</span>
+        </div>
+        <div class="option-desc">Colors, icons, progress indicators, sections. More like a TUI dashboard that updates in place.</div>
+        <div class="follow-ups">
+          <div class="follow-ups-label">follow-ups</div>
+          <div class="follow-up">Split layout (notifications panel + pending inputs panel) or single scrolling stream?</div>
+          <div class="follow-up">How complex at MVP? Start plain, add richness later?</div>
+        </div>
+      </div>
+
+      <div class="option">
+        <div class="option-header">
+          <span class="option-label">Free text stream</span>
+        </div>
+        <div class="option-desc">Natural language sentences, like reading someone's thinking log. More organic but harder to scan at volume.</div>
+        <div class="follow-ups">
+          <div class="follow-ups-label">follow-ups</div>
+          <div class="follow-up">Any structure at all, or truly freeform?</div>
+          <div class="follow-up">How does the user distinguish notifications from inputs in a freeform stream?</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Q6 -->
+  <div class="question-card">
+    <div class="q-header">
+      <span class="q-num">Q6</span>
+      <span class="q-title">Worker lifecycle</span>
+    </div>
+    <p class="q-context">Workers are live agent harness sessions in tmux. Each worker = one tmux window running OpenCode.</p>
+
+    <div class="options">
+      <div class="option recommended">
+        <div class="option-header">
+          <span class="option-label">Dynamic, spawn per task</span>
+          <span class="rec-badge">recommended</span>
+        </div>
+        <div class="option-desc">Worker created when task starts, destroyed when done. Clean context per task. No bleed between tasks.</div>
+        <div class="follow-ups">
+          <div class="follow-ups-label">follow-ups</div>
+          <div class="follow-up">Max concurrent workers per manager? Suggested: 2-3 (resource contention).</div>
+          <div class="follow-up">Max total across all managers? Suggested: 6-8.</div>
+          <div class="follow-up">Which harness per worker — manager decides, or user configures per project?</div>
+        </div>
+      </div>
+
+      <div class="option">
+        <div class="option-header">
+          <span class="option-label">Fixed pool</span>
+        </div>
+        <div class="option-desc">N workers per manager, tasks queue up. Sessions stay alive between tasks. Faster startup but risk context bleed.</div>
+        <div class="follow-ups">
+          <div class="follow-ups-label">follow-ups</div>
+          <div class="follow-up">Pool size per manager?</div>
+          <div class="follow-up">How to clear context between tasks in a reused session?</div>
+        </div>
+      </div>
+
+      <div class="option">
+        <div class="option-header">
+          <span class="option-label">Hybrid</span>
+        </div>
+        <div class="option-desc">Minimum pool of 1 per manager (always ready), plus dynamic overflow for burst work.</div>
+        <div class="follow-ups">
+          <div class="follow-ups-label">follow-ups</div>
+          <div class="follow-up">When does overflow kick in — backlog depth, estimated task duration, or manual?</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Q7 -->
+  <div class="question-card">
+    <div class="q-header">
+      <span class="q-num">Q7</span>
+      <span class="q-title">What triggers work</span>
+    </div>
+    <p class="q-context">The system is self-running. But work has to start somewhere.</p>
+
+    <div class="options">
+      <div class="option recommended">
+        <div class="option-header">
+          <span class="option-label">User voice + system discovery</span>
+          <span class="rec-badge">recommended</span>
+        </div>
+        <div class="option-desc">User says "do X" → master creates task. System also auto-discovers work from backlog, code analysis, etc. Both streams feed into planning.</div>
+        <div class="follow-ups">
+          <div class="follow-ups-label">follow-ups</div>
+          <div class="follow-up">Who populates the backlog? User dictates issues via voice? Managers discover from code?</div>
+          <div class="follow-up">Priority: user-initiated always preempts system-discovered?</div>
+          <div class="follow-up">Can a manager autonomously start work it discovered, or must master approve first?</div>
+        </div>
+      </div>
+
+      <div class="option">
+        <div class="option-header">
+          <span class="option-label">User-initiated only</span>
+        </div>
+        <div class="option-desc">All work starts from user input. System executes but never self-starts. Simpler, more predictable, less autonomous.</div>
+        <div class="follow-ups">
+          <div class="follow-ups-label">follow-ups</div>
+          <div class="follow-up">Is "less autonomous" acceptable given the goal of minimizing user turns?</div>
+        </div>
+      </div>
+
+      <div class="option">
+        <div class="option-header">
+          <span class="option-label">System-autonomous</span>
+        </div>
+        <div class="option-desc">System pulls from backlog and prioritizes on its own. User input is corrections only. Maximum autonomy.</div>
+        <div class="follow-ups">
+          <div class="follow-ups-label">follow-ups</div>
+          <div class="follow-up">How does the system decide priority without user input?</div>
+          <div class="follow-up">Override mechanism: user interrupts to re-prioritize, or veto specific tasks?</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Q8 -->
+  <div class="question-card">
+    <div class="q-header">
+      <span class="q-num">Q8</span>
+      <span class="q-title">MVP scope</span>
+    </div>
+    <p class="q-context">The system needs to bootstrap its own development. What's the minimal version that can start doing that?</p>
+
+    <div class="options">
+      <div class="option recommended">
+        <div class="option-header">
+          <span class="option-label">Master + 1 manager + workers, text I/O</span>
+          <span class="rec-badge">recommended</span>
+        </div>
+        <div class="option-desc">No planner, no voice. Keyboard input. Proves the multiplexing model, info compression, and notification stream. Minimal but usable for self-development.</div>
+        <div class="follow-ups">
+          <div class="follow-ups-label">follow-ups</div>
+          <div class="follow-up">First managed project: master itself (full self-bootstrap) or a simpler existing project (podium, enso)?</div>
+          <div class="follow-up">Text input via: typing in the master terminal, or a CLI command from any terminal (e.g., master send "...")?</div>
+        </div>
+      </div>
+
+      <div class="option">
+        <div class="option-header">
+          <span class="option-label">With planner</span>
+        </div>
+        <div class="option-desc">Master + planner + 1 manager + workers. Adds task decomposition. Still text I/O. More capable but more to build before first use.</div>
+        <div class="follow-ups">
+          <div class="follow-ups-label">follow-ups</div>
+          <div class="follow-up">Planner as a separate agent harness session, or logic within the manager?</div>
+        </div>
+      </div>
+
+      <div class="option">
+        <div class="option-header">
+          <span class="option-label">Full hierarchy, 1 project</span>
+        </div>
+        <div class="option-desc">Everything except voice. Full architecture but single managed project. Proves the full model before scaling to multiple projects.</div>
+        <div class="follow-ups">
+          <div class="follow-ups-label">follow-ups</div>
+          <div class="follow-up">Risk: building too much before validating core assumptions (compression model, notification format)?</div>
+        </div>
+      </div>
+
+      <div class="option">
+        <div class="option-header">
+          <span class="option-label">Voice-first MVP</span>
+        </div>
+        <div class="option-desc">Minimal hierarchy but with whisper-stream voice input from day one. Proves the primary UX vision early, even if orchestration is bare-bones.</div>
+        <div class="follow-ups">
+          <div class="follow-ups-label">follow-ups</div>
+          <div class="follow-up">Accept rougher orchestration to validate the voice interaction model first?</div>
+          <div class="follow-up">Voice as a separate process feeding text into master's input queue (decoupled)?</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="divider"></div>
+
+  <div class="context-block">
+    <h2>Research notes</h2>
+    <ul>
+      <li>OpenCode has serve + attach + ACP protocol — native programmatic interface, potentially cleaner than tmux</li>
+      <li>OpenCode also supports: --format json, run "msg" for non-interactive, JS plugin system for event hooks</li>
+      <li>Alternative: tmux send-keys/capture-pane approach (firstmate's pattern) — harness-agnostic but coarser</li>
+      <li>Key question: use OpenCode's native ACP/serve protocol, or go through tmux for future harness flexibility?</li>
+      <li>whisper-stream (whisper.cpp) installed with Metal support — needs GGML model download</li>
+      <li>tasks-axi: markdown-backed, CLI-driven, --json output — exact pattern needed for issue tracking</li>
+      <li>Self-restart: watchdog + os.execv + filesystem state serialization</li>
+    </ul>
+  </div>
+</div>
