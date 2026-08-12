@@ -33,6 +33,30 @@ guidance, respond with JSON: {{"status":"needs_manager","question":"specific que
 finish autonomously.
 """
 
+PRIORITY_LABELS = {
+    "critical": 99,
+    "urgent": 90,
+    "high": 75,
+    "medium": 50,
+    "normal": 50,
+    "low": 25,
+}
+TASK_KIND_ALIASES = {
+    "enhancement": TaskKind.FEATURE,
+    "defect": TaskKind.BUG,
+    "research": TaskKind.INVESTIGATION,
+    "maintenance": TaskKind.CHORE,
+    "refactor": TaskKind.CHORE,
+    "documentation": TaskKind.CHORE,
+    "docs": TaskKind.CHORE,
+    "test": TaskKind.CHORE,
+}
+PERSISTENCE_CLAIM = re.compile(
+    r"\b(?:captured as|persisted|queued|submitted|submitting|added to (?:the )?(?:task )?queue|"
+    r"created (?:a )?task)\b",
+    re.IGNORECASE,
+)
+
 
 @dataclass(frozen=True, slots=True)
 class WorkerBrief:
@@ -261,7 +285,9 @@ class ProjectManager:
                 '{"notification":"1-2 sentences","needs_input":false,"target_task_id":null,'
                 '"discovered_tasks":[]}. Set target_task_id when this input is feedback for one of '
                 "the candidate tasks. Ask a concise question only when the target is genuinely "
-                "ambiguous. "
+                "ambiguous. Put every actionable implementation request in discovered_tasks, "
+                "including one synthesized from the recent conversation. Never claim a task was "
+                "persisted, queued, submitted, or created; the orchestrator reports persistence. "
                 "Each discovered task may have title, description, kind, and priority. Input:\n"
                 f"{text}\nCandidate tasks: {json.dumps(task_context)}",
             )
@@ -271,7 +297,10 @@ class ProjectManager:
         outcome = self._parse_outcome(response_text(response))
         needs_input = bool(outcome.get("needs_input", False))
         message = str(outcome.get("notification") or "").strip()
-        if message or needs_input:
+        created = await self._record_discovered(outcome, backlog) if backlog is not None else []
+        if not created and message and PERSISTENCE_CLAIM.search(message):
+            message = "No task was persisted; the task queue is unchanged."
+        if (message and not created) or needs_input:
             await self.notifications.publish(
                 Notification(
                     self.project.name,
@@ -280,8 +309,6 @@ class ProjectManager:
                     needs_input=needs_input,
                 )
             )
-        if backlog is not None:
-            await self._record_discovered(outcome, backlog)
         return outcome
 
     async def resume_waiting(self, text: str, task: Task, backlog: Backlog) -> None:
@@ -538,17 +565,27 @@ result. Respond using the same completion JSON schema as before."""
                     )
                 )
 
-    async def _record_discovered(self, outcome: dict[str, Any], backlog: Backlog) -> None:
+    async def _record_discovered(
+        self, outcome: dict[str, Any], backlog: Backlog
+    ) -> list[Task]:
         rows = outcome.get("discovered_tasks", [])
         if not isinstance(rows, list):
-            return
+            await self.notifications.publish(
+                Notification(
+                    self.project.name,
+                    "manager task discovery was rejected: discovered_tasks must be a list",
+                    NotificationLevel.ERROR,
+                )
+            )
+            return []
         created: list[Task] = []
-        for row in rows:
+        for index, row in enumerate(rows, 1):
             if not isinstance(row, dict) or not row.get("title"):
+                await self._task_rejected(index, "missing title")
                 continue
             try:
-                kind = TaskKind(str(row.get("kind", TaskKind.INVESTIGATION.value)))
-                priority = min(99, max(0, int(row.get("priority", 50))))
+                kind = self._task_kind(row.get("kind", TaskKind.INVESTIGATION.value))
+                priority = self._task_priority(row.get("priority", 50))
                 discovered = Task.create(
                     str(row["title"]),
                     str(row.get("description", "")),
@@ -558,16 +595,43 @@ result. Respond using the same completion JSON schema as before."""
                 )
                 backlog.add(discovered)
                 created.append(discovered)
-            except (TypeError, ValueError):
+            except (KeyError, TypeError, ValueError) as exc:
+                await self._task_rejected(index, str(exc), str(row.get("title", "")))
                 continue
-        if created:
-            task_word = "task" if len(created) == 1 else "tasks"
+        for task in created:
             await self.notifications.publish(
                 Notification(
                     self.project.name,
-                    f"manager added {len(created)} discovered {task_word}",
+                    f"queued {task.id}: {task.title}",
                 )
             )
+        return created
+
+    async def _task_rejected(self, index: int, reason: str, title: str = "") -> None:
+        label = f" {title!r}" if title else f" #{index}"
+        await self.notifications.publish(
+            Notification(
+                self.project.name,
+                f"manager task{label} was not persisted: {reason}",
+                NotificationLevel.ERROR,
+            )
+        )
+
+    @staticmethod
+    def _task_priority(value: object) -> int:
+        if isinstance(value, str):
+            normalized = value.strip().casefold()
+            if normalized in PRIORITY_LABELS:
+                return PRIORITY_LABELS[normalized]
+            value = normalized
+        return min(99, max(0, int(value)))
+
+    @staticmethod
+    def _task_kind(value: object) -> TaskKind:
+        normalized = str(value).strip().casefold()
+        if normalized in TASK_KIND_ALIASES:
+            return TASK_KIND_ALIASES[normalized]
+        return TaskKind(normalized)
 
     async def _apply_outcome(
         self,

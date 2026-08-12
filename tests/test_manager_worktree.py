@@ -211,6 +211,15 @@ class MultiEscalatingRegistry(FakeRegistry):
         return {"parts": [{"type": "text", "text": payload}]}
 
 
+class DiscoveredTaskRegistry(FakeRegistry):
+    def __init__(self, payload: str) -> None:
+        super().__init__()
+        self.payload = payload
+
+    async def send(self, handle: SessionHandle, text: str) -> dict[str, Any]:
+        return {"parts": [{"type": "text", "text": self.payload}]}
+
+
 @pytest.mark.asyncio
 async def test_project_manager_executes_task_end_to_end(tmp_path: Path) -> None:
     backlog = Backlog(tmp_path / "backlog.md", "alpha")
@@ -423,3 +432,111 @@ async def test_project_manager_records_discovered_work(tmp_path: Path) -> None:
     discovered = backlog.load()[0]
     assert discovered.source is TaskSource.MANAGER
     assert discovered.priority == 99
+
+
+@pytest.mark.asyncio
+async def test_project_manager_normalizes_discovered_task_labels(tmp_path: Path) -> None:
+    backlog = Backlog(tmp_path / "backlog.md", "alpha")
+    notifications = NotificationBus(tmp_path / "notifications.jsonl")
+    manager = ProjectManager(
+        ProjectConfig("alpha", tmp_path),
+        FakeRegistry(),  # type: ignore[arg-type]
+        WorktreeManager(tmp_path / "worktrees", enabled=False),
+        PreferenceStore(tmp_path / "preferences"),
+        notifications,
+        asyncio.Semaphore(2),
+    )
+    outcome = {
+        "discovered_tasks": [
+            {
+                "title": "Submit voice segment as one message",
+                "description": "Submit after five seconds of silence",
+                "kind": "enhancement",
+                "priority": "medium",
+            }
+        ]
+    }
+
+    created = await manager._record_discovered(outcome, backlog)
+
+    assert len(created) == 1
+    assert created[0].kind.value == "feature"
+    assert created[0].priority == 50
+    assert notifications.history[-1].message == (
+        f"queued {created[0].id}: Submit voice segment as one message"
+    )
+
+
+@pytest.mark.asyncio
+async def test_project_manager_reports_rejected_discovered_task(tmp_path: Path) -> None:
+    backlog = Backlog(tmp_path / "backlog.md", "alpha")
+    notifications = NotificationBus(tmp_path / "notifications.jsonl")
+    manager = ProjectManager(
+        ProjectConfig("alpha", tmp_path),
+        FakeRegistry(),  # type: ignore[arg-type]
+        WorktreeManager(tmp_path / "worktrees", enabled=False),
+        PreferenceStore(tmp_path / "preferences"),
+        notifications,
+        asyncio.Semaphore(2),
+    )
+
+    created = await manager._record_discovered(
+        {"discovered_tasks": [{"title": "Broken", "priority": "immediate"}]}, backlog
+    )
+
+    assert created == []
+    assert backlog.load() == []
+    assert notifications.history[-1].level.value == "error"
+    assert "was not persisted" in notifications.history[-1].message
+
+
+@pytest.mark.asyncio
+async def test_forward_only_confirms_task_after_persistence(tmp_path: Path) -> None:
+    payload = (
+        '{"notification":"I am submitting it again.","needs_input":false,'
+        '"target_task_id":null,"discovered_tasks":[{'
+        '"title":"Submit voice segment as one message",'
+        '"description":"Submit after five seconds of silence",'
+        '"kind":"feature","priority":"medium"}]}'
+    )
+    backlog = Backlog(tmp_path / "backlog.md", "alpha")
+    notifications = NotificationBus(tmp_path / "notifications.jsonl")
+    manager = ProjectManager(
+        ProjectConfig("alpha", tmp_path),
+        DiscoveredTaskRegistry(payload),  # type: ignore[arg-type]
+        WorktreeManager(tmp_path / "worktrees", enabled=False),
+        PreferenceStore(tmp_path / "preferences"),
+        notifications,
+        asyncio.Semaphore(2),
+    )
+
+    await manager.forward("did you succeed?", backlog)
+
+    task = backlog.load()[0]
+    assert notifications.history[-1].message == f"queued {task.id}: {task.title}"
+    assert all("submitting" not in item.message for item in notifications.history)
+
+
+@pytest.mark.asyncio
+async def test_forward_corrects_false_persistence_claim(tmp_path: Path) -> None:
+    payload = (
+        '{"notification":"Yes, it was captured as a task.","needs_input":false,'
+        '"target_task_id":null,"discovered_tasks":[]}'
+    )
+    backlog = Backlog(tmp_path / "backlog.md", "alpha")
+    notifications = NotificationBus(tmp_path / "notifications.jsonl")
+    manager = ProjectManager(
+        ProjectConfig("alpha", tmp_path),
+        DiscoveredTaskRegistry(payload),  # type: ignore[arg-type]
+        WorktreeManager(tmp_path / "worktrees", enabled=False),
+        PreferenceStore(tmp_path / "preferences"),
+        notifications,
+        asyncio.Semaphore(2),
+    )
+
+    await manager.forward("was that captured?", backlog)
+
+    assert backlog.load() == []
+    assert notifications.history[-1].message == (
+        "No task was persisted; the task queue is unchanged."
+    )
