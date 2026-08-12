@@ -105,16 +105,21 @@ FILLER_ONLY = re.compile(
     re.IGNORECASE,
 )
 WHITESPACE = re.compile(r"\s+")
+END_PHRASE = re.compile(r"\bthat(?:'|’)?s\s+it\b[.!?]*", re.IGNORECASE)
+DEFAULT_SILENCE_SECONDS = 5.0
 
 
 class VoiceCapture:
-    def __init__(self, command: tuple[str, ...]) -> None:
+    def __init__(
+        self, command: tuple[str, ...], silence_seconds: float = DEFAULT_SILENCE_SECONDS
+    ) -> None:
         if not command:
             raise ValueError("voice command cannot be empty")
+        if silence_seconds <= 0:
+            raise ValueError("voice silence timeout must be positive")
         self.command = command
+        self.silence_seconds = silence_seconds
         self.process: asyncio.subprocess.Process | None = None
-        self._last_text: str | None = None
-        self._last_text_at = 0.0
 
     async def lines(self) -> AsyncIterator[str]:
         self.process = await asyncio.create_subprocess_exec(
@@ -123,10 +128,40 @@ class VoiceCapture:
             stderr=asyncio.subprocess.DEVNULL,
         )
         assert self.process.stdout is not None
-        while raw := await self.process.stdout.readline():
+        buffered = ""
+        last_speech_at = 0.0
+        while True:
+            timeout = None
+            if buffered:
+                elapsed = asyncio.get_running_loop().time() - last_speech_at
+                timeout = max(0.0, self.silence_seconds - elapsed)
+            try:
+                if timeout is None:
+                    raw = await self.process.stdout.readline()
+                else:
+                    raw = await asyncio.wait_for(self.process.stdout.readline(), timeout)
+            except TimeoutError:
+                yield buffered
+                buffered = ""
+                continue
+            if not raw:
+                if buffered:
+                    yield buffered
+                break
             text = normalize_transcript(raw.decode(errors="replace"))
-            if text and not self._is_duplicate(text):
-                yield text
+            if not text:
+                continue
+            complete = bool(END_PHRASE.search(text))
+            text = END_PHRASE.sub(" ", text)
+            text = WHITESPACE.sub(" ", text).strip(" \t\r\n.,!?;:-")
+            if text:
+                merged = merge_transcript(buffered, text)
+                if merged != buffered:
+                    buffered = merged
+                    last_speech_at = asyncio.get_running_loop().time()
+            if complete and buffered:
+                yield buffered
+                buffered = ""
         code = await self.process.wait()
         if code != 0:
             raise RuntimeError(f"voice process exited with status {code}")
@@ -141,15 +176,6 @@ class VoiceCapture:
             self.process.kill()
             await self.process.wait()
 
-    def _is_duplicate(self, text: str) -> bool:
-        now = asyncio.get_running_loop().time()
-        same_text = text.casefold() == (self._last_text or "").casefold()
-        duplicate = same_text and now - self._last_text_at < 2
-        self._last_text = text
-        self._last_text_at = now
-        return duplicate
-
-
 def normalize_transcript(raw: str) -> str | None:
     text = ANSI_ESCAPE.sub("", raw)
     text = TIMESTAMP_PREFIX.sub("", text)
@@ -162,6 +188,30 @@ def normalize_transcript(raw: str) -> str | None:
     if _non_latin_ratio(text) > 0.25:
         return None
     return text
+
+
+def merge_transcript(buffered: str, incoming: str) -> str:
+    if not buffered:
+        return incoming
+    previous = buffered.split()
+    current = incoming.split()
+    previous_folded = [_comparison_word(word) for word in previous]
+    current_folded = [_comparison_word(word) for word in current]
+    if current_folded == previous_folded:
+        return buffered
+    if current_folded[: len(previous_folded)] == previous_folded:
+        return incoming
+    if previous_folded[: len(current_folded)] == current_folded:
+        return buffered
+    overlap = 0
+    for size in range(1, min(len(previous), len(current)) + 1):
+        if previous_folded[-size:] == current_folded[:size]:
+            overlap = size
+    return " ".join((*previous, *current[overlap:]))
+
+
+def _comparison_word(word: str) -> str:
+    return "".join(character for character in word.casefold() if character.isalnum())
 
 
 def _strip_noise_annotation(match: re.Match[str]) -> str:

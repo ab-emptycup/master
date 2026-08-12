@@ -468,6 +468,26 @@ async def test_project_manager_normalizes_discovered_task_labels(tmp_path: Path)
 
 
 @pytest.mark.asyncio
+async def test_project_manager_accepts_implementation_task_kind(tmp_path: Path) -> None:
+    backlog = Backlog(tmp_path / "backlog.md", "alpha")
+    manager = ProjectManager(
+        ProjectConfig("alpha", tmp_path),
+        FakeRegistry(),  # type: ignore[arg-type]
+        WorktreeManager(tmp_path / "worktrees", enabled=False),
+        PreferenceStore(tmp_path / "preferences"),
+        NotificationBus(tmp_path / "notifications.jsonl"),
+        asyncio.Semaphore(2),
+    )
+
+    created = await manager._record_discovered(
+        {"discovered_tasks": [{"title": "Change logs", "kind": "implementation"}]},
+        backlog,
+    )
+
+    assert created[0].kind.value == "feature"
+
+
+@pytest.mark.asyncio
 async def test_project_manager_reports_rejected_discovered_task(tmp_path: Path) -> None:
     backlog = Backlog(tmp_path / "backlog.md", "alpha")
     notifications = NotificationBus(tmp_path / "notifications.jsonl")

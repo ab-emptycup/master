@@ -16,7 +16,12 @@ from master.tracking.backlog import BacklogStore
 from master.tracking.tasks import FeedbackStatus, Task, TaskState
 from master.ui.layout import SplitLayout
 from master.ui.stream import StreamRenderer
-from master.voice.capture import TIMESTAMP_PREFIX, VoiceCapture, normalize_transcript
+from master.voice.capture import (
+    TIMESTAMP_PREFIX,
+    VoiceCapture,
+    merge_transcript,
+    normalize_transcript,
+)
 
 
 def config_file(tmp_path: Path, projects: int = 1) -> Path:
@@ -456,3 +461,88 @@ async def test_voice_capture_never_yields_noise_to_input_queue(
     captured = [line async for line in VoiceCapture(("fake-whisper",)).lines()]
 
     assert captured == ["fix the TUI"]
+
+
+def test_voice_merges_rolling_and_overlapping_transcripts() -> None:
+    text = merge_transcript("change the master stream", "the master stream log format")
+    text = merge_transcript(text, "log format to use colors")
+
+    assert text == "change the master stream log format to use colors"
+
+
+def test_voice_deduplicates_repeated_rolling_transcripts() -> None:
+    assert merge_transcript("change the log format", "Change the log format.") == (
+        "change the log format"
+    )
+    assert merge_transcript("change the log format", "the log format") == (
+        "change the log format"
+    )
+
+
+@pytest.mark.asyncio
+async def test_voice_capture_emits_one_command_after_silence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    blocked = asyncio.Event()
+
+    class FakeStdout:
+        def __init__(self) -> None:
+            self.lines = iter(
+                [
+                    b"change the master stream\n",
+                    b"the master stream log format\n",
+                    b"[background noise]\n",
+                ]
+            )
+
+        async def readline(self) -> bytes:
+            try:
+                return next(self.lines)
+            except StopIteration:
+                await blocked.wait()
+                return b""
+
+    class FakeProcess:
+        stdout = FakeStdout()
+        returncode = None
+
+        async def wait(self) -> int:
+            return 0
+
+    async def fake_subprocess(*_: object, **__: object) -> FakeProcess:
+        return FakeProcess()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_subprocess)
+    capture = VoiceCapture(("fake-whisper",), silence_seconds=0.01)
+    stream = capture.lines()
+
+    command = await anext(stream)
+    await stream.aclose()
+
+    assert command == "change the master stream log format"
+
+
+@pytest.mark.asyncio
+async def test_voice_capture_flushes_on_thats_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    class FakeStdout:
+        def __init__(self) -> None:
+            self.lines = iter([b"change the timestamps\n", b"remove seconds, that's it\n", b""])
+
+        async def readline(self) -> bytes:
+            return next(self.lines)
+
+    class FakeProcess:
+        stdout = FakeStdout()
+        returncode = 0
+
+        async def wait(self) -> int:
+            return 0
+
+    async def fake_subprocess(*_: object, **__: object) -> FakeProcess:
+        return FakeProcess()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_subprocess)
+
+    captured = [line async for line in VoiceCapture(("fake-whisper",)).lines()]
+
+    assert captured == ["change the timestamps remove seconds"]

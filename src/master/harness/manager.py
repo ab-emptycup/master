@@ -43,6 +43,7 @@ PRIORITY_LABELS = {
 }
 TASK_KIND_ALIASES = {
     "enhancement": TaskKind.FEATURE,
+    "implementation": TaskKind.FEATURE,
     "defect": TaskKind.BUG,
     "research": TaskKind.INVESTIGATION,
     "maintenance": TaskKind.CHORE,
@@ -288,7 +289,8 @@ class ProjectManager:
                 "ambiguous. Put every actionable implementation request in discovered_tasks, "
                 "including one synthesized from the recent conversation. Never claim a task was "
                 "persisted, queued, submitted, or created; the orchestrator reports persistence. "
-                "Each discovered task may have title, description, kind, and priority. Input:\n"
+                "Task kind must be one of feature, bug, investigation, or chore. Each discovered "
+                "task may have title, description, kind, and priority. Input:\n"
                 f"{text}\nCandidate tasks: {json.dumps(task_context)}",
             )
         finally:
