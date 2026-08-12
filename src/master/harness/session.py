@@ -1,0 +1,281 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import signal
+import socket
+import subprocess
+from collections.abc import Callable
+from contextlib import suppress
+from dataclasses import dataclass, field
+from pathlib import Path
+from time import monotonic
+from uuid import uuid4
+
+from master.core.models import (
+    RuntimeState,
+    SessionRecord,
+    SessionRole,
+    SessionStatus,
+)
+from master.harness.acp import OpenCodeClient, OpenCodeError
+
+
+def available_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def process_identity(pid: int) -> str | None:
+    result = subprocess.run(
+        ["ps", "-o", "lstart=,command=", "-p", str(pid)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    identity = result.stdout.strip()
+    return identity or None
+
+
+def process_exists(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def autonomous_environment() -> dict[str, str]:
+    environment = os.environ.copy()
+    content: dict[str, object] = {}
+    configured = environment.get("OPENCODE_CONFIG_CONTENT")
+    if configured:
+        with suppress(json.JSONDecodeError):
+            parsed = json.loads(configured)
+            if isinstance(parsed, dict):
+                content.update(parsed)
+    content["permission"] = "allow"
+    environment["OPENCODE_CONFIG_CONTENT"] = json.dumps(content)
+    return environment
+
+
+@dataclass(slots=True)
+class SessionHandle:
+    record: SessionRecord
+    client: OpenCodeClient
+    system_prompt: str
+    process: asyncio.subprocess.Process | None = None
+    last_used: float = field(default_factory=monotonic)
+
+
+class SessionRegistry:
+    def __init__(
+        self,
+        command: str,
+        state: RuntimeState,
+        persist: Callable[[], None],
+    ) -> None:
+        self.command = command
+        self.state = state
+        self.persist = persist
+        self.handles: dict[str, SessionHandle] = {}
+        self._username = os.environ.get("OPENCODE_SERVER_USERNAME")
+        self._password = os.environ.get("OPENCODE_SERVER_PASSWORD")
+
+    async def start(
+        self,
+        role: SessionRole,
+        project: str,
+        cwd: Path,
+        system_prompt: str,
+        task_id: str | None = None,
+        branch: str | None = None,
+    ) -> SessionHandle:
+        port = available_port()
+        url = f"http://127.0.0.1:{port}"
+        record = SessionRecord(
+            id=uuid4().hex,
+            role=role,
+            project=project,
+            url=url,
+            port=port,
+            status=SessionStatus.STARTING,
+            task_id=task_id,
+            cwd=str(cwd),
+            branch=branch,
+        )
+        process = await asyncio.create_subprocess_exec(
+            self.command,
+            "serve",
+            "--hostname",
+            "127.0.0.1",
+            "--port",
+            str(port),
+            cwd=cwd,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+            env=autonomous_environment(),
+        )
+        record.pid = process.pid
+        record.process_identity = await asyncio.to_thread(process_identity, process.pid)
+        client = OpenCodeClient(url, self._username, self._password)
+        handle = SessionHandle(record, client, system_prompt, process)
+        self.handles[record.id] = handle
+        self.state.sessions[record.id] = record
+        self.persist()
+        try:
+            await self._wait_until_ready(handle)
+            session = await client.create_session(
+                f"master:{role.value}:{project}" + (f":{task_id}" if task_id else "")
+            )
+            record.session_id = str(session["id"])
+            record.status = SessionStatus.IDLE
+            self.persist()
+            return handle
+        except BaseException:
+            await self.stop(record.id)
+            record.status = SessionStatus.FAILED
+            self.persist()
+            raise
+
+    async def restore(self, system_prompts: dict[tuple[str, SessionRole], str]) -> None:
+        for record_id, record in list(self.state.sessions.items()):
+            if record.status in {SessionStatus.STOPPED, SessionStatus.FAILED}:
+                continue
+            client = OpenCodeClient(record.url, self._username, self._password)
+            prompt = system_prompts.get((record.project, record.role), "")
+            handle = SessionHandle(record, client, prompt)
+            try:
+                await asyncio.wait_for(client.health(), 1.5)
+                if not record.session_id:
+                    raise OpenCodeError("saved session has no OpenCode session id")
+                await asyncio.wait_for(client.messages(record.session_id, limit=1), 2)
+                statuses = await asyncio.wait_for(client.session_status(), 2)
+            except (TimeoutError, OpenCodeError):
+                self.handles[record_id] = handle
+                await self.stop(record_id)
+                record.status = SessionStatus.FAILED
+                continue
+            self.handles[record_id] = handle
+            status = statuses.get(record.session_id, {})
+            status_type = status.get("type") if isinstance(status, dict) else None
+            record.status = (
+                SessionStatus.BUSY if status_type in {"busy", "retry"} else SessionStatus.IDLE
+            )
+        self.persist()
+
+    async def send(self, handle: SessionHandle, text: str) -> dict[str, object]:
+        session_id = handle.record.session_id
+        if session_id is None:
+            raise RuntimeError("session is not initialized")
+        if handle.record.status is SessionStatus.BUSY:
+            await self.wait_until_idle(handle)
+        handle.record.status = SessionStatus.BUSY
+        handle.last_used = monotonic()
+        self.persist()
+        try:
+            response = await handle.client.prompt(
+                session_id,
+                text,
+                system=handle.system_prompt,
+            )
+        except asyncio.CancelledError:
+            with suppress(TimeoutError, OpenCodeError):
+                await asyncio.wait_for(handle.client.abort(session_id), 5)
+            handle.record.status = SessionStatus.IDLE
+            handle.last_used = monotonic()
+            self.persist()
+            raise
+        except OpenCodeError:
+            await self.stop(handle.record.id)
+            handle.record.status = SessionStatus.FAILED
+            self.persist()
+            raise
+        else:
+            handle.record.status = SessionStatus.IDLE
+            handle.last_used = monotonic()
+            self.persist()
+            return response
+
+    async def wait_until_idle(self, handle: SessionHandle, timeout: float = 900.0) -> None:
+        session_id = handle.record.session_id
+        if session_id is None:
+            raise RuntimeError("session is not initialized")
+        deadline = monotonic() + timeout
+        while monotonic() < deadline:
+            statuses = await handle.client.session_status()
+            status = statuses.get(session_id, {})
+            status_type = status.get("type") if isinstance(status, dict) else None
+            if status_type not in {"busy", "retry"}:
+                handle.record.status = SessionStatus.IDLE
+                self.persist()
+                return
+            await asyncio.sleep(0.25)
+        raise TimeoutError(f"OpenCode session {session_id} remained busy")
+
+    async def stop(self, record_id: str) -> None:
+        handle = self.handles.pop(record_id, None)
+        record = self.state.sessions.get(record_id)
+        if handle is not None and record is not None and record.session_id:
+            with suppress(TimeoutError, OpenCodeError):
+                await asyncio.wait_for(handle.client.delete_session(record.session_id), 2)
+        if handle is not None and handle.process is not None:
+            if handle.process.returncode is None:
+                handle.process.terminate()
+                try:
+                    await asyncio.wait_for(handle.process.wait(), 3)
+                except TimeoutError:
+                    handle.process.kill()
+                    await handle.process.wait()
+        elif record is not None and record.pid and record.process_identity:
+            identity = await asyncio.to_thread(process_identity, record.pid)
+            if identity == record.process_identity:
+                with suppress(ProcessLookupError, PermissionError):
+                    os.kill(record.pid, signal.SIGTERM)
+                for _ in range(30):
+                    if not process_exists(record.pid):
+                        break
+                    await asyncio.sleep(0.1)
+                else:
+                    with suppress(ProcessLookupError, PermissionError):
+                        os.kill(record.pid, signal.SIGKILL)
+        if record is not None:
+            record.status = SessionStatus.STOPPED
+            record.pid = None
+            record.process_identity = None
+        self.persist()
+
+    async def stop_all(self) -> None:
+        await asyncio.gather(*(self.stop(record_id) for record_id in list(self.handles)))
+
+    async def reap_idle(self, idle_timeout: float, preserve: set[str] | None = None) -> None:
+        preserve = preserve or set()
+        now = monotonic()
+        expired = [
+            record_id
+            for record_id, handle in self.handles.items()
+            if handle.record.status is SessionStatus.IDLE
+            and handle.record.id not in preserve
+            and now - handle.last_used >= idle_timeout
+        ]
+        await asyncio.gather(*(self.stop(record_id) for record_id in expired))
+
+    async def _wait_until_ready(self, handle: SessionHandle) -> None:
+        deadline = monotonic() + 15
+        while monotonic() < deadline:
+            if handle.process is not None and handle.process.returncode is not None:
+                raise OpenCodeError(
+                    f"OpenCode server exited with status {handle.process.returncode}"
+                )
+            try:
+                health = await asyncio.wait_for(handle.client.health(), 1)
+                if health.get("healthy"):
+                    return
+            except (TimeoutError, OpenCodeError):
+                await asyncio.sleep(0.1)
+        raise OpenCodeError(f"OpenCode server did not become ready at {handle.record.url}")

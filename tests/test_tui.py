@@ -1,0 +1,151 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from textual.widgets import Input, Static
+
+from master.core.models import Notification, NotificationLevel
+from master.core.queue import NotificationBus
+from master.ui.tui import ManagerQueueView, MasterTUI, TaskQueueView, safe_display_text
+
+
+def test_safe_display_text_removes_terminal_control_sequences() -> None:
+    corrupted = "\x1b[2K \x1b[31m[BLANK_AUDIO]\x1b[0m\r Add an option"
+
+    assert safe_display_text(corrupted, single_line=True) == "[BLANK_AUDIO] Add an option"
+
+
+def test_safe_display_text_removes_terminal_hyperlinks() -> None:
+    linked = "\x1b]8;;https://example.test\x07visible\x1b]8;;\x07"
+
+    assert safe_display_text(linked) == "visible"
+
+
+@pytest.mark.asyncio
+async def test_tui_submits_interrupts_and_toggles_voice_with_vv(tmp_path: Path) -> None:
+    notifications = NotificationBus(tmp_path / "notifications.jsonl")
+    submitted: list[str] = []
+    voice = {"enabled": False}
+
+    async def submit(text: str) -> None:
+        submitted.append(text)
+
+    async def toggle(enabled: bool) -> None:
+        voice["enabled"] = enabled
+
+    tui = MasterTUI(
+        notifications,
+        submit,
+        toggle,
+        lambda: voice["enabled"],
+        lambda: None,
+    )
+
+    async with tui.run_test(size=(120, 40)) as pilot:
+        assert tui.query_one("#pending", Static).display is False
+        task_input = tui.query_one("#task-input", Input)
+        task_input.value = "interrupt the current task"
+        await pilot.press("enter")
+        await pilot.pause()
+
+        assert submitted == ["interrupt the current task"]
+
+        task_input.value = "vv"
+        await pilot.pause()
+
+        assert voice["enabled"] is True
+        assert task_input.value == ""
+
+
+@pytest.mark.asyncio
+async def test_tui_only_shows_pending_panel_for_questions(tmp_path: Path) -> None:
+    notifications = NotificationBus(tmp_path / "notifications.jsonl")
+
+    async def ignore_input(_: str) -> None:
+        pass
+
+    async def ignore_voice(_: bool) -> None:
+        pass
+
+    tui = MasterTUI(notifications, ignore_input, ignore_voice, lambda: False, lambda: None)
+
+    async with tui.run_test(size=(100, 30)) as pilot:
+        pending = tui.query_one("#pending", Static)
+        assert pending.display is False
+
+        await notifications.publish(
+            Notification("master", "Which task?", NotificationLevel.INPUT, True)
+        )
+        await pilot.pause()
+
+        assert pending.display is True
+        assert "Which task?" in str(pending.render())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [(120, 40), (80, 24)])
+async def test_tui_panes_and_prompt_fit_terminal(
+    tmp_path: Path, size: tuple[int, int]
+) -> None:
+    notifications = NotificationBus(tmp_path / "notifications.jsonl")
+
+    async def ignore(_: object) -> None:
+        pass
+
+    queues = (
+        ManagerQueueView(
+            "master",
+            "workers",
+            (TaskQueueView("task-1", "Improve the TUI borders", "started", "workers 1/1"),),
+        ),
+    )
+    tui = MasterTUI(notifications, ignore, ignore, lambda: False, lambda: None, lambda: queues)
+
+    async with tui.run_test(size=size):
+        stream = tui.query_one("#stream-pane").region
+        queue = tui.query_one("#queue-pane").region
+        prompt = tui.query_one("#task-input").region
+
+        assert stream.y == queue.y
+        assert stream.bottom == queue.bottom
+        assert stream.right == queue.x
+        assert prompt.x > stream.x
+        assert prompt.right < stream.right
+        assert prompt.bottom < stream.bottom
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("theme", ["textual-dark", "textual-light"])
+async def test_tui_uses_one_theme_background_and_minimal_dividers(
+    tmp_path: Path, theme: str
+) -> None:
+    notifications = NotificationBus(tmp_path / "notifications.jsonl")
+
+    async def ignore(_: object) -> None:
+        pass
+
+    tui = MasterTUI(notifications, ignore, ignore, lambda: False, lambda: None)
+    tui.theme = theme
+
+    async with tui.run_test(size=(100, 30)):
+        selectors = (
+            "#titlebar",
+            "#workspace",
+            "#stream-pane",
+            "#queue-pane",
+            "#stream",
+            "#task-queues",
+            "#task-input",
+        )
+        backgrounds = {tui.query_one(selector).styles.background for selector in selectors}
+        stream = tui.query_one("#stream-pane").styles
+        queue = tui.query_one("#queue-pane").styles
+        prompt = tui.query_one("#task-input").styles
+
+        assert len(backgrounds) == 1
+        assert stream.border_right[0] == "solid"
+        assert queue.border_left[0] == queue.border_right[0] == ""
+        assert prompt.border_top[0] == "solid"
+        assert prompt.border_left[0] == prompt.border_right[0] == ""
+        assert prompt.border_bottom[0] == ""

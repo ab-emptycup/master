@@ -1,0 +1,425 @@
+from __future__ import annotations
+
+import asyncio
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from master.config import ProjectConfig
+from master.core.models import RuntimeState, SessionRecord, SessionRole, SessionStatus
+from master.core.queue import NotificationBus
+from master.harness.acp import OpenCodeClient
+from master.harness.manager import ProjectManager
+from master.harness.session import SessionHandle
+from master.harness.worktree import Worktree, WorktreeManager
+from master.learning.preferences import PreferenceStore
+from master.tracking.backlog import Backlog
+from master.tracking.tasks import FeedbackStatus, Task, TaskSource, TaskState
+
+
+def git(repo: Path, *args: str) -> None:
+    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+
+
+@pytest.mark.asyncio
+async def test_worktree_manager_creates_isolated_branch(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init")
+    git(repo, "config", "user.email", "test@example.com")
+    git(repo, "config", "user.name", "Test")
+    (repo / "README.md").write_text("base\n", encoding="utf-8")
+    git(repo, "add", "README.md")
+    git(repo, "commit", "-m", "base")
+    manager = WorktreeManager(tmp_path / "worktrees")
+
+    worktree = await manager.create("alpha", repo, "task-1", 1)
+
+    assert worktree.path.is_dir()
+    assert worktree.branch.startswith("master/task-1/1-")
+    await manager.remove(repo, worktree)
+    assert not worktree.path.exists()
+    branches = subprocess.run(
+        ["git", "branch", "--list", worktree.branch],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert not branches.stdout.strip()
+
+
+@pytest.mark.asyncio
+async def test_worktree_manager_cleans_branch_without_worktree(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init")
+    git(repo, "config", "user.email", "test@example.com")
+    git(repo, "config", "user.name", "Test")
+    (repo / "README.md").write_text("base\n", encoding="utf-8")
+    git(repo, "add", "README.md")
+    git(repo, "commit", "-m", "base")
+    git(repo, "branch", "retained")
+
+    await WorktreeManager(tmp_path / "worktrees").remove(repo, Worktree(repo, "retained"))
+
+    branches = subprocess.run(
+        ["git", "branch", "--list", "retained"],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert not branches.stdout.strip()
+
+
+@pytest.mark.asyncio
+async def test_worktree_manager_rejects_dirty_base(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init")
+    git(repo, "config", "user.email", "test@example.com")
+    git(repo, "config", "user.name", "Test")
+    (repo / "README.md").write_text("base\n", encoding="utf-8")
+    git(repo, "add", "README.md")
+    git(repo, "commit", "-m", "base")
+    (repo / "README.md").write_text("dirty\n", encoding="utf-8")
+
+    assert not await WorktreeManager(tmp_path / "worktrees").can_isolate(repo)
+
+
+def test_manager_parses_structured_plan_and_outcome() -> None:
+    task = Task.create("Feature", "Details")
+    plan = ProjectManager._parse_plan(
+        '```json\n{"tasks":[{"title":"A","brief":"Do A"},{"title":"B","brief":"Do B"}]}\n```',
+        task,
+    )
+
+    assert [item.title for item in plan] == ["A", "B"]
+    assert ProjectManager._parse_outcome('{"completed":true,"notification":"done"}')["completed"]
+
+
+def test_manager_falls_back_to_single_worker_for_invalid_plan() -> None:
+    task = Task.create("Feature", "Details")
+
+    plan = ProjectManager._parse_plan("not json", task)
+
+    assert len(plan) == 1
+    assert plan[0].brief == "Details"
+
+
+class FakeRegistry:
+    def __init__(self) -> None:
+        self.state = RuntimeState()
+        self.handles: dict[str, SessionHandle] = {}
+        self.manager_calls = 0
+        self.start_calls = 0
+        self.stopped: list[str] = []
+
+    def persist(self) -> None:
+        pass
+
+    async def start(
+        self,
+        role: SessionRole,
+        project: str,
+        cwd: Path,
+        system_prompt: str,
+        task_id: str | None = None,
+        branch: str | None = None,
+    ) -> SessionHandle:
+        self.start_calls += 1
+        identifier = f"{role.value}-{self.start_calls - 1}"
+        record = SessionRecord(
+            identifier,
+            role,
+            project,
+            "http://example.test",
+            1234,
+            SessionStatus.IDLE,
+            session_id=identifier,
+            task_id=task_id,
+            cwd=str(cwd),
+            branch=branch,
+        )
+        handle = SessionHandle(record, OpenCodeClient(record.url), system_prompt)
+        self.handles[identifier] = handle
+        self.state.sessions[identifier] = record
+        return handle
+
+    async def send(self, handle: SessionHandle, text: str) -> dict[str, Any]:
+        if handle.record.role is SessionRole.WORKER:
+            payload = "implemented and tested"
+        elif "Plan this backlog" in text:
+            payload = '{"tasks":[{"title":"implementation","brief":"implement it"}]}'
+        else:
+            payload = (
+                '{"completed":true,"needs_input":false,"notification":"integrated and verified"}'
+            )
+        return {"parts": [{"type": "text", "text": payload}]}
+
+    async def stop(self, record_id: str) -> None:
+        self.stopped.append(record_id)
+        self.handles.pop(record_id, None)
+
+
+class EscalatingRegistry(FakeRegistry):
+    async def send(self, handle: SessionHandle, text: str) -> dict[str, Any]:
+        if handle.record.role is SessionRole.WORKER:
+            payload = (
+                "implemented and tested"
+                if "User answer" in text
+                else '{"status":"needs_manager","question":"Which database?"}'
+            )
+        elif "Plan this backlog" in text:
+            payload = '{"tasks":[{"title":"implementation","brief":"implement it"}]}'
+        elif "needs guidance" in text:
+            payload = (
+                '{"needs_input":true,"guidance":"",'
+                '"notification":"Which database should the worker use?"}'
+            )
+        else:
+            payload = (
+                '{"completed":true,"needs_input":false,"notification":"integrated and verified"}'
+            )
+        return {"parts": [{"type": "text", "text": payload}]}
+
+
+class MultiEscalatingRegistry(FakeRegistry):
+    def __init__(self) -> None:
+        super().__init__()
+        self.review_request = ""
+
+    async def send(self, handle: SessionHandle, text: str) -> dict[str, Any]:
+        if handle.record.role is SessionRole.WORKER:
+            if "User answer" in text or handle.record.id == "worker-1":
+                payload = "implemented and tested"
+            else:
+                payload = '{"status":"needs_manager","question":"Which database?"}'
+        elif "Plan this backlog" in text:
+            payload = (
+                '{"tasks":[{"title":"first","brief":"first change"},'
+                '{"title":"second","brief":"second change"}]}'
+            )
+        elif "needs guidance" in text:
+            payload = '{"needs_input":true,"notification":"Which database?"}'
+        else:
+            self.review_request = text
+            payload = '{"completed":true,"needs_input":false,"notification":"integrated"}'
+        return {"parts": [{"type": "text", "text": payload}]}
+
+
+@pytest.mark.asyncio
+async def test_project_manager_executes_task_end_to_end(tmp_path: Path) -> None:
+    backlog = Backlog(tmp_path / "backlog.md", "alpha")
+    task = Task.create("Implement feature")
+    backlog.add(task)
+    registry = FakeRegistry()
+    notifications = NotificationBus(tmp_path / "notifications.jsonl")
+    manager = ProjectManager(
+        ProjectConfig("alpha", tmp_path),
+        registry,  # type: ignore[arg-type]
+        WorktreeManager(tmp_path / "worktrees", enabled=False),
+        PreferenceStore(tmp_path / "preferences"),
+        notifications,
+        asyncio.Semaphore(2),
+    )
+
+    await manager.execute(task, backlog)
+
+    assert backlog.get(task.id).state is TaskState.DONE
+    assert registry.state.active_tasks == {}
+    assert any(item.message == "integrated and verified" for item in notifications.history)
+    assert any(record_id.startswith("worker") for record_id in registry.stopped)
+
+
+@pytest.mark.asyncio
+async def test_project_manager_forwards_persisted_feedback_to_worker(tmp_path: Path) -> None:
+    backlog = Backlog(tmp_path / "backlog.md", "alpha")
+    task = Task.create("Implement feature").add_feedback(
+        "Keep the status compact", FeedbackStatus.MANAGER
+    )
+    backlog.add(task)
+    registry = FakeRegistry()
+    manager = ProjectManager(
+        ProjectConfig("alpha", tmp_path),
+        registry,  # type: ignore[arg-type]
+        WorktreeManager(tmp_path / "worktrees", enabled=False),
+        PreferenceStore(tmp_path / "preferences"),
+        NotificationBus(tmp_path / "notifications.jsonl"),
+        asyncio.Semaphore(2),
+    )
+
+    await manager.execute(task, backlog)
+
+    restored = backlog.get(task.id)
+    assert restored.feedback[0].status is FeedbackStatus.WORKER
+
+
+@pytest.mark.asyncio
+async def test_dirty_base_blocks_worker_when_isolation_is_enabled(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init")
+    git(repo, "config", "user.email", "test@example.com")
+    git(repo, "config", "user.name", "Test")
+    (repo / "README.md").write_text("base\n", encoding="utf-8")
+    git(repo, "add", "README.md")
+    git(repo, "commit", "-m", "base")
+    (repo / "README.md").write_text("dirty\n", encoding="utf-8")
+    backlog = Backlog(tmp_path / "backlog.md", "alpha")
+    task = Task.create("Implement feature")
+    backlog.add(task)
+    registry = FakeRegistry()
+    manager = ProjectManager(
+        ProjectConfig("alpha", repo),
+        registry,  # type: ignore[arg-type]
+        WorktreeManager(tmp_path / "worktrees"),
+        PreferenceStore(tmp_path / "preferences"),
+        NotificationBus(tmp_path / "notifications.jsonl"),
+        asyncio.Semaphore(2),
+    )
+
+    await manager.execute(task, backlog)
+
+    assert backlog.get(task.id).state is TaskState.FAILED
+    assert not any(record.role is SessionRole.WORKER for record in registry.state.sessions.values())
+
+
+def test_worker_prompt_formats_json_schema(tmp_path: Path) -> None:
+    manager = ProjectManager(
+        ProjectConfig("alpha", tmp_path),
+        FakeRegistry(),  # type: ignore[arg-type]
+        WorktreeManager(tmp_path / "worktrees", enabled=False),
+        PreferenceStore(tmp_path / "preferences"),
+        NotificationBus(tmp_path / "notifications.jsonl"),
+        asyncio.Semaphore(2),
+    )
+
+    prompt = manager.system_prompt(SessionRole.WORKER)
+
+    assert '{"status":"needs_manager"' in prompt
+
+
+@pytest.mark.asyncio
+async def test_manager_start_is_serialized(tmp_path: Path) -> None:
+    registry = FakeRegistry()
+    manager = ProjectManager(
+        ProjectConfig("alpha", tmp_path),
+        registry,  # type: ignore[arg-type]
+        WorktreeManager(tmp_path / "worktrees", enabled=False),
+        PreferenceStore(tmp_path / "preferences"),
+        NotificationBus(tmp_path / "notifications.jsonl"),
+        asyncio.Semaphore(2),
+    )
+
+    first, second = await asyncio.gather(manager.ensure_manager(), manager.ensure_manager())
+
+    assert first is second
+    assert registry.start_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_worker_escalation_waits_and_resumes_same_session(tmp_path: Path) -> None:
+    backlog = Backlog(tmp_path / "backlog.md", "alpha")
+    task = Task.create("Implement feature")
+    backlog.add(task)
+    registry = EscalatingRegistry()
+    waiting_snapshots: list[dict[str, str]] = []
+
+    def capture(notification: object) -> None:
+        if getattr(notification, "needs_input", False):
+            waiting_snapshots.append(dict(registry.state.waiting_tasks))
+
+    notifications = NotificationBus(tmp_path / "notifications.jsonl", on_change=capture)
+    manager = ProjectManager(
+        ProjectConfig("alpha", tmp_path),
+        registry,  # type: ignore[arg-type]
+        WorktreeManager(tmp_path / "worktrees", enabled=False),
+        PreferenceStore(tmp_path / "preferences"),
+        notifications,
+        asyncio.Semaphore(2),
+    )
+
+    await manager.execute(task, backlog)
+
+    worker_id = next(key for key in registry.handles if key.startswith("worker"))
+    assert backlog.get(task.id).state is TaskState.STARTED
+    assert registry.state.waiting_tasks == {"alpha": task.id}
+    assert notifications.pending[0].message == "Which database should the worker use?"
+    assert waiting_snapshots == [{"alpha": task.id}]
+    assert worker_id not in registry.stopped
+
+    await manager.resume_waiting("Use SQLite", backlog.get(task.id), backlog)
+
+    assert backlog.get(task.id).state is TaskState.DONE
+    assert registry.state.waiting_tasks == {}
+    assert worker_id in registry.stopped
+
+
+@pytest.mark.asyncio
+async def test_multi_worker_resume_includes_completed_sibling_branch(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init")
+    git(repo, "config", "user.email", "test@example.com")
+    git(repo, "config", "user.name", "Test")
+    (repo / "README.md").write_text("base\n", encoding="utf-8")
+    git(repo, "add", "README.md")
+    git(repo, "commit", "-m", "base")
+    backlog = Backlog(tmp_path / "backlog.md", "alpha")
+    task = Task.create("Implement feature")
+    backlog.add(task)
+    registry = MultiEscalatingRegistry()
+    manager = ProjectManager(
+        ProjectConfig("alpha", repo),
+        registry,  # type: ignore[arg-type]
+        WorktreeManager(tmp_path / "worktrees"),
+        PreferenceStore(tmp_path / "preferences"),
+        NotificationBus(tmp_path / "notifications.jsonl"),
+        asyncio.Semaphore(2),
+    )
+
+    await manager.execute(task, backlog)
+    branches = {
+        record.branch
+        for record in registry.state.sessions.values()
+        if record.role is SessionRole.WORKER
+    }
+    await manager.resume_waiting("Use SQLite", backlog.get(task.id), backlog)
+
+    assert backlog.get(task.id).state is TaskState.DONE
+    assert len(branches) == 2
+    assert all(branch in registry.review_request for branch in branches if branch)
+
+
+@pytest.mark.asyncio
+async def test_project_manager_records_discovered_work(tmp_path: Path) -> None:
+    backlog = Backlog(tmp_path / "backlog.md", "alpha")
+    registry = FakeRegistry()
+    manager = ProjectManager(
+        ProjectConfig("alpha", tmp_path),
+        registry,  # type: ignore[arg-type]
+        WorktreeManager(tmp_path / "worktrees", enabled=False),
+        PreferenceStore(tmp_path / "preferences"),
+        NotificationBus(tmp_path / "notifications.jsonl"),
+        asyncio.Semaphore(2),
+    )
+    outcome = {
+        "discovered_tasks": [
+            {
+                "title": "Investigate flaky test",
+                "description": "Observed during verification",
+                "kind": "investigation",
+                "priority": 500,
+            }
+        ]
+    }
+
+    await manager._record_discovered(outcome, backlog)
+
+    discovered = backlog.load()[0]
+    assert discovered.source is TaskSource.MANAGER
+    assert discovered.priority == 99

@@ -1,0 +1,321 @@
+from __future__ import annotations
+
+import asyncio
+import re
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import datetime
+
+from rich.text import Text
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.containers import Horizontal, Vertical
+from textual.widgets import Footer, Input, RichLog, Static
+
+from master.core.models import Notification, NotificationLevel
+from master.core.queue import NotificationBus
+
+SubmitInput = Callable[[str], Awaitable[None]]
+ToggleVoice = Callable[[bool], Awaitable[None]]
+
+ANSI_SEQUENCE = re.compile(
+    r"\x1b(?:\][^\x07]*(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~]|[@-_])"
+)
+CONTROL_CHARACTER = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def safe_display_text(value: object, *, single_line: bool = False) -> str:
+    text = ANSI_SEQUENCE.sub("", str(value))
+    text = CONTROL_CHARACTER.sub("", text)
+    return " ".join(text.split()) if single_line else text
+
+
+@dataclass(frozen=True, slots=True)
+class TaskQueueView:
+    id: str
+    title: str
+    state: str
+    activity: str
+    feedback: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ManagerQueueView:
+    project: str
+    status: str
+    tasks: tuple[TaskQueueView, ...] = ()
+
+
+class MasterTUI(App[None]):
+    CSS = """
+    Screen {
+        background: $background;
+        color: $text;
+    }
+
+    #titlebar {
+        height: 2;
+        padding: 0 2;
+        background: $background;
+        color: $primary;
+        text-style: bold;
+        content-align: left middle;
+        border-bottom: solid $primary-muted;
+    }
+
+    #workspace {
+        height: 1fr;
+        background: $background;
+    }
+
+    #stream-pane {
+        width: 3fr;
+        min-width: 40;
+        background: $background;
+        border-right: solid $primary-muted;
+        padding: 0 1 1 1;
+    }
+
+    #queue-pane {
+        width: 2fr;
+        min-width: 34;
+        background: $background;
+        padding: 0 1 1 1;
+    }
+
+    .section-heading {
+        height: 2;
+        background: $background;
+        color: $text-muted;
+        text-style: bold;
+        content-align: left middle;
+    }
+
+    RichLog {
+        background: $background;
+        scrollbar-color: $primary-muted;
+        scrollbar-background: $background;
+    }
+
+    #pending {
+        display: none;
+        height: auto;
+        max-height: 8;
+        margin: 0 0 1 0;
+        padding: 0 1;
+        background: $background;
+        color: $warning;
+        border-left: thick $warning;
+    }
+
+    #task-queues {
+        height: 1fr;
+        overflow-x: hidden;
+    }
+
+    #task-input {
+        height: 3;
+        margin: 0;
+        padding: 0 1;
+        background: $background;
+        color: $text;
+        border: none;
+        border-top: solid $primary-muted;
+    }
+
+    #task-input:focus {
+        border: none;
+        border-top: solid $primary;
+    }
+
+    Footer {
+        background: $background;
+        color: $text-muted;
+        border-top: solid $primary-muted;
+    }
+    """
+
+    BINDINGS = [
+        Binding("ctrl+q", "request_quit", "Quit", priority=True),
+        Binding("ctrl+c", "request_quit", "Quit", show=False, priority=True),
+    ]
+
+    def __init__(
+        self,
+        notifications: NotificationBus,
+        submit_input: SubmitInput,
+        toggle_voice: ToggleVoice,
+        voice_enabled: Callable[[], bool],
+        request_stop: Callable[[], None],
+        manager_queues: Callable[[], tuple[ManagerQueueView, ...]] | None = None,
+    ) -> None:
+        super().__init__()
+        self.notifications = notifications
+        self.submit_input = submit_input
+        self.toggle_voice = toggle_voice
+        self.voice_enabled = voice_enabled
+        self.request_stop = request_stop
+        self.manager_queues = manager_queues or (lambda: ())
+        self._notification_task: asyncio.Task[None] | None = None
+        self._queue_snapshot: tuple[ManagerQueueView, ...] | None = None
+
+    def compose(self) -> ComposeResult:
+        title = "MASTER  /  ORCHESTRATOR CONSOLE                        vv  voice"
+        yield Static(title, id="titlebar")
+        with Horizontal(id="workspace"):
+            with Vertical(id="stream-pane"):
+                yield Static("MASTER STREAM", classes="section-heading")
+                yield RichLog(id="stream", wrap=True, highlight=False, markup=False)
+                yield Static(id="pending")
+                yield Input(
+                    placeholder="Give master a task, feedback, or answer...", id="task-input"
+                )
+            with Vertical(id="queue-pane"):
+                yield Static("MANAGER TASK QUEUES", classes="section-heading")
+                yield RichLog(id="task-queues", wrap=True, highlight=False, markup=False)
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self._notification_task = asyncio.create_task(self._notification_loop())
+        self.set_interval(0.5, self._sync_status)
+        self._sync_status()
+        self.query_one("#task-input", Input).focus()
+
+    def on_unmount(self) -> None:
+        if self._notification_task is not None:
+            self._notification_task.cancel()
+
+    async def on_input_submitted(self, event: Input.Submitted) -> None:
+        text = event.value.strip()
+        if not text:
+            return
+        event.input.clear()
+        self.query_one("#stream", RichLog).write(
+            Text.assemble(("YOU  ", "bold #88c0d0"), safe_display_text(text))
+        )
+        await self.submit_input(text)
+
+    async def on_input_changed(self, event: Input.Changed) -> None:
+        if event.input.id != "task-input" or not event.value.endswith("vv"):
+            return
+        event.input.value = event.value[:-2]
+        await self.action_toggle_voice()
+
+    def action_request_quit(self) -> None:
+        self.query_one("#task-input", Input).disabled = True
+        self.query_one("#titlebar", Static).update("MASTER  /  SHUTTING DOWN")
+        self.request_stop()
+
+    async def action_toggle_voice(self) -> None:
+        try:
+            await self.toggle_voice(not self.voice_enabled())
+        except RuntimeError as exc:
+            self._write_stream_error("VOICE", str(exc))
+        self._sync_status()
+
+    async def _notification_loop(self) -> None:
+        while True:
+            batch = await self.notifications.next_batch(0.05)
+            for notification in batch:
+                self.query_one("#stream", RichLog).write(self.format_notification(notification))
+            self._sync_pending()
+
+    def _sync_status(self) -> None:
+        self._sync_pending()
+        self._sync_manager_queues()
+
+    def _sync_pending(self) -> None:
+        pending = self.notifications.pending
+        widget = self.query_one("#pending", Static)
+        if not pending:
+            widget.display = False
+            widget.update("")
+            return
+        widget.display = True
+        text = Text(f"PENDING ({len(pending)})\n", style="bold #ebcb8b")
+        for index, notification in enumerate(pending):
+            if index:
+                text.append("\n")
+            project = safe_display_text(notification.project, single_line=True)
+            text.append(f"{project}: ", style="bold")
+            text.append(safe_display_text(notification.message))
+        widget.update(text)
+
+    def _sync_manager_queues(self) -> None:
+        managers = self.manager_queues()
+        if managers == self._queue_snapshot:
+            return
+        self._queue_snapshot = managers
+        log = self.query_one("#task-queues", RichLog)
+        log.clear()
+        for manager in managers:
+            status_style = "#a3be8c" if manager.status != "sleeping" else "#7b8794"
+            log.write(
+                Text.assemble(
+                    (
+                        safe_display_text(manager.project, single_line=True).upper(),
+                        "bold #81a1c1",
+                    ),
+                    (f"  {manager.status}", status_style),
+                )
+            )
+            if not manager.tasks:
+                log.write(Text("  └─ queue empty", style="#5f6b78"))
+                continue
+            for task in manager.tasks:
+                state_style = {
+                    "started": "bold #a3be8c",
+                    "queued": "#88c0d0",
+                    "done": "#7b8794",
+                    "failed": "#bf616a",
+                }.get(task.state, "#d8dee9")
+                log.write(
+                    Text.assemble(
+                        ("  ├─ ", "#4c566a"),
+                        (safe_display_text(task.title, single_line=True), "bold"),
+                        (f"  {safe_display_text(task.activity, single_line=True)}", state_style),
+                    )
+                )
+                for feedback_status, feedback_text in task.feedback:
+                    marker = {
+                        "received": "★",
+                        "manager": "★→M",
+                        "worker": "★→W",
+                    }.get(feedback_status, "★")
+                    log.write(
+                        Text.assemble(
+                            (f"     {marker} ", "bold #ebcb8b"),
+                            (safe_display_text(feedback_text, single_line=True), "#c4cad2"),
+                        )
+                    )
+            log.write("")
+
+    def _write_stream_error(self, speaker: str, message: str) -> None:
+        self.query_one("#stream", RichLog).write(
+            Text.assemble(
+                (f"{safe_display_text(speaker, single_line=True)}  ", "bold #bf616a"),
+                safe_display_text(message),
+            )
+        )
+
+    @staticmethod
+    def format_notification(notification: Notification) -> Text:
+        timestamp = (
+            datetime.fromisoformat(notification.created_at).astimezone().strftime("%H:%M:%S")
+        )
+        level_styles = {
+            NotificationLevel.INFO: "#7b8794",
+            NotificationLevel.DECISION: "#b48ead",
+            NotificationLevel.INPUT: "bold #ebcb8b",
+            NotificationLevel.ERROR: "bold #bf616a",
+        }
+        marker = "?" if notification.needs_input else "·"
+        return Text.assemble(
+            (f"{timestamp}  ", "#5f6b78"),
+            (
+                f"{safe_display_text(notification.project, single_line=True):<12}",
+                "bold #81a1c1",
+            ),
+            (f" {marker} {notification.level.value:<8} ", level_styles[notification.level]),
+            safe_display_text(notification.message),
+        )

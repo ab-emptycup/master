@@ -1,0 +1,19 @@
+[master]
+data_dir = "data"
+batch_window = 0.25
+backlog_poll_interval = 2.0
+idle_timeout = 900.0
+max_total_workers = 6
+notification_history = 500
+auto_restart = true
+use_worktrees = true
+
+[voice]
+enabled = true
+command = ["whisper-stream", "-m", "models/ggml-base.en.bin"]
+
+[[projects]]
+name = "master"
+path = "."
+aliases = ["master-repo"]
+max_workers = 2

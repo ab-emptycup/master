@@ -1,0 +1,70 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from master.config import MasterConfig
+
+
+def write_config(path: Path, project_path: Path, extra: str = "") -> Path:
+    path.write_text(
+        f"""[master]
+data_dir = "runtime-data"
+opencode_command = "true"
+{extra}
+
+[voice]
+enabled = false
+
+[[projects]]
+name = "alpha"
+path = "{project_path}"
+aliases = ["a"]
+max_workers = 3
+""",
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_load_config_resolves_paths(tmp_path: Path) -> None:
+    config = MasterConfig.load(write_config(tmp_path / "master.toml", tmp_path))
+
+    assert config.root == tmp_path
+    assert config.data_dir == tmp_path / "runtime-data"
+    assert config.project("a").name == "alpha"
+    assert config.project("alpha").max_workers == 3
+    assert config.validate_runtime() == []
+
+
+def test_config_requires_projects(tmp_path: Path) -> None:
+    path = tmp_path / "master.toml"
+    path.write_text("[master]\ndata_dir = 'data'\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="at least one"):
+        MasterConfig.load(path)
+
+
+def test_config_rejects_missing_project_path(tmp_path: Path) -> None:
+    path = write_config(tmp_path / "master.toml", tmp_path / "missing")
+
+    with pytest.raises(ValueError, match="do not exist"):
+        MasterConfig.load(path)
+
+
+def test_config_rejects_duplicate_names(tmp_path: Path) -> None:
+    path = write_config(tmp_path / "master.toml", tmp_path)
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write(f'\n[[projects]]\nname = "alpha"\npath = "{tmp_path}"\n')
+
+    with pytest.raises(ValueError, match="unique"):
+        MasterConfig.load(path)
+
+
+def test_runtime_validation_reports_missing_commands(tmp_path: Path) -> None:
+    path = write_config(tmp_path / "master.toml", tmp_path)
+    config = MasterConfig.load(path)
+    object.__setattr__(config, "opencode_command", "definitely-not-a-real-command")
+
+    assert "OpenCode executable not found" in config.validate_runtime()[0]
