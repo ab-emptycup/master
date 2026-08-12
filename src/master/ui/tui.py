@@ -277,15 +277,15 @@ class MasterTUI(App[None]):
                     )
                 )
                 for feedback_status, feedback_text in task.feedback:
-                    marker = {
-                        "received": "★",
-                        "manager": "★→M",
-                        "worker": "★→W",
-                    }.get(feedback_status, "★")
+                    status = {
+                        "received": "feedback received",
+                        "manager": "manager acknowledged",
+                        "worker": "sent to worker",
+                    }.get(feedback_status, "feedback")
                     log.write(
                         Text.assemble(
-                            (f"     {marker} ", "bold #ebcb8b"),
-                            (safe_display_text(feedback_text, single_line=True), "#c4cad2"),
+                            (f"     {status}: ", "bold"),
+                            safe_display_text(feedback_text, single_line=True),
                         )
                     )
             log.write("")

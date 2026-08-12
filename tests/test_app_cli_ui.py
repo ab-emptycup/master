@@ -245,7 +245,31 @@ async def test_feedback_attaches_to_inferred_task_and_reaches_manager(tmp_path: 
     assert len(feedback) == 1
     assert feedback[0].text == "instead show worker status inline"
     assert feedback[0].status is FeedbackStatus.MANAGER
-    assert any("★→M" in item.message for item in app.notifications.history)
+    assert any(
+        "manager acknowledged feedback" in item.message
+        for item in app.notifications.history
+    )
+
+
+@pytest.mark.asyncio
+async def test_clear_tasks_cancels_work_and_empties_all_manager_queues(tmp_path: Path) -> None:
+    config = MasterConfig.load(config_file(tmp_path, projects=2))
+    app = MasterApplication(config)
+    for project in ("project-0", "project-1"):
+        app.backlogs.for_project(project).add(Task.create(f"Task for {project}"))
+        app.state.active_tasks[project] = "stale-task"
+    app._preempt_project = AsyncMock()  # type: ignore[method-assign]
+
+    await app.handle_input("/clear-tasks")
+
+    assert all(
+        not app.backlogs.for_project(project).load()
+        for project in ("project-0", "project-1")
+    )
+    assert app.state.active_tasks == {}
+    assert app.state.waiting_tasks == {}
+    assert app._preempt_project.await_count == 2
+    assert app.notifications.history[-1].message == "cleared 2 tasks from manager queues"
 
 
 @pytest.mark.asyncio

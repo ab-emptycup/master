@@ -9,7 +9,7 @@ auto_restart = true
 use_worktrees = true
 
 [voice]
-enabled = true
+enabled = false
 command = ["whisper-stream", "-m", "models/ggml-base.en.bin"]
 
 [[projects]]

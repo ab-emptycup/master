@@ -159,6 +159,9 @@ class MasterApplication:
         if text in {"/voice toggle", ":voice toggle"}:
             await self.set_voice_enabled(not self.voice_enabled)
             return
+        if text in {"/clear-tasks", ":clear-tasks"}:
+            await self.clear_manager_tasks()
+            return
 
         route = self.router.route(text, self.state.last_project)
         if route.kind is RouteKind.AMBIGUOUS:
@@ -268,7 +271,7 @@ class MasterApplication:
             await self.notifications.publish(
                 Notification(
                     route.project,
-                    f"★ feedback received for {target.id}: {target.title}",
+                    f"feedback received for {target.id}: {target.title}",
                     NotificationLevel.DECISION,
                 )
             )
@@ -294,7 +297,7 @@ class MasterApplication:
             await self.notifications.publish(
                 Notification(
                     route.project,
-                    f"★→M manager processed feedback for {target.id}",
+                    f"manager acknowledged feedback for {target.id}",
                     NotificationLevel.DECISION,
                 )
             )
@@ -310,6 +313,30 @@ class MasterApplication:
     async def _input_loop(self) -> None:
         while True:
             await self.handle_input(await self.inputs.get())
+
+    async def clear_manager_tasks(self) -> None:
+        removed = 0
+        for project in self.config.projects:
+            await self._preempt_project(project.name)
+            backlog = self.backlogs.for_project(project.name)
+            removed += len(backlog.load())
+            backlog.save([])
+            self.state.active_tasks.pop(project.name, None)
+            self.state.waiting_tasks.pop(project.name, None)
+            self._pending_feedback.pop(project.name, None)
+            for notification in tuple(self.notifications.pending):
+                if notification.project == project.name:
+                    self.notifications.resolve(notification.id)
+        self._running_tasks.clear()
+        self._recover_tasks.clear()
+        self.save_state()
+        await self.notifications.publish(
+            Notification(
+                "master",
+                f"cleared {removed} task{'s' if removed != 1 else ''} from manager queues",
+                NotificationLevel.DECISION,
+            )
+        )
 
     @property
     def voice_enabled(self) -> bool:
