@@ -16,7 +16,7 @@ from master.tracking.backlog import BacklogStore
 from master.tracking.tasks import FeedbackStatus, Task, TaskState
 from master.ui.layout import SplitLayout
 from master.ui.stream import StreamRenderer
-from master.voice.capture import TIMESTAMP_PREFIX, normalize_transcript
+from master.voice.capture import TIMESTAMP_PREFIX, VoiceCapture, normalize_transcript
 
 
 def config_file(tmp_path: Path, projects: int = 1) -> Path:
@@ -362,6 +362,16 @@ def test_voice_timestamp_prefix() -> None:
         "",
         "[00:01:02.000 --> 00:01:03.000] [BLANK_AUDIO]",
         "(silence)",
+        "(humming)",
+        "[buzzing and breathing]",
+        "(birds chirping)\r        (keyboard clicking)",
+        "(bell chimes)",
+        "[MUSIC PLAYING] (dramatic music)",
+        "(speaking in a foreign language)",
+        "(speaking Spanish)",
+        "umm... uh",
+        "你好，这是一个测试",
+        "Привет, это тест",
         "...",
         "\x1b[2K[noise]",
     ],
@@ -374,3 +384,51 @@ def test_voice_normalizes_spoken_transcript() -> None:
     raw = "[00:01:02.000 --> 00:01:03.000]  fix the TUI  "
 
     assert normalize_transcript(raw) == "fix the TUI"
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("(background noise) fix the TUI", "fix the TUI"),
+        ("[music] please add a status line", "please add a status line"),
+        ("Please support José's project", "Please support José's project"),
+    ],
+)
+def test_voice_keeps_actionable_speech_around_noise(raw: str, expected: str) -> None:
+    assert normalize_transcript(raw) == expected
+
+
+@pytest.mark.asyncio
+async def test_voice_capture_never_yields_noise_to_input_queue(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeStdout:
+        def __init__(self) -> None:
+            self.lines = iter(
+                [
+                    b"(humming)\n",
+                    b"[buzzing and breathing]\n",
+                    "Привет, это тест\n".encode(),
+                    b"(background noise) fix the TUI\n",
+                    b"",
+                ]
+            )
+
+        async def readline(self) -> bytes:
+            return next(self.lines)
+
+    class FakeProcess:
+        stdout = FakeStdout()
+        returncode = 0
+
+        async def wait(self) -> int:
+            return 0
+
+    async def fake_subprocess(*_: object, **__: object) -> FakeProcess:
+        return FakeProcess()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_subprocess)
+
+    captured = [line async for line in VoiceCapture(("fake-whisper",)).lines()]
+
+    assert captured == ["fix the TUI"]
