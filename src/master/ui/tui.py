@@ -301,7 +301,7 @@ class MasterTUI(App[None]):
     @staticmethod
     def format_notification(notification: Notification) -> Text:
         timestamp = (
-            datetime.fromisoformat(notification.created_at).astimezone().strftime("%H:%M:%S")
+            datetime.fromisoformat(notification.created_at).astimezone().strftime("%H:%M")
         )
         level_styles = {
             NotificationLevel.INFO: "#7b8794",
@@ -316,6 +316,6 @@ class MasterTUI(App[None]):
                 f"{safe_display_text(notification.project, single_line=True):<12}",
                 "bold #81a1c1",
             ),
-            (f" {marker} {notification.level.value:<8} ", level_styles[notification.level]),
-            safe_display_text(notification.message),
+            (f" {marker} ", level_styles[notification.level]),
+            (safe_display_text(notification.message), level_styles[notification.level]),
         )

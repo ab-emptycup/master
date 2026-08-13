@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -20,6 +21,37 @@ def test_safe_display_text_removes_terminal_hyperlinks() -> None:
     linked = "\x1b]8;;https://example.test\x07visible\x1b]8;;\x07"
 
     assert safe_display_text(linked) == "visible"
+
+
+@pytest.mark.parametrize(
+    ("level", "style"),
+    [
+        (NotificationLevel.INFO, "#7b8794"),
+        (NotificationLevel.DECISION, "#b48ead"),
+        (NotificationLevel.INPUT, "bold #ebcb8b"),
+        (NotificationLevel.ERROR, "bold #bf616a"),
+    ],
+)
+def test_format_notification_colors_message_without_type_or_seconds(
+    level: NotificationLevel, style: str
+) -> None:
+    notification = Notification(
+        "master",
+        "Rendered message",
+        level,
+        level is NotificationLevel.INPUT,
+        created_at="2026-08-13T12:34:56+00:00",
+    )
+
+    rendered = MasterTUI.format_notification(notification)
+    message_start = rendered.plain.index(notification.message)
+    timestamp = datetime.fromisoformat(notification.created_at).astimezone().strftime("%H:%M")
+
+    assert rendered.plain.startswith(f"{timestamp}  master")
+    assert ":56" not in rendered.plain[:8]
+    assert level.value not in rendered.plain
+    assert rendered.spans[-1].start == message_start
+    assert str(rendered.spans[-1].style) == style
 
 
 @pytest.mark.asyncio

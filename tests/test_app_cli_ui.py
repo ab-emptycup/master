@@ -376,7 +376,8 @@ def test_stream_and_split_layout_render_inputs() -> None:
     renderer.render([notice])
     layout = SplitLayout.render([notice], [pending])
 
-    assert "[alpha] [info] finished" in output.getvalue()
+    assert "[alpha] finished" in output.getvalue()
+    assert "[info]" not in output.getvalue()
     assert "PENDING INPUTS" in layout
     assert "choose a target" in layout
 

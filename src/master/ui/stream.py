@@ -15,10 +15,7 @@ class StreamRenderer:
     def format(notification: Notification) -> str:
         timestamp = datetime.fromisoformat(notification.created_at).astimezone().strftime("%H:%M")
         marker = "→" if notification.needs_input else " "
-        return (
-            f"{marker} {timestamp} [{notification.project}] "
-            f"[{notification.level.value}] {notification.message}"
-        )
+        return f"{marker} {timestamp} [{notification.project}] {notification.message}"
 
     def render(self, notifications: Iterable[Notification]) -> None:
         for notification in notifications:
