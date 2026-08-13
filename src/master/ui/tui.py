@@ -219,6 +219,7 @@ class MasterTUI(App[None]):
         self._saved_stream_position: tuple[float, bool] | None = None
         self._stream_position_restored = False
         self._stream: RichLog | None = None
+        self._history_revision = notifications.history_revision
         self._displayed_voice_draft: str | None = None
 
     def compose(self) -> ComposeResult:
@@ -268,6 +269,7 @@ class MasterTUI(App[None]):
         )
         self._persist_stream_position()
         await self.submit_input(text)
+        self._sync_stream_history()
 
     async def on_input_changed(self, event: Input.Changed) -> None:
         if event.input.id != "task-input":
@@ -311,8 +313,11 @@ class MasterTUI(App[None]):
     async def _notification_loop(self) -> None:
         while True:
             batch = await self.notifications.next_batch(0.05)
+            self._sync_stream_history()
+            history_ids = {notification.id for notification in self.notifications.history}
             for notification in batch:
-                self._write_notification(self.query_one("#stream", RichLog), notification)
+                if notification.id in history_ids:
+                    self._write_notification(self.query_one("#stream", RichLog), notification)
             self._sync_pending()
 
     def _write_notification(self, stream: RichLog, notification: Notification) -> None:
@@ -351,9 +356,21 @@ class MasterTUI(App[None]):
         self.save_stream_position(*position)
 
     def _sync_status(self) -> None:
+        self._sync_stream_history()
         self._sync_pending()
         self._sync_manager_queues()
         self._sync_voice_composer()
+        self._persist_stream_position()
+
+    def _sync_stream_history(self) -> None:
+        if self._history_revision == self.notifications.history_revision:
+            return
+        self._history_revision = self.notifications.history_revision
+        self._rendered_ids.clear()
+        stream = self.query_one("#stream", RichLog)
+        stream.clear()
+        stream.auto_scroll = True
+        stream.scroll_end(animate=False, force=True)
         self._persist_stream_position()
 
     def _sync_voice_composer(self) -> None:

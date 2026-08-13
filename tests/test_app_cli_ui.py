@@ -958,6 +958,24 @@ async def test_clear_tasks_cancels_work_and_empties_all_manager_queues(tmp_path:
 
 
 @pytest.mark.asyncio
+async def test_clear_stream_preserves_conversation_and_pending_input(tmp_path: Path) -> None:
+    app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
+    pending = Notification("master", "Which project?", needs_input=True)
+    await app.notifications.publish(Notification("master", "Previous response"))
+    await app.notifications.publish(pending)
+    conversation = object()
+    app.master_router.handle = conversation  # type: ignore[assignment]
+    app.master_router.route = AsyncMock()  # type: ignore[method-assign]
+
+    await app.handle_input("/clear-stream")
+
+    assert app.notifications.history == ()
+    assert app.notifications.pending == (pending,)
+    assert app.master_router.handle is conversation
+    app.master_router.route.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_command_c_clears_queued_and_active_tasks(tmp_path: Path) -> None:
     config = MasterConfig.load(config_file(tmp_path))
     app = MasterApplication(config)

@@ -276,6 +276,29 @@ async def test_tui_labels_typed_input_with_keyboard_prefix(tmp_path: Path) -> No
 
 
 @pytest.mark.asyncio
+async def test_tui_clears_rendered_stream_when_history_is_cleared(tmp_path: Path) -> None:
+    notifications = NotificationBus(tmp_path / "notifications.jsonl")
+    await notifications.publish(Notification("master", "Existing message"))
+
+    async def submit(message: str) -> None:
+        if message == "/clear-stream":
+            notifications.clear_history()
+
+    async def ignore_voice(_: bool) -> None:
+        pass
+
+    tui = MasterTUI(notifications, submit, ignore_voice, lambda: False, lambda: None)
+
+    async with tui.run_test(size=(100, 30)) as pilot:
+        task_input = tui.query_one("#task-input", Input)
+        task_input.value = "/clear-stream"
+        await pilot.press("enter")
+        await pilot.pause()
+
+        assert tui.query_one("#stream", RichLog).lines == []
+
+
+@pytest.mark.asyncio
 async def test_tui_restores_history_once_in_order_and_restores_scroll_position(
     tmp_path: Path,
 ) -> None:

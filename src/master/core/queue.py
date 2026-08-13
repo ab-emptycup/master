@@ -20,6 +20,7 @@ class NotificationBus:
         self._history: deque[Notification] = deque(maxlen=history_limit)
         self._ids: set[str] = set()
         self._pending: dict[str, Notification] = {}
+        self._history_revision = 0
         self.history_path = history_path
         self.on_change = on_change
         self._restore_history()
@@ -112,6 +113,14 @@ class NotificationBus:
             self.on_change(None)
         return notification
 
+    def clear_history(self) -> None:
+        self.history_path.unlink(missing_ok=True)
+        self._history.clear()
+        self._ids = set(self._pending)
+        while not self._queue.empty():
+            self._queue.get_nowait()
+        self._history_revision += 1
+
     @property
     def pending(self) -> tuple[Notification, ...]:
         return tuple(self._pending.values())
@@ -119,6 +128,10 @@ class NotificationBus:
     @property
     def history(self) -> tuple[Notification, ...]:
         return tuple(self._history)
+
+    @property
+    def history_revision(self) -> int:
+        return self._history_revision
 
     def restore_pending(self, notifications: list[Notification]) -> None:
         for notification in notifications:

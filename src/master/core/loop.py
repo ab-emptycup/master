@@ -262,6 +262,9 @@ class MasterApplication:
         if text in {"/clear-tasks", ":clear-tasks"}:
             await self.clear_manager_tasks()
             return
+        if text in {"/clear-stream", ":clear-stream"}:
+            self.notifications.clear_history()
+            return
 
         pending_route = self._active_pending_route()
         if source is InputSource.VOICE:

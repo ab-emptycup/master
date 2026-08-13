@@ -175,6 +175,23 @@ async def test_notification_bus_does_not_replay_restored_pending(tmp_path: Path)
 
 
 @pytest.mark.asyncio
+async def test_notification_bus_clears_history_without_resolving_pending(tmp_path: Path) -> None:
+    bus = NotificationBus(tmp_path / "notifications.jsonl")
+    pending = Notification("master", "answer", needs_input=True)
+    await bus.publish(Notification("master", "started"))
+    await bus.publish(pending)
+
+    bus.clear_history()
+
+    assert bus.history == ()
+    assert bus.pending == (pending,)
+    assert not bus.history_path.exists()
+    assert NotificationBus(bus.history_path).history == ()
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(bus.next_batch(0), 0.01)
+
+
+@pytest.mark.asyncio
 async def test_notification_bus_restores_order_and_deduplicates_reloads(tmp_path: Path) -> None:
     path = tmp_path / "notifications.jsonl"
     first = Notification("master", "first", id="message-1")
