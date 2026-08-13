@@ -189,6 +189,30 @@ async def test_voice_conversation_delivers_visible_response(tmp_path: Path) -> N
     assert app.notifications.history[-1].project == "master"
 
 
+@pytest.mark.asyncio
+async def test_project_conversation_is_forwarded_even_with_response(tmp_path: Path) -> None:
+    app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
+    app.master_router.route = AsyncMock(  # type: ignore[method-assign]
+        return_value=MasterDecision(
+            (
+                MasterRoute(
+                    MasterIntent.CONVERSATION,
+                    project="alpha",
+                    response="Unused direct response",
+                ),
+            ),
+            confidence=0.9,
+        )
+    )
+    manager = app.managers.get("alpha")
+    manager.forward = AsyncMock()  # type: ignore[method-assign]
+
+    await app.handle_input("How does this project work?", source=InputSource.VOICE)
+
+    manager.forward.assert_awaited_once()
+    assert app.notifications.history == ()
+
+
 @pytest.mark.parametrize("transcript", ["crowd cheering", "sound of falling water"])
 @pytest.mark.asyncio
 async def test_ambient_voice_audio_routes_to_no_action(tmp_path: Path, transcript: str) -> None:

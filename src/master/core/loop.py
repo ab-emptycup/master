@@ -693,7 +693,8 @@ class MasterApplication:
             return
 
         if route.kind is MasterIntent.CONVERSATION:
-            if route.response:
+            if route.project is None:
+                assert route.response
                 await self.notifications.publish(
                     Notification("master", route.response, NotificationLevel.INFO)
                 )
