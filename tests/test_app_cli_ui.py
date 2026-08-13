@@ -865,9 +865,7 @@ async def test_backlog_fills_four_slots_and_starts_fifth_after_completion(
 
         for task in tasks[1:]:
             releases[task.id].set()
-        await asyncio.wait_for(
-            asyncio.gather(*list(app._execution_tasks.values())), 1
-        )
+        await asyncio.wait_for(asyncio.gather(*list(app._execution_tasks.values())), 1)
 
         assert backlog.get(tasks[2].id).state is TaskState.FAILED
         assert all(
@@ -1086,9 +1084,7 @@ async def test_ambiguous_feedback_context_survives_restart(tmp_path: Path) -> No
     await restored.handle_input("the task queue panel")
 
     restored_backlog = restored.backlogs.for_project("project-0")
-    assert restored_backlog.get(queue_task.id).feedback[0].text == (
-        "instead make it more compact"
-    )
+    assert restored_backlog.get(queue_task.id).feedback[0].text == ("instead make it more compact")
     assert restored_backlog.get(voice_task.id).feedback == ()
 
 

@@ -226,9 +226,7 @@ class SessionRegistry:
                 self._update_progress(handle, await handle.client.messages(session_id))
             await asyncio.sleep(0.5)
 
-    def _update_progress(
-        self, handle: SessionHandle, messages: list[dict[str, object]]
-    ) -> None:
+    def _update_progress(self, handle: SessionHandle, messages: list[dict[str, object]]) -> None:
         token_count = session_token_count(messages)
         if token_count <= handle.record.token_count:
             return

@@ -206,9 +206,7 @@ async def test_tui_only_shows_pending_panel_for_questions(tmp_path: Path) -> Non
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("size", [(120, 40), (80, 24)])
-async def test_tui_panes_and_prompt_fit_terminal(
-    tmp_path: Path, size: tuple[int, int]
-) -> None:
+async def test_tui_panes_and_prompt_fit_terminal(tmp_path: Path, size: tuple[int, int]) -> None:
     notifications = NotificationBus(tmp_path / "notifications.jsonl")
 
     async def ignore(_: object) -> None:

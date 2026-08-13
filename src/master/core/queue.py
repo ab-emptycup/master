@@ -77,8 +77,7 @@ class NotificationBus:
         matches = [
             item
             for item in self._pending.values()
-            if item.project == notification.project
-            and item.context_id == notification.context_id
+            if item.project == notification.project and item.context_id == notification.context_id
         ]
         existing = matches[-1] if matches else None
         if existing is None:

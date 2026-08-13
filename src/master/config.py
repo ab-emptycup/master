@@ -76,9 +76,7 @@ class MasterConfig:
             incomplete_silence_seconds=max(
                 0.01, float(voice_row.get("incomplete_silence_seconds", 12.0))
             ),
-            clarification_timeout=max(
-                0.01, float(voice_row.get("clarification_timeout", 60.0))
-            ),
+            clarification_timeout=max(0.01, float(voice_row.get("clarification_timeout", 60.0))),
             vad_threshold=min(1.0, max(0.0, float(voice_row.get("vad_threshold", 0.6)))),
         )
         data_dir = (base / str(settings.get("data_dir", "data"))).resolve()

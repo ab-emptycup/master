@@ -304,11 +304,7 @@ class MasterApplication:
                     self.state.routing_receipts[input_id] = decision.to_dict()
                     self.save_state()
         except RoutingError as exc:
-            if (
-                source is InputSource.VOICE
-                and exc.confidence is not None
-                and exc.confidence < 0.2
-            ):
+            if source is InputSource.VOICE and exc.confidence is not None and exc.confidence < 0.2:
                 return
             question = "I couldn't confidently interpret that request. Please rephrase it."
             self._set_pending_route(text, question, source)
@@ -845,9 +841,7 @@ class MasterApplication:
         else:
             attempts = self._schedule_attempts.get(key, 0) + 1
             self._schedule_attempts[key] = attempts
-            self._schedule_retry_at[key] = asyncio.get_running_loop().time() + min(
-                30, 2**attempts
-            )
+            self._schedule_retry_at[key] = asyncio.get_running_loop().time() + min(30, 2**attempts)
 
     async def _queue_voice_feedback(self, project: str, task_id: str, text: str) -> None:
         key = (project, task_id)
@@ -984,9 +978,7 @@ class MasterApplication:
                 executable = self.config.voice.command[0]
                 if shutil.which(executable) is None:
                     raise RuntimeError(f"voice executable not found: {executable}")
-                capture = VoiceCapture(
-                    self._voice_command(), self.config.voice.silence_seconds
-                )
+                capture = VoiceCapture(self._voice_command(), self.config.voice.silence_seconds)
                 self.voice = capture
                 self._voice_enabled = True
                 self._voice_task = asyncio.create_task(self._voice_loop(capture))
@@ -1055,9 +1047,7 @@ class MasterApplication:
                 self.state.voice_draft = None
                 self._clear_pending_route()
                 await self.notifications.publish(
-                    Notification(
-                        "master", "cancelled pending question", NotificationLevel.DECISION
-                    )
+                    Notification("master", "cancelled pending question", NotificationLevel.DECISION)
                 )
                 return
             await self.cancel_voice_draft()
@@ -1106,8 +1096,7 @@ class MasterApplication:
             return
         extension = max(
             0.01,
-            self.config.voice.incomplete_silence_seconds
-            - self.config.voice.silence_seconds,
+            self.config.voice.incomplete_silence_seconds - self.config.voice.silence_seconds,
         )
         try:
             elapsed = max(
@@ -1380,9 +1369,7 @@ class MasterApplication:
                     data = json.loads(path.read_text(encoding="utf-8"))
                     identifier = path.stem
                     if identifier not in self.state.processed_inputs:
-                        await self.handle_input(
-                            str(data["text"]), identifier, InputSource.INBOX
-                        )
+                        await self.handle_input(str(data["text"]), identifier, InputSource.INBOX)
                         self.state.processed_inputs.append(identifier)
                         self.state.processed_inputs = self.state.processed_inputs[-1000:]
                         retained = set(self.state.processed_inputs)
@@ -1475,9 +1462,7 @@ class MasterApplication:
             await self._cancel_tasks(executions, timeout=None)
 
     @staticmethod
-    async def _cancel_tasks(
-        tasks: list[asyncio.Task[object]], timeout: float | None = 1.0
-    ) -> None:
+    async def _cancel_tasks(tasks: list[asyncio.Task[object]], timeout: float | None = 1.0) -> None:
         if not tasks:
             return
         for task in tasks:
@@ -1593,9 +1578,7 @@ class MasterApplication:
         return pending
 
     def _set_pending_route(self, request: str, question: str, source: InputSource) -> None:
-        expires_at = datetime.now(UTC) + timedelta(
-            seconds=self.config.voice.clarification_timeout
-        )
+        expires_at = datetime.now(UTC) + timedelta(seconds=self.config.voice.clarification_timeout)
         self.state.pending_route = PendingRoute(
             request=request,
             question=question,

@@ -89,9 +89,7 @@ def present_notification(
     ):
         title = task_title_lookup(notification.project, "") if task_title_lookup else None
         if title:
-            status = (
-                "completed" if notification.level is NotificationLevel.SUCCESS else "failed"
-            )
+            status = "completed" if notification.level is NotificationLevel.SUCCESS else "failed"
             return StreamPresentation(status, title)
         return None
 
@@ -104,9 +102,7 @@ def present_notification(
         if title:
             if notification.level in {NotificationLevel.SUCCESS, NotificationLevel.ERROR}:
                 status = (
-                    "completed"
-                    if notification.level is NotificationLevel.SUCCESS
-                    else "failed"
+                    "completed" if notification.level is NotificationLevel.SUCCESS else "failed"
                 )
                 return StreamPresentation(status, title)
             return StreamPresentation(

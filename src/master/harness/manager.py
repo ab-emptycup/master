@@ -334,9 +334,7 @@ class ProjectManager:
             if current is None or current.revision != revision:
                 return
             current.status = PlanningStatus.READY
-            current.briefs = tuple(
-                {"title": brief.title, "brief": brief.brief} for brief in briefs
-            )
+            current.briefs = tuple({"title": brief.title, "brief": brief.brief} for brief in briefs)
             current.error = None
             current.retry_at = None
             current.updated_at = now_iso()
@@ -1077,7 +1075,9 @@ Use one worker when parallel branches would overlap or the task is small.
 
     async def _base_commit(self) -> str | None:
         proc = await asyncio.create_subprocess_exec(
-            "git", "rev-parse", "HEAD",
+            "git",
+            "rev-parse",
+            "HEAD",
             cwd=self.project.path,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,

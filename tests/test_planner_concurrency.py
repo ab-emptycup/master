@@ -307,9 +307,7 @@ async def test_restored_project_keeps_only_one_live_manager(tmp_path: Path) -> N
     await pool.bind_restored()
 
     live = [
-        handle
-        for handle in registry.handles.values()
-        if handle.record.role is SessionRole.MANAGER
+        handle for handle in registry.handles.values() if handle.record.role is SessionRole.MANAGER
     ]
     assert live == [first]
     assert pool.get("alpha").manager is first

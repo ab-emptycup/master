@@ -40,9 +40,7 @@ def test_load_config_resolves_paths(tmp_path: Path) -> None:
 
 def test_project_worker_limit_defaults_to_four(tmp_path: Path) -> None:
     path = tmp_path / "master.toml"
-    path.write_text(
-        f'[[projects]]\nname = "alpha"\npath = "{tmp_path}"\n', encoding="utf-8"
-    )
+    path.write_text(f'[[projects]]\nname = "alpha"\npath = "{tmp_path}"\n', encoding="utf-8")
 
     config = MasterConfig.load(path)
 
