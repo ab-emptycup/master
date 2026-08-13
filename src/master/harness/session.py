@@ -210,7 +210,8 @@ class SessionRegistry:
             else:
                 progress.cancel()
                 await asyncio.gather(progress, return_exceptions=True)
-                self._update_progress(handle, [response])
+                with suppress(OpenCodeError):
+                    self._update_progress(handle, await handle.client.messages(session_id))
                 handle.record.status = SessionStatus.IDLE
                 handle.last_used = monotonic()
                 self.persist()

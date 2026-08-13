@@ -203,6 +203,9 @@ class FakeClient:
     async def prompt(self, session_id: str, text: str, **kwargs: object) -> dict[str, Any]:
         return {"parts": [{"type": "text", "text": text}]}
 
+    async def messages(self, session_id: str) -> list[dict[str, Any]]:
+        return []
+
     async def delete_session(self, session_id: str) -> None:
         self.deleted = True
 
@@ -210,6 +213,32 @@ class FakeClient:
 class ErrorClient(FakeClient):
     async def prompt(self, session_id: str, text: str, **kwargs: object) -> dict[str, Any]:
         raise OpenCodeError("prompt failed")
+
+
+class UsageClient(FakeClient):
+    async def messages(self, session_id: str) -> list[dict[str, Any]]:
+        return [
+            {"info": {"role": "assistant", "tokens": {"input": 20, "output": 5}}}
+        ]
+
+
+@pytest.mark.asyncio
+async def test_send_records_final_token_usage() -> None:
+    record = SessionRecord(
+        "record",
+        SessionRole.WORKER,
+        "alpha",
+        "http://example.test",
+        1234,
+        SessionStatus.IDLE,
+        session_id="session",
+    )
+    registry = SessionRegistry("opencode", RuntimeState(sessions={record.id: record}), lambda: None)
+    handle = SessionHandle(record, UsageClient(), "system")  # type: ignore[arg-type]
+
+    await registry.send(handle, "hello")
+
+    assert record.token_count == 25
 
 
 @pytest.mark.asyncio

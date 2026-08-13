@@ -256,6 +256,9 @@ class PromptClient:
         self.active -= 1
         return {"parts": []}
 
+    async def messages(self, *_: object) -> list[dict[str, object]]:
+        return []
+
 
 @pytest.mark.asyncio
 async def test_session_registry_keeps_each_session_single_flight() -> None:
