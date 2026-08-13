@@ -10,7 +10,12 @@ import pytest
 
 from master.core.models import RuntimeState, SessionRecord, SessionRole, SessionStatus
 from master.harness.acp import OpenCodeClient, OpenCodeError, response_text
-from master.harness.session import SessionHandle, SessionRegistry, autonomous_environment
+from master.harness.session import (
+    SessionHandle,
+    SessionRegistry,
+    autonomous_environment,
+    session_token_count,
+)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -104,6 +109,53 @@ def test_response_text_ignores_non_text_parts() -> None:
     }
 
     assert response_text(response) == "one\ntwo"
+
+
+def test_session_token_count_sums_assistant_usage() -> None:
+    messages = [
+        {"info": {"role": "user"}},
+        {
+            "info": {
+                "role": "assistant",
+                "tokens": {
+                    "input": 120,
+                    "output": 30,
+                    "reasoning": 10,
+                    "cache": {"read": 40, "write": 5},
+                },
+            }
+        },
+    ]
+
+    assert session_token_count(messages) == 205
+
+
+def test_registry_progress_updates_worker_tokens_and_activity() -> None:
+    record = SessionRecord(
+        "worker",
+        SessionRole.WORKER,
+        "alpha",
+        "http://example.test",
+        1234,
+        SessionStatus.BUSY,
+        session_id="session",
+        token_count=10,
+        last_activity_at="2026-08-13T12:00:00+00:00",
+    )
+    persisted: list[int] = []
+    registry = SessionRegistry(
+        "opencode", RuntimeState(sessions={record.id: record}), lambda: persisted.append(1)
+    )
+    handle = SessionHandle(record, FakeClient(), "system")  # type: ignore[arg-type]
+
+    registry._update_progress(
+        handle,
+        [{"info": {"role": "assistant", "tokens": {"input": 20, "output": 5}}}],
+    )
+
+    assert record.token_count == 25
+    assert record.last_activity_at != "2026-08-13T12:00:00+00:00"
+    assert persisted == [1]
 
 
 def test_autonomous_environment_allows_tools(monkeypatch: pytest.MonkeyPatch) -> None:

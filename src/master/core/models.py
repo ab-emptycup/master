@@ -136,6 +136,9 @@ class SessionRecord:
     branch: str | None = None
     pid: int | None = None
     process_identity: str | None = None
+    assignment: str | None = None
+    token_count: int = 0
+    last_activity_at: str = field(default_factory=now_iso)
     started_at: str = field(default_factory=now_iso)
 
     def to_dict(self) -> dict[str, Any]:
@@ -159,6 +162,9 @@ class SessionRecord:
             branch=data.get("branch"),
             pid=data.get("pid"),
             process_identity=data.get("process_identity"),
+            assignment=data.get("assignment"),
+            token_count=max(0, int(data.get("token_count", 0))),
+            last_activity_at=str(data.get("last_activity_at", data.get("started_at", now_iso()))),
             started_at=str(data.get("started_at", now_iso())),
         )
 

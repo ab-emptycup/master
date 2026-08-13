@@ -69,6 +69,9 @@ def test_state_round_trip(tmp_path: Path) -> None:
         cwd="/tmp/worktree",
         branch="master/task-1",
         pid=10,
+        assignment="worker:1 → persistence",
+        token_count=321,
+        last_activity_at="2026-08-13T12:00:00+00:00",
     )
     state = RuntimeState(
         sessions={record.id: record},

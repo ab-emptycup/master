@@ -67,6 +67,16 @@ class TaskQueueView:
     state: str
     activity: str
     feedback: tuple[tuple[str, str], ...] = ()
+    workers: tuple[WorkerQueueView, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class WorkerQueueView:
+    id: str
+    assignment: str
+    state: str
+    token_count: int
+    stale: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -309,6 +319,17 @@ class MasterTUI(App[None]):
                         (f"  {safe_display_text(task.activity, single_line=True)}", state_style),
                     )
                 )
+                for worker in task.workers:
+                    state = f"{worker.state}{' stale' if worker.stale else ''}"
+                    style = "bold #d08770" if worker.stale else lifecycle_style(worker.state)
+                    log.write(
+                        Text.assemble(
+                            ("     ", "#4c566a"),
+                            (safe_display_text(worker.assignment, single_line=True), "#81a1c1"),
+                            (f"  {state}", style),
+                            (f"  {worker.token_count:,} tokens", "bold #a3be8c"),
+                        )
+                    )
                 for feedback_status, feedback_text in task.feedback:
                     if feedback_status == "worker":
                         continue

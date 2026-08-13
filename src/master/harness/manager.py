@@ -729,6 +729,8 @@ result. Respond using the same completion JSON schema as before."""
                     task.id,
                     worktree.branch,
                 )
+                worker.record.assignment = f"worker:{index} → {brief.title}"
+                self.registry.persist()
                 await self.notifications.publish(
                     Notification(
                         self.project.name,

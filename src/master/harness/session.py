@@ -18,6 +18,7 @@ from master.core.models import (
     SessionRecord,
     SessionRole,
     SessionStatus,
+    now_iso,
 )
 from master.harness.acp import OpenCodeClient, OpenCodeError
 
@@ -181,7 +182,9 @@ class SessionRegistry:
                 await self.wait_until_idle(handle)
             handle.record.status = SessionStatus.BUSY
             handle.last_used = monotonic()
+            handle.record.last_activity_at = now_iso()
             self.persist()
+            progress = asyncio.create_task(self._track_progress(handle))
             try:
                 response = await handle.client.prompt(
                     session_id,
@@ -189,6 +192,8 @@ class SessionRegistry:
                     system=handle.system_prompt,
                 )
             except asyncio.CancelledError:
+                progress.cancel()
+                await asyncio.gather(progress, return_exceptions=True)
                 with suppress(TimeoutError, OpenCodeError):
                     await asyncio.wait_for(handle.client.abort(session_id), 5)
                 handle.record.status = SessionStatus.IDLE
@@ -196,15 +201,40 @@ class SessionRegistry:
                 self.persist()
                 raise
             except OpenCodeError:
+                progress.cancel()
+                await asyncio.gather(progress, return_exceptions=True)
                 await self.stop(handle.record.id)
                 handle.record.status = SessionStatus.FAILED
                 self.persist()
                 raise
             else:
+                progress.cancel()
+                await asyncio.gather(progress, return_exceptions=True)
+                self._update_progress(handle, [response])
                 handle.record.status = SessionStatus.IDLE
                 handle.last_used = monotonic()
                 self.persist()
                 return response
+
+    async def _track_progress(self, handle: SessionHandle) -> None:
+        session_id = handle.record.session_id
+        if session_id is None:
+            return
+        while True:
+            with suppress(OpenCodeError):
+                self._update_progress(handle, await handle.client.messages(session_id))
+            await asyncio.sleep(0.5)
+
+    def _update_progress(
+        self, handle: SessionHandle, messages: list[dict[str, object]]
+    ) -> None:
+        token_count = session_token_count(messages)
+        if token_count <= handle.record.token_count:
+            return
+        handle.record.token_count = token_count
+        handle.record.last_activity_at = now_iso()
+        handle.last_used = monotonic()
+        self.persist()
 
     async def wait_until_idle(self, handle: SessionHandle, timeout: float = 900.0) -> None:
         session_id = handle.record.session_id
@@ -283,3 +313,20 @@ class SessionRegistry:
             except (TimeoutError, OpenCodeError):
                 await asyncio.sleep(0.1)
         raise OpenCodeError(f"OpenCode server did not become ready at {handle.record.url}")
+
+
+def session_token_count(messages: list[dict[str, object]]) -> int:
+    total = 0
+    for message in messages:
+        info = message.get("info", message)
+        if not isinstance(info, dict) or info.get("role") not in {None, "assistant"}:
+            continue
+        tokens = info.get("tokens")
+        if not isinstance(tokens, dict):
+            continue
+        for value in tokens.values():
+            if isinstance(value, dict):
+                total += sum(item for item in value.values() if isinstance(item, int))
+            elif isinstance(value, int):
+                total += value
+    return total

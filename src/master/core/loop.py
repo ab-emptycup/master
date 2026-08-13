@@ -7,6 +7,7 @@ import shutil
 import sys
 from contextlib import suppress
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
@@ -38,11 +39,12 @@ from master.learning.project import ProjectLearner
 from master.tracking.backlog import BacklogStore
 from master.tracking.tasks import FeedbackStatus, Task, TaskKind, TaskSource, TaskState
 from master.ui.stream import StreamRenderer
-from master.ui.tui import ManagerQueueView, MasterTUI, TaskQueueView
+from master.ui.tui import ManagerQueueView, MasterTUI, TaskQueueView, WorkerQueueView
 from master.voice.capture import VoiceCapture
 from master.voice.queue import InputQueue
 
 VOICE_FEEDBACK_SETTLE_SECONDS = 5.0
+WORKER_STALE_SECONDS = 30.0
 
 
 class MasterApplication:
@@ -1008,18 +1010,19 @@ class MasterApplication:
         task_phase: str,
         planned_workers: int,
     ) -> TaskQueueView:
+        worker_records = tuple(
+            record
+            for record in self.state.sessions.values()
+            if record.project == project
+            and record.role is SessionRole.WORKER
+            and record.task_id == task.id
+            and record.status not in {SessionStatus.STOPPED, SessionStatus.FAILED}
+        )
         if task.state is TaskState.STARTED:
             if task.id in self.state.waiting_tasks.get(project, []):
                 activity = "waiting"
             else:
-                workers = sum(
-                    1
-                    for record in self.state.sessions.values()
-                    if record.project == project
-                    and record.role is SessionRole.WORKER
-                    and record.task_id == task.id
-                    and record.status not in {SessionStatus.STOPPED, SessionStatus.FAILED}
-                )
+                workers = len(worker_records)
                 activity = (
                     f"workers {workers}/{planned_workers or workers}"
                     if workers
@@ -1030,7 +1033,21 @@ class MasterApplication:
         else:
             activity = task.state.value
         feedback = tuple((item.status.value, item.text) for item in task.feedback[-3:])
-        return TaskQueueView(task.id, task.title, task.state.value, activity, feedback)
+        now = datetime.now(UTC)
+        worker_views = tuple(
+            WorkerQueueView(
+                record.id,
+                record.assignment or f"worker:{record.id[:6]} → task {task.id}",
+                record.status.value,
+                record.token_count,
+                (now - datetime.fromisoformat(record.last_activity_at)).total_seconds()
+                >= WORKER_STALE_SECONDS,
+            )
+            for record in worker_records
+        )
+        return TaskQueueView(
+            task.id, task.title, task.state.value, activity, feedback, worker_views
+        )
 
     async def _render_loop(self) -> None:
         renderer = StreamRenderer(sys.stdout)

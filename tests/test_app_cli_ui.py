@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -10,7 +11,15 @@ import pytest
 from master.__main__ import main
 from master.config import MasterConfig
 from master.core.loop import MasterApplication, enqueue_input
-from master.core.models import InputSource, Notification, NotificationLevel, RuntimeState
+from master.core.models import (
+    InputSource,
+    Notification,
+    NotificationLevel,
+    RuntimeState,
+    SessionRecord,
+    SessionRole,
+    SessionStatus,
+)
 from master.core.state import StateStore
 from master.harness.manager import ScheduleAction, ScheduleDecision
 from master.harness.router import MasterDecision, MasterIntent, MasterRoute, RoutingError
@@ -981,6 +990,43 @@ def test_manager_queue_snapshot_shows_all_managers_and_tasks(tmp_path: Path) -> 
     assert [queue.project for queue in queues] == ["project-0", "project-1"]
     assert queues[0].tasks[0].title == task.title
     assert queues[1].tasks == ()
+
+
+def test_manager_queue_snapshot_tracks_worker_progress_and_staleness(tmp_path: Path) -> None:
+    config = MasterConfig.load(config_file(tmp_path))
+    app = MasterApplication(config)
+    backlog = app.backlogs.for_project("project-0")
+    task = Task.create("Build transparent task queue")
+    backlog.add(task)
+    backlog.transition(task.id, TaskState.STARTED)
+    worker = SessionRecord(
+        "worker-session",
+        SessionRole.WORKER,
+        "project-0",
+        "http://example.test",
+        1234,
+        SessionStatus.BUSY,
+        task_id=task.id,
+        assignment="worker:1 → progress UI",
+        token_count=1_234,
+        last_activity_at=(datetime.now(UTC) - timedelta(minutes=1)).isoformat(),
+    )
+    app.state.sessions[worker.id] = worker
+
+    first = app.manager_queue_snapshot()[0].tasks[0].workers[0]
+
+    assert first.id == worker.id
+    assert first.assignment == "worker:1 → progress UI"
+    assert first.state == "busy"
+    assert first.token_count == 1_234
+    assert first.stale is True
+
+    worker.token_count = 1_500
+    worker.last_activity_at = datetime.now(UTC).isoformat()
+    updated = app.manager_queue_snapshot()[0].tasks[0].workers[0]
+
+    assert updated.token_count == 1_500
+    assert updated.stale is False
 
 
 @pytest.mark.asyncio

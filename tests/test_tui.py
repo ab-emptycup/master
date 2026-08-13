@@ -7,7 +7,13 @@ from textual.widgets import Input, RichLog, Static
 
 from master.core.models import Notification, NotificationLevel
 from master.core.queue import NotificationBus
-from master.ui.tui import ManagerQueueView, MasterTUI, TaskQueueView, safe_display_text
+from master.ui.tui import (
+    ManagerQueueView,
+    MasterTUI,
+    TaskQueueView,
+    WorkerQueueView,
+    safe_display_text,
+)
 
 
 def test_safe_display_text_removes_terminal_control_sequences() -> None:
@@ -203,6 +209,41 @@ async def test_tui_hides_feedback_sent_to_workers_from_task_queue(tmp_path: Path
         assert "Keep this visible" in rendered
         assert "Hide this worker message" not in rendered
         assert "sent to worker" not in rendered
+
+
+@pytest.mark.asyncio
+async def test_tui_refreshes_worker_tokens_and_marks_stale_activity(tmp_path: Path) -> None:
+    notifications = NotificationBus(tmp_path / "notifications.jsonl")
+
+    async def ignore(_: object) -> None:
+        pass
+
+    token_count = {"value": 100}
+
+    def queues() -> tuple[ManagerQueueView, ...]:
+        worker = WorkerQueueView(
+            "worker-session",
+            "worker:1 → progress UI",
+            "busy",
+            token_count["value"],
+            stale=token_count["value"] == 100,
+        )
+        task = TaskQueueView(
+            "task-1", "Inspect progress", "started", "workers 1/1", workers=(worker,)
+        )
+        return (ManagerQueueView("master", "workers", (task,)),)
+
+    tui = MasterTUI(notifications, ignore, ignore, lambda: False, lambda: None, queues)
+
+    async with tui.run_test(size=(100, 30)):
+        rendered = "\n".join(line.text for line in tui.query_one("#task-queues", RichLog).lines)
+        assert "worker:1 → progress UI  busy stale  100 tokens" in rendered
+
+        token_count["value"] = 250
+        tui._sync_manager_queues()
+        rendered = "\n".join(line.text for line in tui.query_one("#task-queues", RichLog).lines)
+        assert "worker:1 → progress UI  busy  250 tokens" in rendered
+        assert "stale" not in rendered
 
 
 @pytest.mark.asyncio
