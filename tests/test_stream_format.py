@@ -21,6 +21,9 @@ from master.ui.tui import (
     ("level", "style"),
     [
         (NotificationLevel.INFO, "#7b8794"),
+        (NotificationLevel.ACTIVE, "bold #88c0d0"),
+        (NotificationLevel.PENDING, "bold #ebcb8b"),
+        (NotificationLevel.SUCCESS, "bold #a3be8c"),
         (NotificationLevel.DECISION, "#a3be8c"),
         (NotificationLevel.WARNING, "bold #d08770"),
         (NotificationLevel.INPUT, "bold #ebcb8b"),
@@ -49,25 +52,26 @@ def test_tui_notifications_show_only_the_styled_message_body(
     assert notification.created_at == "2026-08-13T12:34:56+00:00"
 
 
-def test_direct_question_response_uses_theme_foreground() -> None:
+def test_direct_chat_response_is_indented_yellow() -> None:
     notification = Notification(
         "alpha",
-        "The answer follows the terminal theme.",
+        "The answer is readable.\nIt remains aligned.",
         use_theme_foreground=True,
     )
 
     rendered = MasterTUI.format_notification(notification)
 
-    assert rendered.plain == notification.message
-    assert rendered.spans == []
-    assert rendered.style == ""
+    assert rendered is not None
+    assert rendered.plain == "  The answer is readable.\n  It remains aligned."
+    assert str(rendered.style) == "#ebcb8b"
     assert notification.to_dict()["use_theme_foreground"] is True
 
 
-def test_non_question_info_keeps_muted_style() -> None:
+def test_status_update_stays_unindented_and_gray() -> None:
     rendered = MasterTUI.format_notification(Notification("alpha", "Status unchanged"))
 
     assert rendered is not None
+    assert rendered.plain == "Status unchanged"
     assert str(rendered.spans[0].style) == "#7b8794"
 
 
@@ -175,32 +179,8 @@ def test_tui_keeps_user_facing_manager_message_visible() -> None:
     rendered = MasterTUI.format_notification(notification)
 
     assert rendered is not None
-    assert rendered.plain == "I can make that change."
-
-
-@pytest.mark.asyncio
-async def test_theme_foreground_changes_between_light_and_dark_themes(tmp_path: Path) -> None:
-    notifications = NotificationBus(tmp_path / "notifications.jsonl")
-
-    async def ignore(_: object) -> None:
-        pass
-
-    tui = MasterTUI(notifications, ignore, ignore, lambda: False, lambda: None)
-
-    async with tui.run_test(size=(100, 30)) as pilot:
-        stream = tui.query_one("#stream", RichLog)
-        tui.theme = "textual-dark"
-        await pilot.pause()
-        dark_foreground = stream.styles.color
-        tui.theme = "textual-light"
-        await pilot.pause()
-        light_foreground = stream.styles.color
-
-        assert dark_foreground != light_foreground
-        rendered = MasterTUI.format_notification(
-            Notification("alpha", "Answer", use_theme_foreground=True)
-        )
-        assert rendered.spans == []
+    assert rendered.plain == "  I can make that change."
+    assert str(rendered.style) == "#ebcb8b"
 
 
 def test_headless_stream_shows_only_message_bodies() -> None:
@@ -214,6 +194,16 @@ def test_headless_stream_shows_only_message_bodies() -> None:
     renderer.render(notifications)
 
     assert output.getvalue() == "Started\nNeeds input\n"
+
+
+def test_headless_stream_indents_direct_chat_response() -> None:
+    output = io.StringIO()
+
+    StreamRenderer(output).render(
+        [Notification("alpha", "First line\nSecond line", use_theme_foreground=True)]
+    )
+
+    assert output.getvalue() == "  First line\n  Second line\n"
 
 
 def test_headless_stream_hides_internal_events_and_relabels_task_updates() -> None:

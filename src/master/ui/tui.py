@@ -495,7 +495,7 @@ class MasterTUI(App[None]):
                 (f"  {message}", "#7b8794"),
             )
         if notification.use_theme_foreground:
-            return Text(message)
+            return Text("  " + message.replace("\n", "\n  "), style="#ebcb8b")
         return Text.assemble(
             (
                 message,

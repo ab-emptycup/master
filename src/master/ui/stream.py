@@ -137,6 +137,8 @@ class StreamRenderer:
         presentation = present_notification(notification, task_title_lookup)
         if presentation is None:
             return None
+        if notification.use_theme_foreground:
+            return "  " + presentation.message.replace("\n", "\n  ")
         if presentation.task_title is not None:
             return f"  ⚙: {presentation.task_title}  {presentation.message}"
         return presentation.message
