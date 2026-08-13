@@ -90,6 +90,30 @@ async def test_tui_submits_interrupts_and_toggles_voice_with_vv(tmp_path: Path) 
 
 
 @pytest.mark.asyncio
+async def test_tui_preserves_command_c_copy_for_selected_input(tmp_path: Path) -> None:
+    notifications = NotificationBus(tmp_path / "notifications.jsonl")
+    submitted: list[str] = []
+
+    async def submit(text: str) -> None:
+        submitted.append(text)
+
+    async def ignore_voice(_: bool) -> None:
+        pass
+
+    tui = MasterTUI(notifications, submit, ignore_voice, lambda: False, lambda: None)
+
+    async with tui.run_test(size=(100, 30)) as pilot:
+        task_input = tui.query_one("#task-input", Input)
+        task_input.value = "copy me"
+        task_input.action_select_all()
+        await pilot.press("super+c")
+        await pilot.pause()
+
+        assert tui.clipboard == "copy me"
+        assert submitted == []
+
+
+@pytest.mark.asyncio
 async def test_tui_only_shows_pending_panel_for_questions(tmp_path: Path) -> None:
     notifications = NotificationBus(tmp_path / "notifications.jsonl")
 

@@ -168,6 +168,7 @@ class MasterTUI(App[None]):
     BINDINGS = [
         Binding("ctrl+q", "request_quit", "Quit", priority=True),
         Binding("ctrl+c", "request_quit", "Quit", show=False, priority=True),
+        Binding("super+c", "clear_all_tasks", "Clear all", priority=True),
     ]
 
     def __init__(
@@ -242,6 +243,13 @@ class MasterTUI(App[None]):
         except RuntimeError as exc:
             self._write_stream_error("VOICE", str(exc))
         self._sync_status()
+
+    async def action_clear_all_tasks(self) -> None:
+        focused = self.focused
+        if isinstance(focused, Input) and focused.selected_text:
+            focused.action_copy()
+            return
+        await self.submit_input("/clear-tasks")
 
     async def _notification_loop(self) -> None:
         while True:

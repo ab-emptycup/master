@@ -18,6 +18,7 @@ from master.tracking.backlog import BacklogStore
 from master.tracking.tasks import FeedbackStatus, Task, TaskState
 from master.ui.layout import SplitLayout
 from master.ui.stream import StreamRenderer
+from master.ui.tui import MasterTUI
 from master.voice.capture import (
     TIMESTAMP_PREFIX,
     VoiceCapture,
@@ -833,6 +834,47 @@ async def test_clear_tasks_cancels_work_and_empties_all_manager_queues(tmp_path:
     assert app.state.waiting_tasks == {}
     assert app._cancel_project_tasks.await_count == 2
     assert all(manager.phase == "idle" for manager in app.managers.managers.values())
+    assert app.notifications.history[-1].message == "cleared 2 tasks from manager queues"
+
+
+@pytest.mark.asyncio
+async def test_command_c_clears_queued_and_active_tasks(tmp_path: Path) -> None:
+    config = MasterConfig.load(config_file(tmp_path))
+    app = MasterApplication(config)
+    backlog = app.backlogs.for_project("project-0")
+    queued = Task.create("Queued task")
+    active = Task.create("Active task")
+    backlog.add(queued)
+    backlog.add(active)
+    backlog.transition(active.id, TaskState.STARTED)
+    app.state.add_active_task("project-0", active.id)
+    app._cancel_project_tasks = AsyncMock()  # type: ignore[method-assign]
+
+    async def ignore_voice(_: bool) -> None:
+        pass
+
+    submitted: list[str] = []
+
+    async def submit(text: str) -> None:
+        submitted.append(text)
+        await app.handle_input(text)
+
+    tui = MasterTUI(
+        app.notifications,
+        submit,
+        ignore_voice,
+        lambda: False,
+        lambda: None,
+    )
+
+    async with tui.run_test(size=(100, 30)) as pilot:
+        await pilot.press("super+c")
+        await pilot.pause()
+
+    assert submitted == ["/clear-tasks"]
+    assert backlog.load() == []
+    assert app.state.active_tasks == {}
+    app._cancel_project_tasks.assert_awaited_once_with("project-0")
     assert app.notifications.history[-1].message == "cleared 2 tasks from manager queues"
 
 
