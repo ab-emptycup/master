@@ -1040,6 +1040,18 @@ class MasterApplication:
         existing = self.state.voice_draft.text if self.state.voice_draft is not None else ""
         text = merge_voice_draft(existing, event.text)
         if is_cancel_command(event.text):
+            if self._active_pending_route() is not None:
+                if self._voice_draft_task is not None:
+                    self._voice_draft_task.cancel()
+                    self._voice_draft_task = None
+                self.state.voice_draft = None
+                self._clear_pending_route()
+                await self.notifications.publish(
+                    Notification(
+                        "master", "cancelled pending question", NotificationLevel.DECISION
+                    )
+                )
+                return
             await self.cancel_voice_draft()
             return
         if self._voice_draft_task is not None:

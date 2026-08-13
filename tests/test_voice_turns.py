@@ -201,6 +201,20 @@ def test_request_ending_in_cancel_is_not_a_control_command() -> None:
 
 
 @pytest.mark.asyncio
+async def test_spoken_cancel_clears_pending_question(tmp_path: Path) -> None:
+    app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
+    app._set_pending_route("change the color", "Which color?", InputSource.VOICE)
+
+    await app._handle_voice_event(VoiceEvent(VoiceEventKind.UPDATE, "cancel"))
+
+    assert app.state.pending_route is None
+    assert app.voice_draft is None
+    assert app.notifications.history[-1].message == "cancelled pending question"
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(app.inputs.get_envelope(), 0.01)
+
+
+@pytest.mark.asyncio
 async def test_scoped_voice_answer_and_expiry(tmp_path: Path) -> None:
     app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
     app.master_router.route = AsyncMock(  # type: ignore[method-assign]
