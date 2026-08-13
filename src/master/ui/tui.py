@@ -13,6 +13,7 @@ from textual.widgets import Footer, Input, RichLog, Static
 
 from master.core.models import Notification, NotificationLevel
 from master.core.queue import NotificationBus
+from master.ui.stream import present_notification
 
 SubmitInput = Callable[[str], Awaitable[None]]
 ToggleVoice = Callable[[bool], Awaitable[None]]
@@ -265,7 +266,9 @@ class MasterTUI(App[None]):
         while True:
             batch = await self.notifications.next_batch(0.05)
             for notification in batch:
-                self.query_one("#stream", RichLog).write(self.format_notification(notification))
+                rendered = self.format_notification(notification, self._task_title)
+                if rendered is not None:
+                    self.query_one("#stream", RichLog).write(rendered)
             self._sync_pending()
 
     def _sync_status(self) -> None:
@@ -273,7 +276,11 @@ class MasterTUI(App[None]):
         self._sync_manager_queues()
 
     def _sync_pending(self) -> None:
-        pending = self.notifications.pending
+        pending = tuple(
+            (notification, presentation)
+            for notification in self.notifications.pending
+            if (presentation := present_notification(notification, self._task_title)) is not None
+        )
         widget = self.query_one("#pending", Static)
         if not pending:
             widget.display = False
@@ -281,13 +288,25 @@ class MasterTUI(App[None]):
             return
         widget.display = True
         text = Text(f"PENDING ({len(pending)})\n", style="bold #ebcb8b")
-        for index, notification in enumerate(pending):
+        for index, (notification, presentation) in enumerate(pending):
             if index:
                 text.append("\n")
-            project = safe_display_text(notification.project, single_line=True)
-            text.append(f"{project}: ", style="bold")
-            text.append(safe_display_text(notification.message))
+            label = presentation.task_title or notification.project
+            text.append(f"{safe_display_text(label, single_line=True)}: ", style="bold")
+            text.append(safe_display_text(presentation.message))
         widget.update(text)
+
+    def _task_title(self, project: str, task_id: str) -> str | None:
+        for manager in self.manager_queues():
+            if manager.project != project:
+                continue
+            if not task_id:
+                terminal = [task for task in manager.tasks if task.state in {"done", "failed"}]
+                return terminal[0].title if len(terminal) == 1 else None
+            for task in manager.tasks:
+                if task.id == task_id:
+                    return task.title
+        return None
 
     def _sync_manager_queues(self) -> None:
         managers = self.manager_queues()
@@ -346,12 +365,25 @@ class MasterTUI(App[None]):
         )
 
     @staticmethod
-    def format_notification(notification: Notification) -> Text:
+    def format_notification(
+        notification: Notification,
+        task_title_lookup: Callable[[str, str], str | None] | None = None,
+    ) -> Text | None:
+        presentation = present_notification(notification, task_title_lookup)
+        if presentation is None:
+            return None
+        message = safe_display_text(presentation.message)
+        if presentation.task_title is not None:
+            return Text.assemble(
+                ("  ⚙: ", "bold #7b8794"),
+                (safe_display_text(presentation.task_title, single_line=True), "bold"),
+                (f"  {message}", "#7b8794"),
+            )
         if notification.use_theme_foreground:
-            return Text(safe_display_text(notification.message))
+            return Text(message)
         return Text.assemble(
             (
-                safe_display_text(notification.message),
+                message,
                 NOTIFICATION_STYLES[notification.level],
             )
         )

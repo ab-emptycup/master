@@ -1050,9 +1050,21 @@ class MasterApplication:
         )
 
     async def _render_loop(self) -> None:
-        renderer = StreamRenderer(sys.stdout)
+        renderer = StreamRenderer(sys.stdout, self._stream_task_title)
         while True:
             renderer.render(await self.notifications.next_batch(self.config.batch_window))
+
+    def _stream_task_title(self, project: str, task_id: str) -> str | None:
+        try:
+            backlog = self.backlogs.for_project(project)
+            if task_id:
+                return backlog.get(task_id).title
+            terminal = [
+                task for task in backlog.load() if task.state in {TaskState.DONE, TaskState.FAILED}
+            ]
+            return terminal[0].title if len(terminal) == 1 else None
+        except (KeyError, ValueError):
+            return None
 
     async def _backlog_loop(self) -> None:
         while True:

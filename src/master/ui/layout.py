@@ -11,7 +11,8 @@ class SplitLayout:
     def render(notifications: Iterable[Notification], pending: Iterable[Notification]) -> str:
         recent = list(notifications)
         inputs = list(pending)
-        lines = ["NOTIFICATIONS", *(StreamRenderer.format(item) for item in recent)]
+        rendered = [line for item in recent if (line := StreamRenderer.format(item)) is not None]
+        lines = ["NOTIFICATIONS", *rendered]
         lines.extend(["", "PENDING INPUTS"])
         lines.extend(f"→ [{item.project}] {item.message}" for item in inputs)
         if not inputs:

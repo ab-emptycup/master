@@ -41,6 +41,7 @@ def test_tui_notifications_show_only_the_styled_message_body(
 
     rendered = MasterTUI.format_notification(notification)
 
+    assert rendered is not None
     assert rendered.plain == "Lifecycle update"
     assert str(rendered.spans[0].style) == style
     assert notification.project == "alpha"
@@ -64,9 +65,95 @@ def test_direct_question_response_uses_theme_foreground() -> None:
 
 
 def test_non_question_info_keeps_muted_style() -> None:
-    rendered = MasterTUI.format_notification(Notification("alpha", "manager started"))
+    rendered = MasterTUI.format_notification(Notification("alpha", "Status unchanged"))
 
+    assert rendered is not None
     assert str(rendered.spans[0].style) == "#7b8794"
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "manager started",
+        "manager acknowledged feedback for task-123",
+        "worker:2 started → internal brief",
+        "recovered 2 retained worker branches",
+        "forwarded 2 feedback items to workers for task-123",
+        "worktree retained: master/task-123/1-deadbeef",
+        "stashed dirty base changes before task-123: src@stash-id",
+    ],
+)
+def test_tui_hides_internal_manager_worker_and_worktree_events(message: str) -> None:
+    assert MasterTUI.format_notification(Notification("alpha", message)) is None
+
+
+def test_tui_formats_task_update_with_title_indent_icon_and_muted_status() -> None:
+    notification = Notification("alpha", "planned 2 worker tasks for task-123")
+
+    rendered = MasterTUI.format_notification(
+        notification,
+        lambda project, task_id: (
+            "Hide internal stream events" if (project, task_id) == ("alpha", "task-123") else None
+        ),
+    )
+
+    assert rendered is not None
+    assert rendered.plain == "  ⚙: Hide internal stream events  planning complete"
+    assert "task-123" not in rendered.plain
+    assert "master/task-123" not in rendered.plain
+    assert str(rendered.spans[-1].style) == "#7b8794"
+
+
+@pytest.mark.parametrize(
+    ("level", "status"),
+    [
+        (NotificationLevel.SUCCESS, "completed"),
+        (NotificationLevel.ERROR, "failed"),
+    ],
+)
+def test_tui_replaces_arbitrary_manager_outcome_with_task_status(
+    level: NotificationLevel, status: str
+) -> None:
+    notification = Notification(
+        "alpha",
+        "Integrated master/task-123/1-secret from /tmp/internal-worktree",
+        level,
+    )
+
+    rendered = MasterTUI.format_notification(
+        notification,
+        lambda project, task_id: "Readable task" if (project, task_id) == ("alpha", "") else None,
+    )
+
+    assert rendered is not None
+    assert rendered.plain == f"  ⚙: Readable task  {status}"
+    assert "task-123" not in rendered.plain
+    assert "worktree" not in rendered.plain
+
+
+def test_tui_hides_arbitrary_manager_outcome_when_task_title_is_ambiguous() -> None:
+    notification = Notification(
+        "alpha",
+        "Integrated master/task-123/1-secret from /tmp/internal-worktree",
+        NotificationLevel.SUCCESS,
+    )
+
+    rendered = MasterTUI.format_notification(notification, lambda _project, _task_id: None)
+
+    assert rendered is None
+
+
+def test_tui_keeps_user_facing_manager_message_visible() -> None:
+    notification = Notification(
+        "alpha",
+        "I can make that change.",
+        use_theme_foreground=True,
+    )
+
+    rendered = MasterTUI.format_notification(notification)
+
+    assert rendered is not None
+    assert rendered.plain == "I can make that change."
 
 
 @pytest.mark.asyncio
@@ -105,6 +192,50 @@ def test_headless_stream_shows_only_message_bodies() -> None:
     renderer.render(notifications)
 
     assert output.getvalue() == "Started\nNeeds input\n"
+
+
+def test_headless_stream_hides_internal_events_and_relabels_task_updates() -> None:
+    output = io.StringIO()
+    renderer = StreamRenderer(
+        output,
+        lambda project, task_id: (
+            "Readable task title"
+            if project == "alpha" and task_id in {"", "task-123"}
+            else None
+        ),
+    )
+    notifications = [
+        Notification("alpha", "manager started"),
+        Notification("alpha", "worker:1 completed → implementation"),
+        Notification("alpha", "task task-123 failed: worktree master/task-123/1-secret broke"),
+        Notification(
+            "alpha",
+            "Integrated master/task-123/1-secret from /tmp/internal-worktree",
+            NotificationLevel.SUCCESS,
+        ),
+        Notification("master", "User-visible status"),
+    ]
+
+    renderer.render(notifications)
+
+    assert output.getvalue() == (
+        "  ⚙: Readable task title  failed\n"
+        "  ⚙: Readable task title  completed\n"
+        "User-visible status\n"
+    )
+    assert "task-123" not in output.getvalue()
+    assert "worktree" not in output.getvalue()
+
+
+@pytest.mark.asyncio
+async def test_hidden_stream_events_remain_in_notification_history(tmp_path: Path) -> None:
+    notifications = NotificationBus(tmp_path / "notifications.jsonl")
+    internal = Notification("alpha", "manager started")
+
+    await notifications.publish(internal)
+
+    assert notifications.history == (internal,)
+    assert MasterTUI.format_notification(internal) is None
 
 
 @pytest.mark.asyncio
@@ -181,3 +312,42 @@ async def test_pending_panel_keeps_project_context(tmp_path: Path) -> None:
         await pilot.pause()
 
         assert "alpha: Choose a target" in str(tui.query_one("#pending", Static).render())
+
+
+@pytest.mark.asyncio
+async def test_pending_panel_uses_task_title_instead_of_internal_id(tmp_path: Path) -> None:
+    notifications = NotificationBus(tmp_path / "notifications.jsonl")
+
+    async def ignore(_: object) -> None:
+        pass
+
+    tui = MasterTUI(
+        notifications,
+        ignore,
+        ignore,
+        lambda: False,
+        lambda: None,
+        lambda: (
+            ManagerQueueView(
+                "alpha",
+                "waiting",
+                (TaskQueueView("task-secret", "Readable task", "started", "waiting"),),
+            ),
+        ),
+    )
+
+    async with tui.run_test(size=(100, 30)) as pilot:
+        await notifications.publish(
+            Notification(
+                "alpha",
+                "Choose a target",
+                NotificationLevel.INPUT,
+                True,
+                context_id="task-secret",
+            )
+        )
+        await pilot.pause()
+
+        rendered = str(tui.query_one("#pending", Static).render())
+        assert "Readable task: Choose a target" in rendered
+        assert "task-secret" not in rendered
