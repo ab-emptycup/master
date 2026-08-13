@@ -1039,7 +1039,7 @@ result. Respond using the same completion JSON schema as before."""
                 message,
                 level,
                 needs_input=needs_input,
-                context_id=task.id if needs_input else None,
+                context_id=task.id,
             )
         )
         if needs_input:

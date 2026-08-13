@@ -49,6 +49,16 @@ INTERNAL_EVENT = re.compile(
     r"stashed dirty base changes"
     r")"
 )
+INTERNAL_REFERENCE = re.compile(
+    r"\b(?P<label>branch|worktree)\s+(?:\S*[/\\]\S*|[0-9a-f]{7,40})",
+    re.IGNORECASE,
+)
+
+
+def _task_message(message: str, task_id: str) -> str:
+    message = INTERNAL_REFERENCE.sub(lambda match: f"the {match.group('label')}", message)
+    message = message.replace(task_id, "this task")
+    return re.sub(r"\bworker:\d+\b", "this task", message, flags=re.IGNORECASE)
 
 
 def present_notification(
@@ -92,17 +102,18 @@ def present_notification(
             else None
         )
         if title:
-            if notification.context_id in notification.message or re.search(
-                r"(?:branch|worktree|worker|manager)(?:\s|:|/)",
-                notification.message,
-                re.IGNORECASE,
-            ):
-                return StreamPresentation("needs input", title)
-            return StreamPresentation(notification.message, title)
-        if notification.context_id in notification.message or re.search(
-            r"(?:branch|worktree|worker|manager)(?:\s|:|/)",
-            notification.message,
-            re.IGNORECASE,
+            if notification.level in {NotificationLevel.SUCCESS, NotificationLevel.ERROR}:
+                status = (
+                    "completed"
+                    if notification.level is NotificationLevel.SUCCESS
+                    else "failed"
+                )
+                return StreamPresentation(status, title)
+            return StreamPresentation(
+                _task_message(notification.message, notification.context_id), title
+            )
+        if notification.context_id in notification.message or INTERNAL_REFERENCE.search(
+            notification.message
         ):
             return None
 

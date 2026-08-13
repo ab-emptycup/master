@@ -143,6 +143,28 @@ def test_tui_hides_arbitrary_manager_outcome_when_task_title_is_ambiguous() -> N
     assert rendered is None
 
 
+def test_tui_preserves_task_question_while_removing_internal_references() -> None:
+    notification = Notification(
+        "alpha",
+        "Should worker:2 keep branch master/task-123/1-secret for task-123?",
+        NotificationLevel.INPUT,
+        needs_input=True,
+        context_id="task-123",
+    )
+
+    rendered = MasterTUI.format_notification(
+        notification,
+        lambda project, task_id: (
+            "Readable task" if (project, task_id) == ("alpha", "task-123") else None
+        ),
+    )
+
+    assert rendered is not None
+    assert rendered.plain == "  ⚙: Readable task  Should this task keep the branch for this task?"
+    assert "task-123" not in rendered.plain
+    assert "master/" not in rendered.plain
+
+
 def test_tui_keeps_user_facing_manager_message_visible() -> None:
     notification = Notification(
         "alpha",
