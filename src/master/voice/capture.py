@@ -129,39 +129,49 @@ class VoiceCapture:
         )
         assert self.process.stdout is not None
         buffered = ""
-        last_speech_at = 0.0
+        pending = b""
+        pending_text: str | None = None
+        last_update_at = 0.0
         while True:
             timeout = None
-            if buffered:
-                elapsed = asyncio.get_running_loop().time() - last_speech_at
+            if buffered or pending_text:
+                elapsed = asyncio.get_running_loop().time() - last_update_at
                 timeout = max(0.0, self.silence_seconds - elapsed)
             try:
                 if timeout is None:
-                    raw = await self.process.stdout.readline()
+                    raw = await self.process.stdout.read(4096)
                 else:
-                    raw = await asyncio.wait_for(self.process.stdout.readline(), timeout)
+                    raw = await asyncio.wait_for(self.process.stdout.read(4096), timeout)
             except TimeoutError:
+                if pending_text:
+                    buffered = merge_transcript(buffered, pending_text)
+                    pending = b""
+                    pending_text = None
                 yield buffered
                 buffered = ""
                 continue
             if not raw:
+                if pending_text:
+                    buffered = merge_transcript(buffered, pending_text)
                 if buffered:
                     yield buffered
                 break
-            text = normalize_transcript(raw.decode(errors="replace"))
-            if not text:
-                continue
-            complete = bool(END_PHRASE.search(text))
-            text = END_PHRASE.sub(" ", text)
-            text = WHITESPACE.sub(" ", text).strip(" \t\r\n.,!?;:-")
-            if text:
-                merged = merge_transcript(buffered, text)
-                if merged != buffered:
-                    buffered = merged
-                    last_speech_at = asyncio.get_running_loop().time()
-            if complete and buffered:
-                yield buffered
-                buffered = ""
+            pending += raw
+            frames, pending = _split_output_frames(pending)
+            pending_text = None
+            for frame in frames:
+                text, complete = _parse_output_frame(frame)
+                if not text:
+                    continue
+                last_update_at = asyncio.get_running_loop().time()
+                buffered = merge_transcript(buffered, text)
+                if complete and buffered:
+                    yield buffered
+                    buffered = ""
+            if pending:
+                pending_text, _ = _parse_output_frame(pending)
+                if pending_text:
+                    last_update_at = asyncio.get_running_loop().time()
         code = await self.process.wait()
         if code != 0:
             raise RuntimeError(f"voice process exited with status {code}")
@@ -175,6 +185,7 @@ class VoiceCapture:
         except TimeoutError:
             self.process.kill()
             await self.process.wait()
+
 
 def normalize_transcript(raw: str) -> str | None:
     text = ANSI_ESCAPE.sub("", raw)
@@ -208,6 +219,23 @@ def merge_transcript(buffered: str, incoming: str) -> str:
         if previous_folded[-size:] == current_folded[:size]:
             overlap = size
     return " ".join((*previous, *current[overlap:]))
+
+
+def _split_output_frames(raw: bytes) -> tuple[list[bytes], bytes]:
+    parts = re.split(rb"[\r\n]+", raw)
+    if raw.endswith((b"\r", b"\n")):
+        return [part for part in parts if part], b""
+    return [part for part in parts[:-1] if part], parts[-1]
+
+
+def _parse_output_frame(raw: bytes) -> tuple[str | None, bool]:
+    text = normalize_transcript(raw.decode(errors="replace"))
+    if not text:
+        return None, False
+    complete = bool(END_PHRASE.search(text))
+    text = END_PHRASE.sub(" ", text)
+    text = WHITESPACE.sub(" ", text).strip(" \t\r\n.,!?;:-")
+    return text or None, complete
 
 
 def _comparison_word(word: str) -> str:

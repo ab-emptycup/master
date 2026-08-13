@@ -444,7 +444,7 @@ async def test_voice_capture_never_yields_noise_to_input_queue(
                 ]
             )
 
-        async def readline(self) -> bytes:
+        async def read(self, _: int = -1) -> bytes:
             return next(self.lines)
 
     class FakeProcess:
@@ -496,7 +496,7 @@ async def test_voice_capture_emits_one_command_after_silence(
                 ]
             )
 
-        async def readline(self) -> bytes:
+        async def read(self, _: int = -1) -> bytes:
             try:
                 return next(self.lines)
             except StopIteration:
@@ -524,12 +524,93 @@ async def test_voice_capture_emits_one_command_after_silence(
 
 
 @pytest.mark.asyncio
+async def test_voice_capture_waits_for_silence_after_carriage_return_updates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    blocked = asyncio.Event()
+
+    class FakeStdout:
+        def __init__(self) -> None:
+            self.updates = iter(
+                [
+                    b"\rsimplify the master stream",
+                    b"\rsimplify the master stream timestamps omit seconds",
+                    b"\rsimplify the master stream timestamps omit seconds hide labels",
+                ]
+            )
+
+        async def read(self, _: int = -1) -> bytes:
+            try:
+                update = next(self.updates)
+            except StopIteration:
+                await blocked.wait()
+                return b""
+            await asyncio.sleep(0.006)
+            return update
+
+    class FakeProcess:
+        stdout = FakeStdout()
+        returncode = None
+
+        async def wait(self) -> int:
+            return 0
+
+    async def fake_subprocess(*_: object, **__: object) -> FakeProcess:
+        return FakeProcess()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_subprocess)
+    capture = VoiceCapture(("fake-whisper",), silence_seconds=0.01)
+    stream = capture.lines()
+
+    command = await anext(stream)
+    await stream.aclose()
+
+    assert command == "simplify the master stream timestamps omit seconds hide labels"
+
+
+@pytest.mark.asyncio
+async def test_voice_capture_times_out_an_unterminated_first_update(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    blocked = asyncio.Event()
+
+    class FakeStdout:
+        sent = False
+
+        async def read(self, _: int = -1) -> bytes:
+            if not self.sent:
+                self.sent = True
+                return b"short voice request"
+            await blocked.wait()
+            return b""
+
+    class FakeProcess:
+        stdout = FakeStdout()
+        returncode = None
+
+        async def wait(self) -> int:
+            return 0
+
+    async def fake_subprocess(*_: object, **__: object) -> FakeProcess:
+        return FakeProcess()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_subprocess)
+    capture = VoiceCapture(("fake-whisper",), silence_seconds=0.01)
+    stream = capture.lines()
+
+    command = await anext(stream)
+    await stream.aclose()
+
+    assert command == "short voice request"
+
+
+@pytest.mark.asyncio
 async def test_voice_capture_flushes_on_thats_it(monkeypatch: pytest.MonkeyPatch) -> None:
     class FakeStdout:
         def __init__(self) -> None:
             self.lines = iter([b"change the timestamps\n", b"remove seconds, that's it\n", b""])
 
-        async def readline(self) -> bytes:
+        async def read(self, _: int = -1) -> bytes:
             return next(self.lines)
 
     class FakeProcess:
