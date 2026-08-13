@@ -21,7 +21,8 @@ status questions from that snapshot. Never use tools, modify files, schedule wor
 an action happened. Project managers decide queue, interrupt, and parallel execution.
 Return exactly the requested JSON schema. Preserve the user's intent without inventing requirements.
 Natural-language destructive requests must produce a control route; Python will require the explicit
-slash command. General project conversation is routed to the relevant project manager.
+slash command. Answer general conversation directly; route project-specific conversation to the
+relevant project manager.
 """
 
 
@@ -140,12 +141,15 @@ class MasterLLMRouter:
             "- Task routes need a canonical project, concise title, complete description, and "
             "testable acceptance criteria.\n"
             "- Feedback needs a known queued or active task_id. Answer needs a waiting task_id.\n"
-            "- Conversation routes project questions to that project's manager.\n"
+            "- General conversational requests use conversation with no project and a concise "
+            "response. Project-specific conversation names that project and is handled by its "
+            "manager.\n"
             "- Status answers must use only the supplied snapshot.\n"
             "- Meta is global feedback about the orchestrator.\n"
-            "- Natural-language quit/clear/voice controls use control; do not execute them.\n"
-            "- When input_source is voice, use no_action for background speech not directed at "
-            "the orchestrator.\n"
+            "- Natural-language quit/clear/voice controls use control; do not execute them. "
+            "Requests to implement or change a slash command are tasks, not controls.\n"
+            "- When input_source is voice, use no_action for background speech or ambient audio "
+            "not directed at the orchestrator, including cheering crowds and falling water.\n"
             "- Multiple independent project routes are allowed. Ask one concise clarification "
             "instead of guessing.\n"
             f"Runtime snapshot: {json.dumps(snapshot, sort_keys=True)}\n"
@@ -230,7 +234,6 @@ class MasterLLMRouter:
                     MasterIntent.TASK,
                     MasterIntent.FEEDBACK,
                     MasterIntent.ANSWER,
-                    MasterIntent.CONVERSATION,
                 }
                 and project is None
             ):
@@ -279,6 +282,8 @@ class MasterLLMRouter:
             response = str(row.get("response") or "").strip()
             if kind is MasterIntent.STATUS and not response:
                 raise RoutingError("status route requires a response")
+            if kind is MasterIntent.CONVERSATION and project is None and not response:
+                raise RoutingError("general conversation route requires a response")
             control_value = row.get("control")
             control = str(control_value).strip() if control_value else None
             if kind is MasterIntent.CONTROL and control not in {

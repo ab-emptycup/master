@@ -169,6 +169,41 @@ async def test_complete_voice_turn_submits_at_first_pause(tmp_path: Path) -> Non
 
 
 @pytest.mark.asyncio
+async def test_voice_conversation_delivers_visible_response(tmp_path: Path) -> None:
+    app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
+    app.master_router.route = AsyncMock(  # type: ignore[method-assign]
+        return_value=MasterDecision(
+            (
+                MasterRoute(
+                    MasterIntent.CONVERSATION,
+                    response="Why did the chicken cross the road? To get to the other side.",
+                ),
+            ),
+            confidence=0.9,
+        )
+    )
+
+    await app.handle_input("Tell me a joke", source=InputSource.VOICE)
+
+    assert app.notifications.history[-1].message.startswith("Why did the chicken")
+    assert app.notifications.history[-1].project == "master"
+
+
+@pytest.mark.parametrize("transcript", ["crowd cheering", "sound of falling water"])
+@pytest.mark.asyncio
+async def test_ambient_voice_audio_routes_to_no_action(tmp_path: Path, transcript: str) -> None:
+    app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
+    app.master_router.route = AsyncMock(  # type: ignore[method-assign]
+        return_value=MasterDecision((MasterRoute(MasterIntent.NO_ACTION),), confidence=0.9)
+    )
+
+    await app.handle_input(transcript, source=InputSource.VOICE)
+
+    app.master_router.route.assert_awaited_once()  # type: ignore[union-attr]
+    assert app.notifications.history == ()
+
+
+@pytest.mark.asyncio
 async def test_incomplete_voice_turn_submits_at_hard_timeout(tmp_path: Path) -> None:
     app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
     await app._handle_voice_event(VoiceEvent(VoiceEventKind.PAUSE, "I also want you to"))
@@ -249,6 +284,39 @@ async def test_scoped_voice_answer_and_expiry(tmp_path: Path) -> None:
     app.state.pending_route.expires_at = (datetime.now(UTC) - timedelta(seconds=1)).isoformat()
     await app.handle_input("show new status", source=InputSource.VOICE)
     assert app.master_router.route.await_args_list[2].args[0] == "show new status"  # type: ignore[union-attr]
+
+
+@pytest.mark.asyncio
+async def test_clarification_retry_retains_context_and_resolves_rephrased_intent(
+    tmp_path: Path,
+) -> None:
+    app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
+    app.master_router.route = AsyncMock(  # type: ignore[method-assign]
+        side_effect=[
+            MasterDecision((), clarification="What would you like?", confidence=0.8),
+            MasterDecision((), clarification="Could you rephrase that?", confidence=0.8),
+            MasterDecision(
+                (
+                    MasterRoute(
+                        MasterIntent.CONVERSATION,
+                        response="Here is a joke.",
+                    ),
+                ),
+                confidence=0.9,
+            ),
+        ]
+    )
+
+    await app.handle_input("Tell me something", source=InputSource.VOICE)
+    await app.handle_input("Something funny", source=InputSource.VOICE)
+    await app.handle_input("Please tell me a joke", source=InputSource.VOICE)
+
+    final_prompt = app.master_router.route.await_args_list[2].args[0]  # type: ignore[union-attr]
+    assert "Tell me something" in final_prompt
+    assert "Something funny" in final_prompt
+    assert final_prompt.endswith("User reply: Please tell me a joke")
+    assert app.state.pending_route is None
+    assert app.notifications.history[-1].message == "Here is a joke."
 
 
 @pytest.mark.asyncio

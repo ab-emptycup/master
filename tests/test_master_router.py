@@ -236,3 +236,35 @@ def test_master_router_rejects_no_action_for_typed_input(tmp_path: Path) -> None
             '{"routes":[{"kind":"no_action","project":null}],"confidence":0.9}',
             {"projects": [], "input_source": "typed"},
         )
+
+
+def test_master_router_accepts_general_conversation_response(tmp_path: Path) -> None:
+    router = MasterLLMRouter(
+        tmp_path,
+        (ProjectConfig("alpha", tmp_path),),
+        FakeRegistry("{}"),  # type: ignore[arg-type]
+    )
+
+    decision = router.parse(
+        '{"routes":[{"kind":"conversation","project":null,'
+        '"response":"Why did the test pass? It had good assertions."}],"confidence":0.9}',
+        snapshot(),
+    )
+
+    assert decision.routes[0].kind is MasterIntent.CONVERSATION
+    assert decision.routes[0].project is None
+    assert decision.routes[0].response.startswith("Why did")
+
+
+def test_master_router_requires_response_for_general_conversation(tmp_path: Path) -> None:
+    router = MasterLLMRouter(
+        tmp_path,
+        (ProjectConfig("alpha", tmp_path),),
+        FakeRegistry("{}"),  # type: ignore[arg-type]
+    )
+
+    with pytest.raises(RoutingError, match="requires a response"):
+        router.parse(
+            '{"routes":[{"kind":"conversation","project":null}],"confidence":0.9}',
+            snapshot(),
+        )

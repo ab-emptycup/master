@@ -693,6 +693,11 @@ class MasterApplication:
             return
 
         if route.kind is MasterIntent.CONVERSATION:
+            if route.response:
+                await self.notifications.publish(
+                    Notification("master", route.response, NotificationLevel.INFO)
+                )
+                return
             assert route.project is not None
             backlog = self.backlogs.for_project(route.project)
             candidates = [

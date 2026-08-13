@@ -989,6 +989,43 @@ async def test_clear_resets_master_dream_and_reports_outcome(tmp_path: Path) -> 
 
 
 @pytest.mark.asyncio
+async def test_voice_clear_invokes_clear_without_routing(tmp_path: Path) -> None:
+    app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
+    app.master_router.clear = AsyncMock()  # type: ignore[method-assign]
+    app.master_router.route = AsyncMock()  # type: ignore[method-assign]
+
+    await app.handle_input("/clear", source=InputSource.VOICE)
+
+    app.master_router.clear.assert_awaited_once_with()
+    app.master_router.route.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_request_to_implement_clear_routes_as_task(tmp_path: Path) -> None:
+    app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
+    app.master_router.clear = AsyncMock()  # type: ignore[method-assign]
+    app.master_router.route = AsyncMock(  # type: ignore[method-assign]
+        return_value=MasterDecision(
+            (
+                MasterRoute(
+                    MasterIntent.TASK,
+                    project="project-0",
+                    title="Implement clear command",
+                    description="Add support for the /clear command.",
+                    acceptance_criteria=("The /clear command is supported.",),
+                ),
+            ),
+            confidence=0.9,
+        )
+    )
+
+    await app.handle_input("Implement /clear")
+
+    app.master_router.clear.assert_not_awaited()
+    assert app.backlogs.for_project("project-0").load()[0].title == "Implement clear command"
+
+
+@pytest.mark.asyncio
 async def test_command_c_clears_queued_and_active_tasks(tmp_path: Path) -> None:
     config = MasterConfig.load(config_file(tmp_path))
     app = MasterApplication(config)
