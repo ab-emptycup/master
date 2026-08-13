@@ -194,7 +194,7 @@ async def test_tui_excludes_acknowledged_and_forwarded_feedback_from_task_queue(
                     "task-1",
                     "Improve the task queue",
                     "started",
-                    "workers 1/1",
+                    "manager working",
                     (
                         ("received", "Keep this visible"),
                         ("manager", "Hide this acknowledgement"),
@@ -209,7 +209,7 @@ async def test_tui_excludes_acknowledged_and_forwarded_feedback_from_task_queue(
     async with tui.run_test(size=(100, 30)):
         rendered = "\n".join(line.text for line in tui.query_one("#task-queues", RichLog).lines)
 
-        assert "Improve the task queue  workers 1/1" in rendered
+        assert "Improve the task queue  manager working" in rendered
         assert "Keep this visible" in rendered
         assert "feedback received" in rendered
         assert "Hide this acknowledgement" not in rendered
@@ -219,21 +219,23 @@ async def test_tui_excludes_acknowledged_and_forwarded_feedback_from_task_queue(
 
 
 @pytest.mark.asyncio
-async def test_tui_refreshes_worker_tokens_and_marks_stale_activity(tmp_path: Path) -> None:
+async def test_tui_shows_active_worker_status_on_task_line_and_refreshes(
+    tmp_path: Path,
+) -> None:
     notifications = NotificationBus(tmp_path / "notifications.jsonl")
 
     async def ignore(_: object) -> None:
         pass
 
-    token_count = {"value": 100}
+    worker_status = {"state": "busy", "stale": False}
 
     def queues() -> tuple[ManagerQueueView, ...]:
         worker = WorkerQueueView(
             "worker-session",
             "worker:1 → progress UI",
-            "busy",
-            token_count["value"],
-            stale=token_count["value"] == 100,
+            worker_status["state"],
+            100,
+            stale=worker_status["stale"],
         )
         task = TaskQueueView(
             "task-1", "Inspect progress", "started", "workers 1/1", workers=(worker,)
@@ -244,13 +246,38 @@ async def test_tui_refreshes_worker_tokens_and_marks_stale_activity(tmp_path: Pa
 
     async with tui.run_test(size=(100, 30)):
         rendered = "\n".join(line.text for line in tui.query_one("#task-queues", RichLog).lines)
-        assert "worker:1 → progress UI  busy stale  100 tokens" in rendered
+        assert "Inspect progress  busy" in rendered
+        assert "workers 1/1" not in rendered
+        assert "worker:1" not in rendered
 
-        token_count["value"] = 250
+        worker_status.update(state="idle", stale=True)
         tui._sync_manager_queues()
         rendered = "\n".join(line.text for line in tui.query_one("#task-queues", RichLog).lines)
-        assert "worker:1 → progress UI  busy  250 tokens" in rendered
-        assert "stale" not in rendered
+        assert "Inspect progress  idle stale" in rendered
+        assert "Inspect progress  busy" not in rendered
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("state", "activity"),
+    [("queued", "queued"), ("started", "waiting"), ("done", "done")],
+)
+async def test_tui_preserves_status_for_tasks_without_active_workers(
+    tmp_path: Path, state: str, activity: str
+) -> None:
+    notifications = NotificationBus(tmp_path / "notifications.jsonl")
+
+    async def ignore(_: object) -> None:
+        pass
+
+    task = TaskQueueView("task-1", "No active worker", state, activity)
+    queues = (ManagerQueueView("master", "idle", (task,)),)
+    tui = MasterTUI(notifications, ignore, ignore, lambda: False, lambda: None, lambda: queues)
+
+    async with tui.run_test(size=(100, 30)):
+        rendered = "\n".join(line.text for line in tui.query_one("#task-queues", RichLog).lines)
+
+        assert f"No active worker  {activity}" in rendered
 
 
 @pytest.mark.asyncio

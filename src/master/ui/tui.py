@@ -311,25 +311,21 @@ class MasterTUI(App[None]):
                 log.write(Text("  └─ queue empty", style="#5f6b78"))
                 continue
             for task in manager.tasks:
-                state_style = lifecycle_style(task.activity, task.state)
+                status = task.activity
+                state_style = lifecycle_style(status, task.state)
+                if task.workers:
+                    worker = task.workers[0]
+                    status = f"{worker.state}{' stale' if worker.stale else ''}"
+                    state_style = (
+                        "bold #d08770" if worker.stale else lifecycle_style(worker.state)
+                    )
                 log.write(
                     Text.assemble(
                         ("  ├─ ", "#4c566a"),
                         (safe_display_text(task.title, single_line=True), "bold"),
-                        (f"  {safe_display_text(task.activity, single_line=True)}", state_style),
+                        (f"  {safe_display_text(status, single_line=True)}", state_style),
                     )
                 )
-                for worker in task.workers:
-                    state = f"{worker.state}{' stale' if worker.stale else ''}"
-                    style = "bold #d08770" if worker.stale else lifecycle_style(worker.state)
-                    log.write(
-                        Text.assemble(
-                            ("     ", "#4c566a"),
-                            (safe_display_text(worker.assignment, single_line=True), "#81a1c1"),
-                            (f"  {state}", style),
-                            (f"  {worker.token_count:,} tokens", "bold #a3be8c"),
-                        )
-                    )
                 for feedback_status, feedback_text in task.feedback:
                     if feedback_status in {"manager", "worker"}:
                         continue
