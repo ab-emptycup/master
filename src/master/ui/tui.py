@@ -11,12 +11,16 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.widgets import Footer, Input, RichLog, Static
 
-from master.core.models import InputSource, Notification, NotificationLevel
+from master.core.models import InputSource, Notification, NotificationLevel, VoiceDraft
 from master.core.queue import NotificationBus
 from master.ui.stream import present_notification
 
 SubmitInput = Callable[[str], Awaitable[None]]
 ToggleVoice = Callable[[bool], Awaitable[None]]
+VoiceDraftGetter = Callable[[], VoiceDraft | None]
+UpdateVoiceDraft = Callable[[str], None]
+SubmitVoiceDraft = Callable[[str], Awaitable[None]]
+CancelVoiceDraft = Callable[[], Awaitable[None]]
 
 ANSI_SEQUENCE = re.compile(
     r"\x1b(?:\][^\x07]*(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~]|[@-_])"
@@ -180,6 +184,7 @@ class MasterTUI(App[None]):
         Binding("ctrl+q", "request_quit", "Quit", priority=True),
         Binding("ctrl+c", "request_quit", "Quit", show=False, priority=True),
         Binding("super+c", "clear_all_tasks", "Clear all", priority=True),
+        Binding("escape", "cancel_voice_draft", "Cancel voice draft", show=False),
     ]
 
     def __init__(
@@ -193,6 +198,10 @@ class MasterTUI(App[None]):
         stream_position: float | None = None,
         stream_at_end: bool = True,
         save_stream_position: Callable[[float, bool], None] | None = None,
+        voice_draft: VoiceDraftGetter | None = None,
+        update_voice_draft: UpdateVoiceDraft | None = None,
+        submit_voice_draft: SubmitVoiceDraft | None = None,
+        cancel_voice_draft: CancelVoiceDraft | None = None,
     ) -> None:
         super().__init__()
         self.notifications = notifications
@@ -204,12 +213,17 @@ class MasterTUI(App[None]):
         self.stream_position = stream_position
         self.stream_at_end = stream_at_end
         self.save_stream_position = save_stream_position
+        self.voice_draft = voice_draft or (lambda: None)
+        self.update_voice_draft = update_voice_draft or (lambda _: None)
+        self.submit_voice_draft = submit_voice_draft
+        self.cancel_voice_draft = cancel_voice_draft
         self._notification_task: asyncio.Task[None] | None = None
         self._queue_snapshot: tuple[ManagerQueueView, ...] | None = None
         self._rendered_ids: set[str] = set()
         self._saved_stream_position: tuple[float, bool] | None = None
         self._stream_position_restored = False
         self._stream: RichLog | None = None
+        self._displayed_voice_draft: str | None = None
 
     def compose(self) -> ComposeResult:
         title = "MASTER  /  ORCHESTRATOR CONSOLE                        vv  voice"
@@ -249,6 +263,10 @@ class MasterTUI(App[None]):
         if not text:
             return
         event.input.clear()
+        if self.voice_draft() is not None and self.submit_voice_draft is not None:
+            await self.submit_voice_draft(text)
+            self._displayed_voice_draft = None
+            return
         await self.notifications.publish(
             Notification("master", text, input_source=InputSource.TYPED)
         )
@@ -256,7 +274,13 @@ class MasterTUI(App[None]):
         await self.submit_input(text)
 
     async def on_input_changed(self, event: Input.Changed) -> None:
-        if event.input.id != "task-input" or not event.value.endswith("vv"):
+        if event.input.id != "task-input":
+            return
+        if self.voice_draft() is not None:
+            self.update_voice_draft(event.value)
+            self._displayed_voice_draft = event.value
+            return
+        if not event.value.endswith("vv"):
             return
         event.input.value = event.value[:-2]
         await self.action_toggle_voice()
@@ -280,6 +304,13 @@ class MasterTUI(App[None]):
             focused.action_copy()
             return
         await self.submit_input("/clear-tasks")
+
+    async def action_cancel_voice_draft(self) -> None:
+        if self.voice_draft() is None or self.cancel_voice_draft is None:
+            return
+        await self.cancel_voice_draft()
+        self.query_one("#task-input", Input).clear()
+        self._displayed_voice_draft = None
 
     async def _notification_loop(self) -> None:
         while True:
@@ -326,7 +357,34 @@ class MasterTUI(App[None]):
     def _sync_status(self) -> None:
         self._sync_pending()
         self._sync_manager_queues()
+        self._sync_voice_composer()
         self._persist_stream_position()
+
+    def _sync_voice_composer(self) -> None:
+        draft = self.voice_draft()
+        widget = self.query_one("#task-input", Input)
+        if draft is None:
+            if (
+                self._displayed_voice_draft is not None
+                and widget.value == self._displayed_voice_draft
+            ):
+                widget.clear()
+            self._displayed_voice_draft = None
+            widget.placeholder = "Give master a task, feedback, or answer..."
+            state = "ON" if self.voice_enabled() else "OFF"
+            self.query_one("#titlebar", Static).update(
+                f"MASTER  /  ORCHESTRATOR CONSOLE                  MIC {state}  vv toggle"
+            )
+            return
+        if widget.value in {"", self._displayed_voice_draft or ""} and widget.value != draft.text:
+            widget.value = draft.text
+            widget.cursor_position = len(draft.text)
+        self._displayed_voice_draft = widget.value
+        widget.placeholder = "Voice draft — Enter send · Esc cancel"
+        self.query_one("#titlebar", Static).update(
+            f"MASTER  /  MIC {draft.status.value.upper()}"
+            "                        Enter send · Esc cancel"
+        )
 
     def _sync_pending(self) -> None:
         pending = tuple(
@@ -428,6 +486,8 @@ class MasterTUI(App[None]):
         message = safe_display_text(presentation.message)
         if notification.input_source is InputSource.TYPED:
             return Text.assemble(("⌨: ", "bold #88c0d0"), message)
+        if notification.input_source is InputSource.VOICE:
+            return Text.assemble(("🎙: ", "bold #88c0d0"), message)
         if presentation.task_title is not None:
             return Text.assemble(
                 ("  ⚙: ", "bold #7b8794"),

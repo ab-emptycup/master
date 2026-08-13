@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import re
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from enum import StrEnum
 
 TIMESTAMP_PREFIX = re.compile(
     r"^\s*\[\d{2}:\d{2}:\d{2}(?:\.\d+)?\s*-->\s*"
@@ -141,8 +143,22 @@ FILLER_ONLY = re.compile(
     re.IGNORECASE,
 )
 WHITESPACE = re.compile(r"\s+")
-END_PHRASE = re.compile(r"\bthat(?:'|’)?s\s+it\b[.!?]*", re.IGNORECASE)
+END_PHRASE = re.compile(
+    r"\b(?:that(?:'|’)?s\s+it|send\s+it)\b[.!?]*$", re.IGNORECASE
+)
 DEFAULT_SILENCE_SECONDS = 3.0
+
+
+class VoiceEventKind(StrEnum):
+    UPDATE = "update"
+    PAUSE = "pause"
+    COMMIT = "commit"
+
+
+@dataclass(frozen=True, slots=True)
+class VoiceEvent:
+    kind: VoiceEventKind
+    text: str
 
 
 class VoiceCapture:
@@ -157,7 +173,7 @@ class VoiceCapture:
         self.silence_seconds = silence_seconds
         self.process: asyncio.subprocess.Process | None = None
 
-    async def lines(self) -> AsyncIterator[str]:
+    async def events(self) -> AsyncIterator[VoiceEvent]:
         self.process = await asyncio.create_subprocess_exec(
             *self.command,
             stdout=asyncio.subprocess.PIPE,
@@ -168,9 +184,10 @@ class VoiceCapture:
         pending = b""
         pending_text: str | None = None
         last_update_at = 0.0
+        paused = False
         while True:
             timeout = None
-            if buffered or pending_text:
+            if (buffered or pending_text) and not paused:
                 elapsed = asyncio.get_running_loop().time() - last_update_at
                 timeout = max(0.0, self.silence_seconds - elapsed)
             try:
@@ -183,34 +200,47 @@ class VoiceCapture:
                     buffered = merge_transcript(buffered, pending_text)
                     pending = b""
                     pending_text = None
-                yield buffered
-                buffered = ""
+                if buffered:
+                    paused = True
+                    yield VoiceEvent(VoiceEventKind.PAUSE, buffered)
+                    buffered = ""
                 continue
             if not raw:
                 if pending_text:
                     buffered = merge_transcript(buffered, pending_text)
                 if buffered:
-                    yield buffered
+                    yield VoiceEvent(VoiceEventKind.COMMIT, buffered)
                 break
             pending += raw
             frames, pending = _split_output_frames(pending)
+            previous_pending_text = pending_text
             pending_text = None
             for frame in frames:
                 text, complete = _parse_output_frame(frame)
-                if not text:
-                    continue
-                last_update_at = asyncio.get_running_loop().time()
-                buffered = merge_transcript(buffered, text)
-                if complete and buffered:
-                    yield buffered
+                if text:
+                    merged = merge_transcript(buffered, text)
+                    if merged != buffered:
+                        last_update_at = asyncio.get_running_loop().time()
+                        paused = False
+                        buffered = merged
+                        yield VoiceEvent(VoiceEventKind.UPDATE, buffered)
+                if complete:
+                    yield VoiceEvent(VoiceEventKind.COMMIT, buffered)
                     buffered = ""
+                    paused = False
             if pending:
                 pending_text, _ = _parse_output_frame(pending)
-                if pending_text:
+                if pending_text and pending_text != previous_pending_text:
                     last_update_at = asyncio.get_running_loop().time()
+                    paused = False
         code = await self.process.wait()
         if code != 0:
             raise RuntimeError(f"voice process exited with status {code}")
+
+    async def lines(self) -> AsyncIterator[str]:
+        async for event in self.events():
+            if event.kind in {VoiceEventKind.PAUSE, VoiceEventKind.COMMIT}:
+                yield event.text
 
     async def stop(self) -> None:
         if self.process is None or self.process.returncode is not None:

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Any
 from uuid import uuid4
@@ -48,6 +48,64 @@ class PlanningStatus(StrEnum):
     PLANNING = "planning"
     READY = "ready"
     FAILED = "failed"
+
+
+class VoiceDraftStatus(StrEnum):
+    LISTENING = "listening"
+    PAUSED = "paused"
+
+
+@dataclass(slots=True)
+class VoiceDraft:
+    text: str = ""
+    status: VoiceDraftStatus = VoiceDraftStatus.LISTENING
+    started_at: str = field(default_factory=now_iso)
+    updated_at: str = field(default_factory=now_iso)
+
+    def to_dict(self) -> dict[str, str]:
+        return {
+            "text": self.text,
+            "status": self.status.value,
+            "started_at": self.started_at,
+            "updated_at": self.updated_at,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> VoiceDraft:
+        return cls(
+            text=str(data.get("text", "")),
+            status=VoiceDraftStatus(data.get("status", VoiceDraftStatus.PAUSED.value)),
+            started_at=str(data.get("started_at", now_iso())),
+            updated_at=str(data.get("updated_at", now_iso())),
+        )
+
+
+@dataclass(slots=True)
+class PendingRoute:
+    request: str
+    question: str
+    source: InputSource
+    expires_at: str
+    created_at: str = field(default_factory=now_iso)
+
+    def to_dict(self) -> dict[str, str]:
+        return {
+            "request": self.request,
+            "question": self.question,
+            "source": self.source.value,
+            "expires_at": self.expires_at,
+            "created_at": self.created_at,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> PendingRoute:
+        return cls(
+            request=str(data.get("request", "")),
+            question=str(data.get("question", "")),
+            source=InputSource(data.get("source", InputSource.TYPED.value)),
+            expires_at=str(data.get("expires_at", data.get("created_at", now_iso()))),
+            created_at=str(data.get("created_at", now_iso())),
+        )
 
 
 @dataclass(slots=True)
@@ -187,16 +245,17 @@ class RuntimeState:
     pending_schedules: dict[str, list[str]] = field(default_factory=dict)
     ambiguous_inputs: list[str] = field(default_factory=list)
     processed_inputs: list[str] = field(default_factory=list)
-    pending_route: str | None = None
+    pending_route: PendingRoute | None = None
     routing_receipts: dict[str, dict[str, Any]] = field(default_factory=dict)
     completed_route_actions: dict[str, list[int]] = field(default_factory=dict)
     planning: dict[str, dict[str, PlanningRecord]] = field(default_factory=dict)
     pending_feedback: dict[str, dict[str, Any]] = field(default_factory=dict)
     pending_voice_feedback: dict[str, dict[str, list[str]]] = field(default_factory=dict)
     voice_enabled: bool | None = None
+    voice_draft: VoiceDraft | None = None
     stream_position: float | None = None
     stream_at_end: bool = True
-    version: int = 6
+    version: int = 7
 
     @staticmethod
     def _add_task(mapping: dict[str, list[str]], project: str, task_id: str) -> None:
@@ -263,7 +322,7 @@ class RuntimeState:
             "pending_schedules": self.pending_schedules,
             "ambiguous_inputs": self.ambiguous_inputs,
             "processed_inputs": self.processed_inputs[-1000:],
-            "pending_route": self.pending_route,
+            "pending_route": self.pending_route.to_dict() if self.pending_route else None,
             "routing_receipts": self.routing_receipts,
             "completed_route_actions": self.completed_route_actions,
             "planning": {
@@ -273,6 +332,7 @@ class RuntimeState:
             "pending_feedback": self.pending_feedback,
             "pending_voice_feedback": self.pending_voice_feedback,
             "voice_enabled": self.voice_enabled,
+            "voice_draft": self.voice_draft.to_dict() if self.voice_draft else None,
             "stream_position": self.stream_position,
             "stream_at_end": self.stream_at_end,
         }
@@ -288,15 +348,36 @@ class RuntimeState:
                     result[str(project)] = list(dict.fromkeys(tasks))
             return result
 
+        pending_inputs = [
+            Notification.from_dict(item) for item in data.get("pending_inputs", [])
+        ]
+        pending_route: PendingRoute | None = None
+        raw_pending_route = data.get("pending_route")
+        if isinstance(raw_pending_route, dict):
+            pending_route = PendingRoute.from_dict(raw_pending_route)
+        elif isinstance(raw_pending_route, str) and raw_pending_route.strip():
+            question = next(
+                (
+                    item.message
+                    for item in reversed(pending_inputs)
+                    if item.project == "master" and item.context_id == "master-route"
+                ),
+                "Please clarify the pending request.",
+            )
+            pending_route = PendingRoute(
+                request=raw_pending_route,
+                question=question,
+                source=InputSource.TYPED,
+                expires_at=(datetime.now(UTC) + timedelta(seconds=60)).isoformat(),
+            )
+
         return cls(
-            version=6,
+            version=7,
             sessions={
                 key: SessionRecord.from_dict(value)
                 for key, value in data.get("sessions", {}).items()
             },
-            pending_inputs=[
-                Notification.from_dict(item) for item in data.get("pending_inputs", [])
-            ],
+            pending_inputs=pending_inputs,
             last_project=data.get("last_project"),
             active_tasks=task_lists("active_tasks"),
             waiting_tasks=task_lists("waiting_tasks"),
@@ -304,7 +385,7 @@ class RuntimeState:
             pending_schedules=task_lists("pending_schedules"),
             ambiguous_inputs=[str(text) for text in data.get("ambiguous_inputs", [])],
             processed_inputs=[str(item) for item in data.get("processed_inputs", [])],
-            pending_route=data.get("pending_route"),
+            pending_route=pending_route,
             routing_receipts={
                 str(input_id): receipt
                 for input_id, receipt in data.get("routing_receipts", {}).items()
@@ -345,6 +426,11 @@ class RuntimeState:
             },
             voice_enabled=(
                 bool(data["voice_enabled"]) if data.get("voice_enabled") is not None else None
+            ),
+            voice_draft=(
+                VoiceDraft.from_dict(data["voice_draft"])
+                if isinstance(data.get("voice_draft"), dict)
+                else None
             ),
             stream_position=(
                 max(0.0, float(data["stream_position"]))

@@ -42,6 +42,10 @@ use_worktrees = true
 [voice]
 enabled = false
 command = ["whisper-stream", "-m", "models/ggml-base.en.bin"]
+silence_seconds = 3
+incomplete_silence_seconds = 12
+clarification_timeout = 60
+vad_threshold = 0.6
 
 [[projects]]
 name = "master"
@@ -70,7 +74,11 @@ manager and its task queue, including inline planning, worker, review, and waiti
 received feedback can appear with a `feedback received` status; manager acknowledgements and
 worker-forwarding messages stay out of the task queue. Voice uses its configured default on first
 launch and remembers later changes across restarts. Type `vv` in the prompt to toggle recording;
-changes are acknowledged in the stream. The `/voice on` and `/voice off` commands are also available.
+changes are acknowledged in the stream. Speech builds one editable draft in the prompt. Complete
+requests submit after three seconds of VAD-filtered silence; incomplete requests remain open for up
+to twelve seconds. Press Enter or say `send it` or `that's it` to submit immediately, and press Escape
+or say `cancel` to discard the draft. Follow-up answers remain scoped to a visible Master question for
+60 seconds. The `/voice on` and `/voice off` commands are also available.
 Use `/quit` or `Ctrl+Q` for a graceful shutdown. `master run --no-input` supports a background
 process while retaining `master send` and configured voice input.
 

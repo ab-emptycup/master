@@ -7,7 +7,7 @@ import shutil
 import sys
 from contextlib import suppress
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
@@ -16,8 +16,12 @@ from master.core.models import (
     InputSource,
     Notification,
     NotificationLevel,
+    PendingRoute,
     SessionRole,
     SessionStatus,
+    VoiceDraft,
+    VoiceDraftStatus,
+    now_iso,
 )
 from master.core.queue import NotificationBus
 from master.core.restart import SourceWatcher
@@ -40,8 +44,14 @@ from master.tracking.backlog import BacklogStore
 from master.tracking.tasks import FeedbackStatus, Task, TaskKind, TaskSource, TaskState
 from master.ui.stream import StreamRenderer
 from master.ui.tui import ManagerQueueView, MasterTUI, TaskQueueView, WorkerQueueView
-from master.voice.capture import VoiceCapture
+from master.voice.capture import VoiceCapture, VoiceEvent, VoiceEventKind
 from master.voice.queue import InputQueue
+from master.voice.turns import (
+    is_cancel_command,
+    is_incomplete_utterance,
+    merge_voice_draft,
+    new_request_text,
+)
 
 VOICE_FEEDBACK_SETTLE_SECONDS = 5.0
 WORKER_STALE_SECONDS = 30.0
@@ -96,6 +106,8 @@ class MasterApplication:
             )
         )
         self._voice_task: asyncio.Task[None] | None = None
+        self._voice_draft_task: asyncio.Task[None] | None = None
+        self._pending_route_task: asyncio.Task[None] | None = None
         self._voice_lock = asyncio.Lock()
         self._running_tasks: set[tuple[str, str]] = set()
         self._execution_tasks: dict[tuple[str, str], asyncio.Task[None]] = {}
@@ -149,6 +161,7 @@ class MasterApplication:
         self.master_router.bind_restored()
         await self.managers.recover_planners()
         self._restore_voice_feedback_tasks()
+        self._schedule_pending_route_expiry()
         await self.notifications.publish(Notification("master", "orchestrator started"))
 
         coroutines = [
@@ -190,6 +203,10 @@ class MasterApplication:
                 await self._cancel_tasks(list(self._background_tasks.values()))
             if self._voice_feedback_tasks:
                 await self._cancel_tasks(list(self._voice_feedback_tasks.values()))
+            if self._voice_draft_task is not None:
+                await self._cancel_tasks([self._voice_draft_task])
+            if self._pending_route_task is not None:
+                await self._cancel_tasks([self._pending_route_task])
             await self.set_voice_enabled(False, notify=False, persist=False)
             await self.registry.stop_all()
             self.save_state()
@@ -238,8 +255,35 @@ class MasterApplication:
             await self.clear_manager_tasks()
             return
 
+        pending_route = self._active_pending_route()
+        if source is InputSource.VOICE:
+            replacement = new_request_text(text)
+            if replacement is not None:
+                self._clear_pending_route()
+                if not replacement:
+                    await self.notifications.publish(
+                        Notification(
+                            "master", "ready for a new request", NotificationLevel.DECISION
+                        )
+                    )
+                    return
+                text = replacement
+                pending_route = None
+            elif is_cancel_command(text) and pending_route is not None:
+                self._clear_pending_route()
+                await self.notifications.publish(
+                    Notification("master", "cancelled pending question", NotificationLevel.DECISION)
+                )
+                return
+
         snapshot = self._routing_snapshot()
         snapshot["input_source"] = source.value
+        routing_text = (
+            f"Pending request: {pending_route.request}\n"
+            f"Pending question: {pending_route.question}\nUser reply: {text}"
+            if pending_route is not None
+            else text
+        )
         try:
             if input_id is not None and input_id in self.state.routing_receipts:
                 decision = self.master_router.from_dict(
@@ -248,11 +292,6 @@ class MasterApplication:
                     validate_live_targets=False,
                 )
             else:
-                routing_text = (
-                    f"Pending request: {self.state.pending_route}\nUser reply: {text}"
-                    if self.state.pending_route
-                    else text
-                )
                 decision = await self.master_router.route(routing_text, snapshot)
                 if input_id is not None:
                     self.state.routing_receipts[input_id] = decision.to_dict()
@@ -264,11 +303,12 @@ class MasterApplication:
                 and exc.confidence < 0.2
             ):
                 return
-            self.state.pending_route = text
+            question = "I couldn't confidently interpret that request. Please rephrase it."
+            self._set_pending_route(text, question, source)
             await self.notifications.publish_or_replace_pending(
                 Notification(
                     "master",
-                    "I couldn't confidently interpret that request. Please rephrase it.",
+                    question,
                     NotificationLevel.INPUT,
                     needs_input=True,
                     context_id="master-route",
@@ -291,10 +331,8 @@ class MasterApplication:
                 ) or bool(decision.clarification)
                 if not actionable:
                     return
-                await self.notifications.publish(
-                    Notification("master", f"🎙: {text}", NotificationLevel.INFO)
-                )
-            await self._dispatch_master_decision(text, decision, input_id, source)
+            dispatch_text = routing_text if pending_route is not None else text
+            await self._dispatch_master_decision(dispatch_text, decision, input_id, source)
             return
 
         fallback_context = self.state.last_project if len(self.config.projects) == 1 else None
@@ -502,7 +540,9 @@ class MasterApplication:
         return {
             "projects": projects,
             "last_project": self.state.last_project,
-            "pending_route": self.state.pending_route,
+            "pending_route": (
+                self.state.pending_route.request if self._active_pending_route() else None
+            ),
             "pending_questions": [
                 {
                     "project": item.project,
@@ -522,7 +562,7 @@ class MasterApplication:
         source: InputSource,
     ) -> None:
         if decision.clarification:
-            self.state.pending_route = text
+            self._set_pending_route(text, decision.clarification, source)
             await self.notifications.publish_or_replace_pending(
                 Notification(
                     "master",
@@ -535,8 +575,7 @@ class MasterApplication:
             self.save_state()
             return
 
-        self.state.pending_route = None
-        self._resolve_pending_context("master", "master-route")
+        self._clear_pending_route()
         completed = set(self.state.completed_route_actions.get(input_id or "", []))
         failures: list[str] = []
         for index, route in enumerate(decision.routes):
@@ -920,6 +959,10 @@ class MasterApplication:
     def voice_enabled(self) -> bool:
         return self._voice_enabled
 
+    @property
+    def voice_draft(self) -> VoiceDraft | None:
+        return self.state.voice_draft
+
     async def set_voice_enabled(
         self, enabled: bool, notify: bool = True, persist: bool = True
     ) -> None:
@@ -934,10 +977,13 @@ class MasterApplication:
                 executable = self.config.voice.command[0]
                 if shutil.which(executable) is None:
                     raise RuntimeError(f"voice executable not found: {executable}")
-                capture = VoiceCapture(self.config.voice.command)
+                capture = VoiceCapture(
+                    self._voice_command(), self.config.voice.silence_seconds
+                )
                 self.voice = capture
                 self._voice_enabled = True
                 self._voice_task = asyncio.create_task(self._voice_loop(capture))
+                self._restore_voice_draft_timer()
             else:
                 capture = self.voice
                 task = self._voice_task
@@ -950,6 +996,12 @@ class MasterApplication:
                     await capture.stop()
                 if task is not None:
                     await asyncio.gather(task, return_exceptions=True)
+                if self._voice_draft_task is not None:
+                    self._voice_draft_task.cancel()
+                    self._voice_draft_task = None
+                if self.state.voice_draft is not None:
+                    self.state.voice_draft.status = VoiceDraftStatus.PAUSED
+                    self.state.voice_draft.updated_at = now_iso()
             if persist:
                 self._voice_preference = enabled
                 self.state.voice_enabled = enabled
@@ -962,8 +1014,8 @@ class MasterApplication:
 
     async def _voice_loop(self, capture: VoiceCapture) -> None:
         try:
-            async for line in capture.lines():
-                await self.inputs.put(line, InputSource.VOICE)
+            async for event in capture.events():
+                await self._handle_voice_event(event)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -973,6 +1025,120 @@ class MasterApplication:
                 self._voice_enabled = False
             await self.notifications.publish(
                 Notification("master", f"voice input stopped: {exc}", NotificationLevel.ERROR)
+            )
+
+    def _voice_command(self) -> tuple[str, ...]:
+        command = list(self.config.voice.command)
+        executable = Path(command[0]).name
+        if executable == "whisper-stream" and not any(
+            part in {"-vth", "--vad-thold"} for part in command
+        ):
+            command.extend(("--vad-thold", str(self.config.voice.vad_threshold)))
+        return tuple(command)
+
+    async def _handle_voice_event(self, event: VoiceEvent) -> None:
+        existing = self.state.voice_draft.text if self.state.voice_draft is not None else ""
+        text = merge_voice_draft(existing, event.text)
+        if is_cancel_command(event.text):
+            await self.cancel_voice_draft()
+            return
+        if self._voice_draft_task is not None:
+            self._voice_draft_task.cancel()
+            self._voice_draft_task = None
+        status = (
+            VoiceDraftStatus.PAUSED
+            if event.kind is VoiceEventKind.PAUSE
+            else VoiceDraftStatus.LISTENING
+        )
+        self._set_voice_draft(text, status)
+        if event.kind is VoiceEventKind.COMMIT:
+            await self.submit_voice_draft()
+        elif event.kind is VoiceEventKind.PAUSE:
+            if is_incomplete_utterance(text):
+                delay = max(
+                    0.01,
+                    self.config.voice.incomplete_silence_seconds
+                    - self.config.voice.silence_seconds,
+                )
+                self._voice_draft_task = asyncio.create_task(
+                    self._submit_incomplete_voice_draft(delay)
+                )
+            else:
+                await self.submit_voice_draft()
+
+    async def _submit_incomplete_voice_draft(self, delay: float) -> None:
+        try:
+            await asyncio.sleep(delay)
+            await self.submit_voice_draft()
+        except asyncio.CancelledError:
+            raise
+        finally:
+            if self._voice_draft_task is asyncio.current_task():
+                self._voice_draft_task = None
+
+    def _restore_voice_draft_timer(self) -> None:
+        draft = self.state.voice_draft
+        if (
+            draft is None
+            or draft.status is not VoiceDraftStatus.PAUSED
+            or not is_incomplete_utterance(draft.text)
+        ):
+            return
+        extension = max(
+            0.01,
+            self.config.voice.incomplete_silence_seconds
+            - self.config.voice.silence_seconds,
+        )
+        try:
+            elapsed = max(
+                0.0,
+                (datetime.now(UTC) - datetime.fromisoformat(draft.updated_at)).total_seconds(),
+            )
+        except ValueError:
+            elapsed = 0.0
+        self._voice_draft_task = asyncio.create_task(
+            self._submit_incomplete_voice_draft(max(0.01, extension - elapsed))
+        )
+
+    def _set_voice_draft(self, text: str, status: VoiceDraftStatus) -> None:
+        if self.state.voice_draft is None:
+            self.state.voice_draft = VoiceDraft(text=text, status=status)
+        else:
+            self.state.voice_draft.text = text
+            self.state.voice_draft.status = status
+            self.state.voice_draft.updated_at = now_iso()
+        self.save_state()
+
+    def update_voice_draft(self, text: str) -> None:
+        if self.state.voice_draft is None:
+            return
+        self._set_voice_draft(text, self.state.voice_draft.status)
+
+    async def submit_voice_draft(self, text: str | None = None) -> None:
+        draft = self.state.voice_draft
+        submitted = (text if text is not None else (draft.text if draft else "")).strip()
+        current = asyncio.current_task()
+        if self._voice_draft_task is not None and self._voice_draft_task is not current:
+            self._voice_draft_task.cancel()
+        self._voice_draft_task = None
+        self.state.voice_draft = None
+        self.save_state()
+        if submitted:
+            await self.notifications.publish(
+                Notification("master", submitted, input_source=InputSource.VOICE)
+            )
+            await self.inputs.put(submitted, InputSource.VOICE)
+
+    async def cancel_voice_draft(self) -> None:
+        if self._voice_draft_task is not None:
+            self._voice_draft_task.cancel()
+            self._voice_draft_task = None
+        had_draft = self.state.voice_draft is not None
+        self.state.voice_draft = None
+        self.save_state()
+        if had_draft:
+            await self.notifications.publish(
+                Notification("master", "voice draft cancelled", NotificationLevel.DECISION)
             )
 
     async def _tui_loop(self) -> None:
@@ -986,6 +1152,10 @@ class MasterApplication:
             self.state.stream_position,
             self.state.stream_at_end,
             self._save_stream_position,
+            lambda: self.voice_draft,
+            self.update_voice_draft,
+            self.submit_voice_draft,
+            self.cancel_voice_draft,
         )
         await tui.run_async()
 
@@ -1389,6 +1559,74 @@ class MasterApplication:
                 if notification.project == "master":
                     return notification.id
         return None
+
+    def _active_pending_route(self) -> PendingRoute | None:
+        pending = self.state.pending_route
+        if pending is None:
+            return None
+        try:
+            expired = datetime.fromisoformat(pending.expires_at) <= datetime.now(UTC)
+        except ValueError:
+            expired = True
+        if expired:
+            self._clear_pending_route()
+            return None
+        return pending
+
+    def _set_pending_route(self, request: str, question: str, source: InputSource) -> None:
+        expires_at = datetime.now(UTC) + timedelta(
+            seconds=self.config.voice.clarification_timeout
+        )
+        self.state.pending_route = PendingRoute(
+            request=request,
+            question=question,
+            source=source,
+            expires_at=expires_at.isoformat(),
+        )
+        self._schedule_pending_route_expiry()
+
+    def _schedule_pending_route_expiry(self) -> None:
+        if self._pending_route_task is not None:
+            self._pending_route_task.cancel()
+            self._pending_route_task = None
+        pending = self.state.pending_route
+        if pending is None:
+            return
+        try:
+            delay = max(
+                0.0,
+                (datetime.fromisoformat(pending.expires_at) - datetime.now(UTC)).total_seconds(),
+            )
+            asyncio.get_running_loop()
+        except (RuntimeError, ValueError):
+            return
+        self._pending_route_task = asyncio.create_task(
+            self._expire_pending_route_after(pending.created_at, delay)
+        )
+
+    async def _expire_pending_route_after(self, created_at: str, delay: float) -> None:
+        try:
+            await asyncio.sleep(delay)
+            pending = self.state.pending_route
+            if pending is not None and pending.created_at == created_at:
+                self._clear_pending_route()
+        except asyncio.CancelledError:
+            raise
+        finally:
+            if self._pending_route_task is asyncio.current_task():
+                self._pending_route_task = None
+
+    def _clear_pending_route(self) -> None:
+        try:
+            current = asyncio.current_task()
+        except RuntimeError:
+            current = None
+        if self._pending_route_task is not None and self._pending_route_task is not current:
+            self._pending_route_task.cancel()
+        self._pending_route_task = None
+        self.state.pending_route = None
+        self._resolve_pending_context("master", "master-route")
+        self.save_state()
 
     def _resolve_pending_context(self, project: str, context_id: str) -> None:
         for notification in tuple(self.notifications.pending):

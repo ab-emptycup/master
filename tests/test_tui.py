@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from textual.widgets import Input, RichLog, Static
 
-from master.core.models import Notification, NotificationLevel
+from master.core.models import Notification, NotificationLevel, VoiceDraft, VoiceDraftStatus
 from master.core.queue import NotificationBus
 from master.ui.tui import (
     ManagerQueueView,
@@ -92,6 +92,66 @@ async def test_tui_submits_interrupts_and_toggles_voice_with_vv(tmp_path: Path) 
         await pilot.pause()
 
         assert voice["enabled"] is True
+        assert task_input.value == ""
+
+
+@pytest.mark.asyncio
+async def test_tui_edits_submits_and_cancels_voice_draft(tmp_path: Path) -> None:
+    notifications = NotificationBus(tmp_path / "notifications.jsonl")
+    draft: dict[str, VoiceDraft | None] = {
+        "value": VoiceDraft("change responses to yellow", VoiceDraftStatus.PAUSED)
+    }
+    submitted: list[str] = []
+    cancelled: list[bool] = []
+
+    async def ignore_input(_: str) -> None:
+        pass
+
+    async def ignore_voice(_: bool) -> None:
+        pass
+
+    def update(text: str) -> None:
+        assert draft["value"] is not None
+        draft["value"].text = text
+
+    async def submit(text: str) -> None:
+        submitted.append(text)
+        draft["value"] = None
+
+    async def cancel() -> None:
+        cancelled.append(True)
+        draft["value"] = None
+
+    tui = MasterTUI(
+        notifications,
+        ignore_input,
+        ignore_voice,
+        lambda: True,
+        lambda: None,
+        voice_draft=lambda: draft["value"],
+        update_voice_draft=update,
+        submit_voice_draft=submit,
+        cancel_voice_draft=cancel,
+    )
+
+    async with tui.run_test(size=(120, 40)) as pilot:
+        task_input = tui.query_one("#task-input", Input)
+        assert task_input.value == "change responses to yellow"
+        task_input.value = "change responses to yellow "
+        await pilot.pause(0.6)
+        assert draft["value"] is not None
+        assert draft["value"].text.endswith(" ")
+        assert task_input.value.endswith(" ")
+        task_input.value = "change responses to bright yellow"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert submitted == ["change responses to bright yellow"]
+
+        draft["value"] = VoiceDraft("discard this", VoiceDraftStatus.LISTENING)
+        tui._sync_status()
+        await pilot.press("escape")
+        await pilot.pause()
+        assert cancelled == [True]
         assert task_input.value == ""
 
 

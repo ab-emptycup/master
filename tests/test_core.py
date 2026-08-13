@@ -98,9 +98,31 @@ def test_state_migrates_legacy_scalar_task_state() -> None:
         }
     )
 
-    assert restored.version == 6
+    assert restored.version == 7
     assert restored.active_tasks == {"podium": ["task-1"]}
     assert restored.waiting_tasks == {"podium": ["task-1"]}
+
+
+def test_state_migrates_legacy_pending_route_with_question() -> None:
+    notification = Notification(
+        "master",
+        "Which color?",
+        NotificationLevel.INPUT,
+        True,
+        context_id="master-route",
+    )
+
+    restored = RuntimeState.from_dict(
+        {
+            "version": 6,
+            "pending_route": "change the response color",
+            "pending_inputs": [notification.to_dict()],
+        }
+    )
+
+    assert restored.pending_route is not None
+    assert restored.pending_route.request == "change the response color"
+    assert restored.pending_route.question == "Which color?"
 
 
 def test_state_store_quarantines_corruption(tmp_path: Path) -> None:

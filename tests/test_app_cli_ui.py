@@ -19,6 +19,7 @@ from master.core.models import (
     SessionRecord,
     SessionRole,
     SessionStatus,
+    VoiceDraftStatus,
 )
 from master.core.state import StateStore
 from master.harness.manager import ScheduleAction, ScheduleDecision
@@ -160,7 +161,8 @@ async def test_low_confidence_typed_prompt_is_replaced_without_stream_spam(
     assert len(app.notifications.pending) == 1
     assert len(app.notifications.history) == 1
     assert "0.3" not in app.notifications.history[0].message
-    assert app.state.pending_route == "second incomplete request"
+    assert app.state.pending_route is not None
+    assert app.state.pending_route.request == "second incomplete request"
 
 
 @pytest.mark.asyncio
@@ -190,11 +192,14 @@ async def test_actionable_voice_is_rendered_before_its_task_status(tmp_path: Pat
         )
     )
 
-    await app.handle_input("update the footer", source=InputSource.VOICE)
+    app._set_voice_draft("update the footer", VoiceDraftStatus.PAUSED)
+    await app.submit_voice_draft()
+    envelope = await app.inputs.get_envelope()
+    await app.handle_input(envelope.text, source=envelope.source)
 
     messages = [item.message for item in app.notifications.history]
     assert messages[:2] == [
-        "🎙: update the footer",
+        "update the footer",
         f"queued {app.backlogs.for_project('project-0').load()[0].id}: Update footer",
     ]
 

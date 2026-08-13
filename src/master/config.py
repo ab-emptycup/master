@@ -19,6 +19,10 @@ class ProjectConfig:
 class VoiceConfig:
     enabled: bool = False
     command: tuple[str, ...] = ("whisper-stream",)
+    silence_seconds: float = 3.0
+    incomplete_silence_seconds: float = 12.0
+    clarification_timeout: float = 60.0
+    vad_threshold: float = 0.6
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +72,14 @@ class MasterConfig:
         voice = VoiceConfig(
             enabled=bool(voice_row.get("enabled", False)),
             command=tuple(str(part) for part in voice_row.get("command", ["whisper-stream"])),
+            silence_seconds=max(0.01, float(voice_row.get("silence_seconds", 3.0))),
+            incomplete_silence_seconds=max(
+                0.01, float(voice_row.get("incomplete_silence_seconds", 12.0))
+            ),
+            clarification_timeout=max(
+                0.01, float(voice_row.get("clarification_timeout", 60.0))
+            ),
+            vad_threshold=min(1.0, max(0.0, float(voice_row.get("vad_threshold", 0.6)))),
         )
         data_dir = (base / str(settings.get("data_dir", "data"))).resolve()
         return cls(

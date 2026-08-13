@@ -11,6 +11,10 @@ use_worktrees = true
 [voice]
 enabled = false
 command = ["whisper-stream", "-m", "models/ggml-base.en.bin"]
+silence_seconds = 3
+incomplete_silence_seconds = 12
+clarification_timeout = 60
+vad_threshold = 0.6
 
 [[projects]]
 name = "master"
