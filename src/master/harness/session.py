@@ -70,6 +70,7 @@ class SessionHandle:
     system_prompt: str
     process: asyncio.subprocess.Process | None = None
     last_used: float = field(default_factory=monotonic)
+    prompt_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
 class SessionRegistry:
@@ -172,37 +173,38 @@ class SessionRegistry:
         self.persist()
 
     async def send(self, handle: SessionHandle, text: str) -> dict[str, object]:
-        session_id = handle.record.session_id
-        if session_id is None:
-            raise RuntimeError("session is not initialized")
-        if handle.record.status is SessionStatus.BUSY:
-            await self.wait_until_idle(handle)
-        handle.record.status = SessionStatus.BUSY
-        handle.last_used = monotonic()
-        self.persist()
-        try:
-            response = await handle.client.prompt(
-                session_id,
-                text,
-                system=handle.system_prompt,
-            )
-        except asyncio.CancelledError:
-            with suppress(TimeoutError, OpenCodeError):
-                await asyncio.wait_for(handle.client.abort(session_id), 5)
-            handle.record.status = SessionStatus.IDLE
+        async with handle.prompt_lock:
+            session_id = handle.record.session_id
+            if session_id is None:
+                raise RuntimeError("session is not initialized")
+            if handle.record.status is SessionStatus.BUSY:
+                await self.wait_until_idle(handle)
+            handle.record.status = SessionStatus.BUSY
             handle.last_used = monotonic()
             self.persist()
-            raise
-        except OpenCodeError:
-            await self.stop(handle.record.id)
-            handle.record.status = SessionStatus.FAILED
-            self.persist()
-            raise
-        else:
-            handle.record.status = SessionStatus.IDLE
-            handle.last_used = monotonic()
-            self.persist()
-            return response
+            try:
+                response = await handle.client.prompt(
+                    session_id,
+                    text,
+                    system=handle.system_prompt,
+                )
+            except asyncio.CancelledError:
+                with suppress(TimeoutError, OpenCodeError):
+                    await asyncio.wait_for(handle.client.abort(session_id), 5)
+                handle.record.status = SessionStatus.IDLE
+                handle.last_used = monotonic()
+                self.persist()
+                raise
+            except OpenCodeError:
+                await self.stop(handle.record.id)
+                handle.record.status = SessionStatus.FAILED
+                self.persist()
+                raise
+            else:
+                handle.record.status = SessionStatus.IDLE
+                handle.last_used = monotonic()
+                self.persist()
+                return response
 
     async def wait_until_idle(self, handle: SessionHandle, timeout: float = 900.0) -> None:
         session_id = handle.record.session_id

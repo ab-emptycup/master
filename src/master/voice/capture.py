@@ -58,6 +58,7 @@ NOISE_WORDS = {
     "only",
     "pause",
     "pauses",
+    "people",
     "playing",
     "ringing",
     "silence",
@@ -65,16 +66,51 @@ NOISE_WORDS = {
     "sniffing",
     "sound",
     "sounds",
+    "soft",
     "speaking",
     "speech",
     "static",
     "talking",
+    "tense",
     "chatter",
     "unintelligible",
     "water",
     "whistling",
 }
-NOISE_ANCHORS = NOISE_WORDS - {"a", "and", "dramatic", "in", "only", "playing"}
+NOISE_WORD_FORMS = {
+    "chattered": "chatter",
+    "chattering": "chatter",
+    "chatters": "chatter",
+    "murmur": "murmur",
+    "murmured": "murmur",
+    "murmuring": "murmur",
+    "murmurs": "murmur",
+    "sigh": "sigh",
+    "sighed": "sigh",
+    "sighing": "sigh",
+    "sighs": "sigh",
+    "splash": "splash",
+    "splashed": "splash",
+    "splashes": "splash",
+    "splashing": "splash",
+    "tap": "tap",
+    "tapped": "tap",
+    "tapping": "tap",
+    "taps": "tap",
+}
+NOISE_WORDS.update(NOISE_WORD_FORMS.values())
+NOISE_ANCHORS = NOISE_WORDS - {
+    "a",
+    "and",
+    "dramatic",
+    "in",
+    "no",
+    "only",
+    "people",
+    "playing",
+    "soft",
+    "tense",
+}
 LANGUAGE_WORDS = {
     "arabic",
     "bengali",
@@ -198,10 +234,12 @@ def normalize_transcript(raw: str) -> str | None:
         return None
     if _non_latin_ratio(text) > 0.25:
         return None
-    return text
+    return _collapse_immediate_repeats(text)
 
 
 def merge_transcript(buffered: str, incoming: str) -> str:
+    buffered = _collapse_immediate_repeats(buffered)
+    incoming = _collapse_immediate_repeats(incoming)
     if not buffered:
         return incoming
     previous = buffered.split()
@@ -218,7 +256,7 @@ def merge_transcript(buffered: str, incoming: str) -> str:
     for size in range(1, min(len(previous), len(current)) + 1):
         if previous_folded[-size:] == current_folded[:size]:
             overlap = size
-    return " ".join((*previous, *current[overlap:]))
+    return _collapse_immediate_repeats(" ".join((*previous, *current[overlap:])))
 
 
 def _split_output_frames(raw: bytes) -> tuple[list[bytes], bytes]:
@@ -242,12 +280,33 @@ def _comparison_word(word: str) -> str:
     return "".join(character for character in word.casefold() if character.isalnum())
 
 
+def _collapse_immediate_repeats(text: str) -> str:
+    words = text.split()
+    folded = [_comparison_word(word) for word in words]
+    index = 0
+    while index < len(words):
+        repeat_size = 0
+        for size in range((len(words) - index) // 2, 1, -1):
+            if folded[index : index + size] == folded[index + size : index + 2 * size]:
+                repeat_size = size
+                break
+        if not repeat_size:
+            index += 1
+            continue
+        del words[index + repeat_size : index + 2 * repeat_size]
+        del folded[index + repeat_size : index + 2 * repeat_size]
+    return " ".join(words)
+
+
 def _strip_noise_annotation(match: re.Match[str]) -> str:
     return " " if _is_noise_label(match.group(1)) else match.group(0)
 
 
 def _is_noise_label(text: str) -> bool:
-    words = set(re.findall(r"[a-z]+", text.casefold().replace("_", " ")))
+    words = {
+        NOISE_WORD_FORMS.get(word, word)
+        for word in re.findall(r"[a-z]+", text.casefold().replace("_", " "))
+    }
     if words & LANGUAGE_WORDS and words <= LANGUAGE_WORDS | {"in", "speaking", "language", "a"}:
         return True
     return bool(words & NOISE_ANCHORS) and words <= NOISE_WORDS

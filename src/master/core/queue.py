@@ -33,6 +33,26 @@ class NotificationBus:
             stream.write(json.dumps(notification.to_dict(), sort_keys=True) + "\n")
         await self._queue.put(notification)
 
+    async def publish_or_replace_pending(self, notification: Notification) -> None:
+        if not notification.needs_input:
+            raise ValueError("replacement notification must require input")
+        matches = [
+            item
+            for item in self._pending.values()
+            if item.project == notification.project
+            and item.context_id == notification.context_id
+        ]
+        existing = matches[-1] if matches else None
+        if existing is None:
+            await self.publish(notification)
+            return
+        for duplicate in matches[:-1]:
+            self._pending.pop(duplicate.id, None)
+        notification.id = existing.id
+        self._pending[existing.id] = notification
+        if self.on_change is not None:
+            self.on_change(notification)
+
     async def next_batch(self, window: float) -> list[Notification]:
         first = await self._queue.get()
         batch = [first]
@@ -65,5 +85,3 @@ class NotificationBus:
 
     def restore_pending(self, notifications: list[Notification]) -> None:
         self._pending = {item.id: item for item in notifications}
-        for notification in notifications:
-            self._queue.put_nowait(notification)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 
@@ -91,7 +92,7 @@ def test_state_migrates_legacy_scalar_task_state() -> None:
         }
     )
 
-    assert restored.version == 3
+    assert restored.version == 4
     assert restored.active_tasks == {"podium": ["task-1"]}
     assert restored.waiting_tasks == {"podium": ["task-1"]}
 
@@ -133,10 +134,11 @@ def test_notification_bus_restores_pending(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_notification_bus_renders_restored_pending(tmp_path: Path) -> None:
+async def test_notification_bus_does_not_replay_restored_pending(tmp_path: Path) -> None:
     bus = NotificationBus(tmp_path / "notifications.jsonl")
     pending = Notification("master", "answer", needs_input=True)
 
     bus.restore_pending([pending])
 
-    assert await bus.next_batch(0) == [pending]
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(bus.next_batch(0), 0.01)

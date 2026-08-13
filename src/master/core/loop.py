@@ -11,7 +11,13 @@ from pathlib import Path
 from uuid import uuid4
 
 from master.config import MasterConfig
-from master.core.models import Notification, NotificationLevel, SessionRole, SessionStatus
+from master.core.models import (
+    InputSource,
+    Notification,
+    NotificationLevel,
+    SessionRole,
+    SessionStatus,
+)
 from master.core.queue import NotificationBus
 from master.core.restart import SourceWatcher
 from master.core.router import InputRouter, RouteKind
@@ -80,7 +86,18 @@ class MasterApplication:
         self._voice_lock = asyncio.Lock()
         self._running_tasks: set[tuple[str, str]] = set()
         self._execution_tasks: dict[tuple[str, str], asyncio.Task[None]] = {}
-        self._pending_feedback: dict[str, tuple[str, tuple[str, ...]]] = {}
+        self._background_tasks: dict[tuple[str, str, str], asyncio.Task[None]] = {}
+        self._schedule_attempts: dict[tuple[str, str, str], int] = {}
+        self._schedule_retry_at: dict[tuple[str, str, str], float] = {}
+        self._clearing_tasks = False
+        self._pending_feedback: dict[str, tuple[str, tuple[str, ...]]] = {
+            project: (
+                str(row.get("text", "")),
+                tuple(str(task_id) for task_id in row.get("candidate_ids", [])),
+            )
+            for project, row in self.state.pending_feedback.items()
+            if row.get("text")
+        }
         self._recover_tasks = {
             (project, task_id)
             for project, task_ids in self.state.active_tasks.items()
@@ -90,6 +107,10 @@ class MasterApplication:
 
     def save_state(self) -> None:
         self.state.pending_inputs = list(self.notifications.pending)
+        self.state.pending_feedback = {
+            project: {"text": text, "candidate_ids": list(candidate_ids)}
+            for project, (text, candidate_ids) in self._pending_feedback.items()
+        }
         self.store.save(self.state)
 
     async def run(self, interactive: bool = True) -> None:
@@ -100,8 +121,9 @@ class MasterApplication:
         self._reconcile_task_state()
         system_prompts = self.managers.system_prompts() | self.master_router.system_prompts()
         await self.registry.restore(system_prompts)
-        self.managers.bind_restored()
+        await self.managers.bind_restored()
         self.master_router.bind_restored()
+        await self.managers.recover_planners()
         await self.notifications.publish(Notification("master", "orchestrator started"))
 
         coroutines = [
@@ -139,11 +161,18 @@ class MasterApplication:
             await self._cancel_tasks([stop_waiter, *tasks])
             if self._execution_tasks:
                 await self._cancel_tasks(list(self._execution_tasks.values()))
+            if self._background_tasks:
+                await self._cancel_tasks(list(self._background_tasks.values()))
             await self.set_voice_enabled(False, notify=False)
             await self.registry.stop_all()
             self.save_state()
 
-    async def handle_input(self, text: str, input_id: str | None = None) -> None:
+    async def handle_input(
+        self,
+        text: str,
+        input_id: str | None = None,
+        source: InputSource = InputSource.TYPED,
+    ) -> None:
         text = text.strip()
         if not text:
             return
@@ -183,6 +212,7 @@ class MasterApplication:
             return
 
         snapshot = self._routing_snapshot()
+        snapshot["input_source"] = source.value
         try:
             if input_id is not None and input_id in self.state.routing_receipts:
                 decision = self.master_router.from_dict(
@@ -200,7 +230,26 @@ class MasterApplication:
                 if input_id is not None:
                     self.state.routing_receipts[input_id] = decision.to_dict()
                     self.save_state()
-        except (RoutingError, TimeoutError, RuntimeError) as exc:
+        except RoutingError as exc:
+            if (
+                source is InputSource.VOICE
+                and exc.confidence is not None
+                and exc.confidence < 0.2
+            ):
+                return
+            self.state.pending_route = text
+            await self.notifications.publish_or_replace_pending(
+                Notification(
+                    "master",
+                    "I couldn't confidently interpret that request. Please rephrase it.",
+                    NotificationLevel.INPUT,
+                    needs_input=True,
+                    context_id="master-route",
+                )
+            )
+            self.save_state()
+            return
+        except (TimeoutError, RuntimeError) as exc:
             await self.notifications.publish(
                 Notification(
                     "master",
@@ -209,6 +258,15 @@ class MasterApplication:
                 )
             )
         else:
+            if source is InputSource.VOICE:
+                actionable = any(
+                    route.kind is not MasterIntent.NO_ACTION for route in decision.routes
+                ) or bool(decision.clarification)
+                if not actionable:
+                    return
+                await self.notifications.publish(
+                    Notification("master", f"🎙: {text}", NotificationLevel.INFO)
+                )
             await self._dispatch_master_decision(text, decision, input_id)
             return
 
@@ -257,10 +315,14 @@ class MasterApplication:
                 self.save_state()
                 return
             await self.notifications.publish(
-                Notification(route.project, f"queued {task.id}: {task.title}")
+                Notification(
+                    route.project,
+                    f"queued {task.id}: {task.title}",
+                    NotificationLevel.PENDING,
+                )
             )
             self.save_state()
-            await self._schedule_new_task(route.project, task)
+            self._start_background_schedule(route.project, task)
             return
         waiting_ids = self.state.waiting_tasks.get(route.project, [])
         if waiting_ids:
@@ -430,7 +492,7 @@ class MasterApplication:
     ) -> None:
         if decision.clarification:
             self.state.pending_route = text
-            await self.notifications.publish(
+            await self.notifications.publish_or_replace_pending(
                 Notification(
                     "master",
                     decision.clarification,
@@ -443,9 +505,7 @@ class MasterApplication:
             return
 
         self.state.pending_route = None
-        route_pending_id = self._latest_pending_id("master", context_id="master-route")
-        if route_pending_id is not None:
-            self.notifications.resolve(route_pending_id)
+        self._resolve_pending_context("master", "master-route")
         completed = set(self.state.completed_route_actions.get(input_id or "", []))
         failures: list[str] = []
         for index, route in enumerate(decision.routes):
@@ -502,11 +562,15 @@ class MasterApplication:
                     raise
                 task = backlog.get(task.id)
             await self.notifications.publish(
-                Notification(route.project, f"queued {task.id}: {task.title}")
+                Notification(
+                    route.project,
+                    f"queued {task.id}: {task.title}",
+                    NotificationLevel.PENDING,
+                )
             )
             self.state.last_project = route.project
             self.save_state()
-            await self._schedule_new_task(route.project, task)
+            self._start_background_schedule(route.project, task)
             return
 
         if route.kind is MasterIntent.FEEDBACK:
@@ -535,10 +599,10 @@ class MasterApplication:
             if route.task_id not in self.state.waiting_tasks.get(route.project, []):
                 return
             backlog = self.backlogs.for_project(route.project)
+            pending_id = self._latest_pending_id(route.project, context_id=route.task_id)
             await self.managers.get(route.project).resume_waiting(
                 text, backlog.get(route.task_id), backlog
             )
-            pending_id = self._latest_pending_id(route.project, context_id=route.task_id)
             if pending_id is not None:
                 self.notifications.resolve(pending_id)
             return
@@ -587,13 +651,16 @@ class MasterApplication:
                 )
             )
             return
+        if route.kind is MasterIntent.NO_ACTION:
+            return
         raise RuntimeError(f"unsupported Master route: {route.kind}")
 
     async def _input_loop(self) -> None:
         while True:
-            await self.handle_input(await self.inputs.get())
+            envelope = await self.inputs.get_envelope()
+            await self.handle_input(envelope.text, source=envelope.source)
 
-    async def _schedule_new_task(self, project: str, task: Task) -> None:
+    async def _schedule_new_task(self, project: str, task: Task) -> bool:
         backlog = self.backlogs.for_project(project)
         active_ids = set(self.state.active_tasks.get(project, []))
         active_ids.update(
@@ -610,7 +677,7 @@ class MasterApplication:
             if candidate.state in {TaskState.QUEUED, TaskState.STARTED}:
                 active.append(candidate)
         if not active:
-            return
+            return True
         try:
             decision = await self.managers.get(project).schedule(task, active)
         except Exception as exc:
@@ -621,7 +688,7 @@ class MasterApplication:
                     NotificationLevel.ERROR,
                 )
             )
-            return
+            return False
 
         reason = f": {decision.reason}" if decision.reason else ""
         if decision.action is ScheduleAction.QUEUE:
@@ -632,7 +699,7 @@ class MasterApplication:
                     NotificationLevel.DECISION,
                 )
             )
-            return
+            return True
 
         project_config = self.config.project(project)
         if decision.action is ScheduleAction.PARALLEL:
@@ -645,7 +712,7 @@ class MasterApplication:
                         NotificationLevel.WARNING,
                     )
                 )
-                return
+                return True
         else:
             for target_id in decision.target_task_ids:
                 await self._preempt_task(project, target_id)
@@ -660,31 +727,86 @@ class MasterApplication:
                 NotificationLevel.DECISION,
             )
         )
+        return True
+
+    def _start_background_schedule(self, project: str, task: Task) -> None:
+        if self._clearing_tasks:
+            return
+        key = ("schedule", project, task.id)
+        existing = self._background_tasks.get(key)
+        retry_at = self._schedule_retry_at.get(key, 0.0)
+        if (existing is not None and not existing.done()) or (
+            asyncio.get_running_loop().time() < retry_at
+        ):
+            return
+        self.state.add_pending_schedule(project, task.id)
+        self.save_state()
+        background = asyncio.create_task(self._run_background_schedule(project, task, key))
+        self._background_tasks[key] = background
+
+        def finished(done: asyncio.Task[None]) -> None:
+            if self._background_tasks.get(key) is done:
+                self._background_tasks.pop(key, None)
+            if not done.cancelled():
+                done.exception()
+
+        background.add_done_callback(finished)
+
+    async def _run_background_schedule(
+        self, project: str, task: Task, key: tuple[str, str, str]
+    ) -> None:
+        completed = await self._schedule_new_task(project, task)
+        if completed:
+            self.state.remove_pending_schedule(project, task.id)
+            self._schedule_attempts.pop(key, None)
+            self._schedule_retry_at.pop(key, None)
+            self.save_state()
+        else:
+            attempts = self._schedule_attempts.get(key, 0) + 1
+            self._schedule_attempts[key] = attempts
+            self._schedule_retry_at[key] = asyncio.get_running_loop().time() + min(
+                30, 2**attempts
+            )
 
     async def clear_manager_tasks(self) -> None:
-        removed = 0
-        for project in self.config.projects:
-            await self._cancel_project_tasks(project.name)
-            backlog = self.backlogs.for_project(project.name)
-            removed += len(backlog.load())
-            backlog.save([])
-            self.state.active_tasks.pop(project.name, None)
-            self.state.waiting_tasks.pop(project.name, None)
-            self.state.parallel_tasks.pop(project.name, None)
-            self._pending_feedback.pop(project.name, None)
-            for notification in tuple(self.notifications.pending):
-                if notification.project == project.name:
-                    self.notifications.resolve(notification.id)
-        self._running_tasks.clear()
-        self._recover_tasks.clear()
-        self.save_state()
-        await self.notifications.publish(
-            Notification(
-                "master",
-                f"cleared {removed} task{'s' if removed != 1 else ''} from manager queues",
-                NotificationLevel.DECISION,
+        self._clearing_tasks = True
+        try:
+            removed = 0
+            background = list(self._background_tasks.values())
+            await self._cancel_tasks(background, timeout=None)
+            self._background_tasks.clear()
+            self._schedule_attempts.clear()
+            self._schedule_retry_at.clear()
+            for project in self.config.projects:
+                await self._cancel_project_tasks(project.name)
+            await self.managers.clear_planning()
+            for project in self.config.projects:
+                backlog = self.backlogs.for_project(project.name)
+                removed += len(backlog.load())
+                backlog.save([])
+                self.state.active_tasks.pop(project.name, None)
+                self.state.waiting_tasks.pop(project.name, None)
+                self.state.parallel_tasks.pop(project.name, None)
+                self.state.pending_schedules.pop(project.name, None)
+                self._pending_feedback.pop(project.name, None)
+                for notification in tuple(self.notifications.pending):
+                    if notification.project == project.name:
+                        self.notifications.resolve(notification.id)
+            self._running_tasks.clear()
+            self._execution_tasks = {
+                key: task for key, task in self._execution_tasks.items() if not task.done()
+            }
+            self._recover_tasks.clear()
+            self.save_state()
+            await self.notifications.publish(
+                Notification(
+                    "master",
+                    f"cleared {removed} task{'s' if removed != 1 else ''} from manager queues",
+                    NotificationLevel.DECISION,
+                )
             )
-        )
+        finally:
+            self._clearing_tasks = False
 
     @property
     def voice_enabled(self) -> bool:
@@ -723,7 +845,7 @@ class MasterApplication:
     async def _voice_loop(self, capture: VoiceCapture) -> None:
         try:
             async for line in capture.lines():
-                await self.inputs.put(line)
+                await self.inputs.put(line, InputSource.VOICE)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -806,6 +928,8 @@ class MasterApplication:
                     if workers
                     else (task_phase if task_phase != "idle" else "manager working")
                 )
+        elif task.state is TaskState.QUEUED and task_phase == "planning":
+            activity = "planning"
         else:
             activity = task.state.value
         feedback = tuple((item.status.value, item.text) for item in task.feedback[-3:])
@@ -818,7 +942,20 @@ class MasterApplication:
 
     async def _backlog_loop(self) -> None:
         while True:
+            if self._clearing_tasks:
+                await asyncio.sleep(self.config.backlog_poll_interval)
+                continue
             for project in self.config.projects:
+                if self._clearing_tasks:
+                    break
+                backlog = self.backlogs.for_project(project.name)
+                manager = self.managers.get(project.name)
+                tasks = backlog.load()
+                for queued in tasks:
+                    if queued.state is TaskState.QUEUED:
+                        await manager.start_planning(queued, backlog)
+                        if queued.id in self.state.pending_schedules.get(project.name, []):
+                            self._start_background_schedule(project.name, queued)
                 running_ids = {
                     task_id
                     for project_name, task_id in self._running_tasks
@@ -828,9 +965,7 @@ class MasterApplication:
                 task_limit = project.max_workers if self.config.use_worktrees else 1
                 if len(running_ids | waiting_ids) >= task_limit:
                     continue
-                backlog = self.backlogs.for_project(project.name)
-                candidates = backlog.eligible()
-                tasks = backlog.load()
+                candidates = [item for item in backlog.eligible() if manager.plan_ready(item)]
                 recovering = [
                     task
                     for task in tasks
@@ -881,7 +1016,9 @@ class MasterApplication:
                     data = json.loads(path.read_text(encoding="utf-8"))
                     identifier = path.stem
                     if identifier not in self.state.processed_inputs:
-                        await self.handle_input(str(data["text"]), identifier)
+                        await self.handle_input(
+                            str(data["text"]), identifier, InputSource.INBOX
+                        )
                         self.state.processed_inputs.append(identifier)
                         self.state.processed_inputs = self.state.processed_inputs[-1000:]
                         retained = set(self.state.processed_inputs)
@@ -949,6 +1086,7 @@ class MasterApplication:
         if execution is not None and not execution.done():
             execution.cancel()
             await asyncio.gather(execution, return_exceptions=True)
+            self._resolve_pending_context(project, task_id)
             return
         if task_id not in self.state.waiting_tasks.get(project, []):
             return
@@ -961,6 +1099,7 @@ class MasterApplication:
             self.save_state()
             return
         await self.managers.get(project).preempt_waiting(task, backlog)
+        self._resolve_pending_context(project, task_id)
 
     async def _cancel_project_tasks(self, project: str) -> None:
         executions = [
@@ -969,13 +1108,20 @@ class MasterApplication:
             if project_name == project and not execution.done()
         ]
         if executions:
-            await self._cancel_tasks(executions)
+            await self._cancel_tasks(executions, timeout=None)
 
     @staticmethod
-    async def _cancel_tasks(tasks: list[asyncio.Task[object]]) -> None:
+    async def _cancel_tasks(
+        tasks: list[asyncio.Task[object]], timeout: float | None = 1.0
+    ) -> None:
+        if not tasks:
+            return
         for task in tasks:
             task.cancel()
-        done, _ = await asyncio.wait(tasks, timeout=1)
+        if timeout is None:
+            await asyncio.gather(*tasks, return_exceptions=True)
+            return
+        done, _ = await asyncio.wait(tasks, timeout=timeout)
         for task in done:
             if not task.cancelled():
                 task.exception()
@@ -1029,6 +1175,25 @@ class MasterApplication:
             else:
                 self.state.parallel_tasks.pop(project.name, None)
 
+            pending_schedules = [
+                task_id
+                for task_id in self.state.pending_schedules.get(project.name, [])
+                if task_id in tasks and tasks[task_id].state is TaskState.QUEUED
+            ]
+            if pending_schedules:
+                self.state.pending_schedules[project.name] = pending_schedules
+            else:
+                self.state.pending_schedules.pop(project.name, None)
+
+            valid_plan_ids = {
+                task.id
+                for task in tasks.values()
+                if task.state in {TaskState.QUEUED, TaskState.STARTED}
+            }
+            for task_id in tuple(self.state.planning.get(project.name, {})):
+                if task_id not in valid_plan_ids:
+                    self.state.remove_planning_record(project.name, task_id)
+
             for task_id in active_ids - set(waiting_ids):
                 self._recover_tasks.add((project.name, task_id))
         self.save_state()
@@ -1049,6 +1214,11 @@ class MasterApplication:
                 if notification.project == "master":
                     return notification.id
         return None
+
+    def _resolve_pending_context(self, project: str, context_id: str) -> None:
+        for notification in tuple(self.notifications.pending):
+            if notification.project == project and notification.context_id == context_id:
+                self.notifications.resolve(notification.id)
 
     def _infer_feedback_task(self, text: str, project: str, candidates: list[Task]) -> Task | None:
         active_ids = set(self.state.active_tasks.get(project, []))

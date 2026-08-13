@@ -199,6 +199,8 @@ class FakeRegistry:
         system_prompt: str,
         task_id: str | None = None,
         branch: str | None = None,
+        *,
+        allow_tools: bool = True,
     ) -> SessionHandle:
         self.start_calls += 1
         identifier = f"{role.value}-{self.start_calls - 1}"
@@ -222,7 +224,7 @@ class FakeRegistry:
     async def send(self, handle: SessionHandle, text: str) -> dict[str, Any]:
         if handle.record.role is SessionRole.WORKER:
             payload = "implemented and tested"
-        elif "Plan this backlog" in text:
+        elif handle.record.role is SessionRole.PLANNER:
             payload = '{"tasks":[{"title":"implementation","brief":"implement it"}]}'
         else:
             payload = (
@@ -248,7 +250,7 @@ class ConcurrentRegistry(FakeRegistry):
                 self.workers_running.set()
             await self.workers_running.wait()
             payload = "implemented and tested"
-        elif "Plan this backlog" in text:
+        elif handle.record.role is SessionRole.PLANNER:
             payload = '{"tasks":[{"title":"implementation","brief":"implement it"}]}'
         else:
             payload = '{"completed":true,"needs_input":false,"notification":"integrated"}'
@@ -268,7 +270,7 @@ class SerialRegistry(FakeRegistry):
             await asyncio.sleep(0.02)
             self.active_workers -= 1
             payload = "implemented and tested"
-        elif "Plan this backlog" in text:
+        elif handle.record.role is SessionRole.PLANNER:
             payload = '{"tasks":[{"title":"implementation","brief":"implement it"}]}'
         else:
             payload = '{"completed":true,"needs_input":false,"notification":"integrated"}'
@@ -302,7 +304,7 @@ class EscalatingRegistry(FakeRegistry):
                 if "User answer" in text
                 else '{"status":"needs_manager","question":"Which database?"}'
             )
-        elif "Plan this backlog" in text:
+        elif handle.record.role is SessionRole.PLANNER:
             payload = '{"tasks":[{"title":"implementation","brief":"implement it"}]}'
         elif "needs guidance" in text:
             payload = (
@@ -327,7 +329,7 @@ class MultiEscalatingRegistry(FakeRegistry):
                 payload = "implemented and tested"
             else:
                 payload = '{"status":"needs_manager","question":"Which database?"}'
-        elif "Plan this backlog" in text:
+        elif handle.record.role is SessionRole.PLANNER:
             payload = (
                 '{"tasks":[{"title":"first","brief":"first change"},'
                 '{"title":"second","brief":"second change"}]}'

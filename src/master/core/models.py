@@ -13,6 +13,9 @@ def now_iso() -> str:
 
 class NotificationLevel(StrEnum):
     INFO = "info"
+    ACTIVE = "active"
+    PENDING = "pending"
+    SUCCESS = "success"
     DECISION = "decision"
     WARNING = "warning"
     INPUT = "input"
@@ -22,6 +25,7 @@ class NotificationLevel(StrEnum):
 class SessionRole(StrEnum):
     MASTER = "master"
     MANAGER = "manager"
+    PLANNER = "planner"
     WORKER = "worker"
 
 
@@ -31,6 +35,63 @@ class SessionStatus(StrEnum):
     BUSY = "busy"
     STOPPED = "stopped"
     FAILED = "failed"
+
+
+class InputSource(StrEnum):
+    TYPED = "typed"
+    VOICE = "voice"
+    INBOX = "inbox"
+
+
+class PlanningStatus(StrEnum):
+    PENDING = "pending"
+    PLANNING = "planning"
+    READY = "ready"
+    FAILED = "failed"
+
+
+@dataclass(slots=True)
+class PlanningRecord:
+    project: str
+    task_id: str
+    revision: str
+    status: PlanningStatus = PlanningStatus.PENDING
+    briefs: tuple[dict[str, str], ...] = ()
+    error: str | None = None
+    attempts: int = 0
+    retry_at: str | None = None
+    updated_at: str = field(default_factory=now_iso)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "project": self.project,
+            "task_id": self.task_id,
+            "revision": self.revision,
+            "status": self.status.value,
+            "briefs": list(self.briefs),
+            "error": self.error,
+            "attempts": self.attempts,
+            "retry_at": self.retry_at,
+            "updated_at": self.updated_at,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> PlanningRecord:
+        return cls(
+            project=str(data["project"]),
+            task_id=str(data["task_id"]),
+            revision=str(data.get("revision", "")),
+            status=PlanningStatus(data.get("status", PlanningStatus.PENDING.value)),
+            briefs=tuple(
+                {"title": str(row["title"]), "brief": str(row["brief"])}
+                for row in data.get("briefs", [])
+                if isinstance(row, dict) and row.get("title") and row.get("brief")
+            ),
+            error=str(data["error"]) if data.get("error") else None,
+            attempts=max(0, int(data.get("attempts", 0))),
+            retry_at=str(data["retry_at"]) if data.get("retry_at") else None,
+            updated_at=str(data.get("updated_at", now_iso())),
+        )
 
 
 @dataclass(slots=True)
@@ -110,12 +171,15 @@ class RuntimeState:
     active_tasks: dict[str, list[str]] = field(default_factory=dict)
     waiting_tasks: dict[str, list[str]] = field(default_factory=dict)
     parallel_tasks: dict[str, list[str]] = field(default_factory=dict)
+    pending_schedules: dict[str, list[str]] = field(default_factory=dict)
     ambiguous_inputs: list[str] = field(default_factory=list)
     processed_inputs: list[str] = field(default_factory=list)
     pending_route: str | None = None
     routing_receipts: dict[str, dict[str, Any]] = field(default_factory=dict)
     completed_route_actions: dict[str, list[int]] = field(default_factory=dict)
-    version: int = 3
+    planning: dict[str, dict[str, PlanningRecord]] = field(default_factory=dict)
+    pending_feedback: dict[str, dict[str, Any]] = field(default_factory=dict)
+    version: int = 4
 
     @staticmethod
     def _add_task(mapping: dict[str, list[str]], project: str, task_id: str) -> None:
@@ -150,6 +214,26 @@ class RuntimeState:
     def remove_parallel_task(self, project: str, task_id: str) -> None:
         self._remove_task(self.parallel_tasks, project, task_id)
 
+    def add_pending_schedule(self, project: str, task_id: str) -> None:
+        self._add_task(self.pending_schedules, project, task_id)
+
+    def remove_pending_schedule(self, project: str, task_id: str) -> None:
+        self._remove_task(self.pending_schedules, project, task_id)
+
+    def planning_record(self, project: str, task_id: str) -> PlanningRecord | None:
+        return self.planning.get(project, {}).get(task_id)
+
+    def set_planning_record(self, record: PlanningRecord) -> None:
+        self.planning.setdefault(record.project, {})[record.task_id] = record
+
+    def remove_planning_record(self, project: str, task_id: str) -> None:
+        records = self.planning.get(project)
+        if records is None:
+            return
+        records.pop(task_id, None)
+        if not records:
+            self.planning.pop(project, None)
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "version": self.version,
@@ -159,11 +243,17 @@ class RuntimeState:
             "active_tasks": self.active_tasks,
             "waiting_tasks": self.waiting_tasks,
             "parallel_tasks": self.parallel_tasks,
+            "pending_schedules": self.pending_schedules,
             "ambiguous_inputs": self.ambiguous_inputs,
             "processed_inputs": self.processed_inputs[-1000:],
             "pending_route": self.pending_route,
             "routing_receipts": self.routing_receipts,
             "completed_route_actions": self.completed_route_actions,
+            "planning": {
+                project: {task_id: record.to_dict() for task_id, record in records.items()}
+                for project, records in self.planning.items()
+            },
+            "pending_feedback": self.pending_feedback,
         }
 
     @classmethod
@@ -178,7 +268,7 @@ class RuntimeState:
             return result
 
         return cls(
-            version=3,
+            version=4,
             sessions={
                 key: SessionRecord.from_dict(value)
                 for key, value in data.get("sessions", {}).items()
@@ -190,6 +280,7 @@ class RuntimeState:
             active_tasks=task_lists("active_tasks"),
             waiting_tasks=task_lists("waiting_tasks"),
             parallel_tasks=task_lists("parallel_tasks"),
+            pending_schedules=task_lists("pending_schedules"),
             ambiguous_inputs=[str(text) for text in data.get("ambiguous_inputs", [])],
             processed_inputs=[str(item) for item in data.get("processed_inputs", [])],
             pending_route=data.get("pending_route"),
@@ -202,5 +293,24 @@ class RuntimeState:
                 str(input_id): [int(index) for index in indexes]
                 for input_id, indexes in data.get("completed_route_actions", {}).items()
                 if isinstance(indexes, list)
+            },
+            planning={
+                str(project): {
+                    str(task_id): PlanningRecord.from_dict(record)
+                    for task_id, record in records.items()
+                    if isinstance(record, dict)
+                }
+                for project, records in data.get("planning", {}).items()
+                if isinstance(records, dict)
+            },
+            pending_feedback={
+                str(project): {
+                    "text": str(row.get("text", "")),
+                    "candidate_ids": [
+                        str(task_id) for task_id in row.get("candidate_ids", [])
+                    ],
+                }
+                for project, row in data.get("pending_feedback", {}).items()
+                if isinstance(row, dict) and row.get("text")
             },
         )

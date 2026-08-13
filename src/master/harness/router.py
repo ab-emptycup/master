@@ -26,7 +26,9 @@ slash command. General project conversation is routed to the relevant project ma
 
 
 class RoutingError(RuntimeError):
-    pass
+    def __init__(self, message: str, *, confidence: float | None = None) -> None:
+        super().__init__(message)
+        self.confidence = confidence
 
 
 class MasterIntent(StrEnum):
@@ -37,6 +39,7 @@ class MasterIntent(StrEnum):
     META = "meta"
     STATUS = "status"
     CONTROL = "control"
+    NO_ACTION = "no_action"
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,7 +82,7 @@ class MasterLLMRouter:
         projects: tuple[ProjectConfig, ...],
         registry: SessionRegistry,
         timeout: float = 15.0,
-        confidence_threshold: float = 0.6,
+        confidence_threshold: float = 0.5,
     ) -> None:
         self.root = root
         self.projects = projects
@@ -122,7 +125,7 @@ class MasterLLMRouter:
     async def route(self, text: str, snapshot: dict[str, Any]) -> MasterDecision:
         prompt = (
             "Interpret and route this input. Respond with only JSON:\n"
-            '{"routes":[{"kind":"task|feedback|answer|conversation|meta|status|control",'
+            '{"routes":[{"kind":"task|feedback|answer|conversation|meta|status|control|no_action",'
             '"project":null,"task_id":null,"title":"","description":"",'
             '"acceptance_criteria":[],"response":"","control":null}],'
             '"clarification":null,"confidence":0.0}\n'
@@ -134,6 +137,8 @@ class MasterLLMRouter:
             "- Status answers must use only the supplied snapshot.\n"
             "- Meta is global feedback about the orchestrator.\n"
             "- Natural-language quit/clear/voice controls use control; do not execute them.\n"
+            "- When input_source is voice, use no_action for background speech not directed at "
+            "the orchestrator.\n"
             "- Multiple independent project routes are allowed. Ask one concise clarification "
             "instead of guessing.\n"
             f"Runtime snapshot: {json.dumps(snapshot, sort_keys=True)}\n"
@@ -168,8 +173,10 @@ class MasterLLMRouter:
             confidence = float(data.get("confidence", 0.0))
         except (TypeError, ValueError) as exc:
             raise RoutingError("routing confidence must be numeric") from exc
-        if not 0.0 <= confidence <= 1.0 or confidence < self.confidence_threshold:
-            raise RoutingError(f"routing confidence too low: {confidence}")
+        if not 0.0 <= confidence <= 1.0:
+            raise RoutingError("routing confidence must be between 0 and 1")
+        if confidence < self.confidence_threshold:
+            raise RoutingError("routing confidence too low", confidence=confidence)
 
         clarification_value = data.get("clarification")
         clarification = str(clarification_value).strip() if clarification_value else None
@@ -206,6 +213,11 @@ class MasterLLMRouter:
                 kind = MasterIntent(str(row.get("kind", "")))
             except ValueError as exc:
                 raise RoutingError(f"unknown route kind: {row.get('kind')}") from exc
+            if (
+                kind is MasterIntent.NO_ACTION
+                and snapshot.get("input_source") != "voice"
+            ):
+                raise RoutingError("no_action is allowed only for voice input")
             project_value = row.get("project")
             project = self._canonical_project(project_value) if project_value else None
             if (
@@ -219,7 +231,12 @@ class MasterLLMRouter:
                 and project is None
             ):
                 raise RoutingError(f"{kind.value} route requires a project")
-            if kind in {MasterIntent.META, MasterIntent.STATUS, MasterIntent.CONTROL} and project:
+            if kind in {
+                MasterIntent.META,
+                MasterIntent.STATUS,
+                MasterIntent.CONTROL,
+                MasterIntent.NO_ACTION,
+            } and project:
                 raise RoutingError(f"{kind.value} route cannot name a project")
 
             task_id_value = row.get("task_id")

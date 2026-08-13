@@ -4,7 +4,6 @@ import asyncio
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import datetime
 
 from rich.text import Text
 from textual.app import App, ComposeResult
@@ -23,11 +22,42 @@ ANSI_SEQUENCE = re.compile(
 )
 CONTROL_CHARACTER = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
+NOTIFICATION_STYLES = {
+    NotificationLevel.INFO: "#7b8794",
+    NotificationLevel.ACTIVE: "bold #88c0d0",
+    NotificationLevel.PENDING: "bold #ebcb8b",
+    NotificationLevel.SUCCESS: "bold #a3be8c",
+    NotificationLevel.DECISION: "#a3be8c",
+    NotificationLevel.WARNING: "bold #d08770",
+    NotificationLevel.INPUT: "bold #ebcb8b",
+    NotificationLevel.ERROR: "bold #bf616a",
+}
+
+LIFECYCLE_STYLES = {
+    "active": "bold #88c0d0",
+    "started": "bold #88c0d0",
+    "planning": "bold #88c0d0",
+    "workers": "bold #88c0d0",
+    "reviewing": "bold #88c0d0",
+    "queued": "bold #ebcb8b",
+    "waiting": "bold #ebcb8b",
+    "done": "bold #a3be8c",
+    "failed": "bold #bf616a",
+}
+
 
 def safe_display_text(value: object, *, single_line: bool = False) -> str:
     text = ANSI_SEQUENCE.sub("", str(value))
     text = CONTROL_CHARACTER.sub("", text)
     return " ".join(text.split()) if single_line else text
+
+
+def lifecycle_style(value: str, fallback: str = "") -> str:
+    token = safe_display_text(value, single_line=True).casefold().partition(" ")[0]
+    fallback_token = safe_display_text(fallback, single_line=True).casefold().partition(" ")[0]
+    return LIFECYCLE_STYLES.get(
+        token, LIFECYCLE_STYLES.get(fallback_token, "#7b8794")
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -191,7 +221,7 @@ class MasterTUI(App[None]):
             return
         event.input.clear()
         self.query_one("#stream", RichLog).write(
-            Text.assemble(("YOU  ", "bold #88c0d0"), safe_display_text(text))
+            Text.assemble(("⌨: ", "bold #88c0d0"), safe_display_text(text))
         )
         await self.submit_input(text)
 
@@ -249,7 +279,7 @@ class MasterTUI(App[None]):
         log = self.query_one("#task-queues", RichLog)
         log.clear()
         for manager in managers:
-            status_style = "#a3be8c" if manager.status != "sleeping" else "#7b8794"
+            status_style = lifecycle_style(manager.status)
             log.write(
                 Text.assemble(
                     (
@@ -263,12 +293,7 @@ class MasterTUI(App[None]):
                 log.write(Text("  └─ queue empty", style="#5f6b78"))
                 continue
             for task in manager.tasks:
-                state_style = {
-                    "started": "bold #a3be8c",
-                    "queued": "#88c0d0",
-                    "done": "#7b8794",
-                    "failed": "#bf616a",
-                }.get(task.state, "#d8dee9")
+                state_style = lifecycle_style(task.activity, task.state)
                 log.write(
                     Text.assemble(
                         ("  ├─ ", "#4c566a"),
@@ -291,33 +316,16 @@ class MasterTUI(App[None]):
                     )
             log.write("")
 
-    def _write_stream_error(self, speaker: str, message: str) -> None:
+    def _write_stream_error(self, _speaker: str, message: str) -> None:
         self.query_one("#stream", RichLog).write(
-            Text.assemble(
-                (f"{safe_display_text(speaker, single_line=True)}  ", "bold #bf616a"),
-                safe_display_text(message),
-            )
+            Text(safe_display_text(message), style="bold #bf616a")
         )
 
     @staticmethod
     def format_notification(notification: Notification) -> Text:
-        timestamp = (
-            datetime.fromisoformat(notification.created_at).astimezone().strftime("%H:%M")
-        )
-        level_styles = {
-            NotificationLevel.INFO: "#7b8794",
-            NotificationLevel.DECISION: "#b48ead",
-            NotificationLevel.WARNING: "bold #d08770",
-            NotificationLevel.INPUT: "bold #ebcb8b",
-            NotificationLevel.ERROR: "bold #bf616a",
-        }
-        marker = "?" if notification.needs_input else "·"
         return Text.assemble(
-            (f"{timestamp}  ", "#5f6b78"),
             (
-                f"{safe_display_text(notification.project, single_line=True):<12}",
-                "bold #81a1c1",
-            ),
-            (f" {marker} ", level_styles[notification.level]),
-            (safe_display_text(notification.message), level_styles[notification.level]),
+                safe_display_text(notification.message),
+                NOTIFICATION_STYLES[notification.level],
+            )
         )

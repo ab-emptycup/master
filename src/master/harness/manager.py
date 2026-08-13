@@ -1,17 +1,26 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import re
 import subprocess
 from contextlib import suppress
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
 from master.config import ProjectConfig
-from master.core.models import Notification, NotificationLevel, SessionRole
+from master.core.models import (
+    Notification,
+    NotificationLevel,
+    PlanningRecord,
+    PlanningStatus,
+    SessionRole,
+    now_iso,
+)
 from master.core.queue import NotificationBus
 from master.harness.acp import response_text
 from master.harness.session import SessionHandle, SessionRegistry
@@ -20,11 +29,16 @@ from master.learning.preferences import PreferenceStore
 from master.tracking.backlog import Backlog
 from master.tracking.tasks import FeedbackStatus, Task, TaskKind, TaskSource, TaskState
 
-MANAGER_BASE_PROMPT = """You are the persistent manager and planner for project {project} at {path}.
-You own project-level decisions, decompose tasks, supervise workers, inspect their branches and
-output, and compress outcomes for the user. Work autonomously unless a decision cannot safely be
-inferred.
+MANAGER_BASE_PROMPT = """You are the persistent manager for project {project} at {path}.
+You own project-level decisions, supervise workers, inspect their branches and output, and compress
+outcomes for the user. Work autonomously unless a decision cannot safely be inferred.
 Never send walls of text to the user. Follow every response schema exactly when one is requested.
+"""
+
+PLANNER_BASE_PROMPT = """You are a task-scoped planning agent for project {project} at {path}.
+Use only the structured project snapshot in the request. Decompose one task into independent worker
+briefs without modifying files, running commands, or making project-level scheduling decisions.
+Return only the requested JSON schema.
 """
 
 WORKER_BASE_PROMPT = """You are a task-scoped implementation worker for project {project}.
@@ -114,11 +128,13 @@ class ProjectManager:
         self.notifications = notifications
         self.global_workers = global_workers
         self.local_workers = asyncio.Semaphore(project.max_workers)
+        self.local_planners = asyncio.Semaphore(project.max_workers)
         self.repository_lock = repository_lock or asyncio.Lock()
         self.manager: SessionHandle | None = None
         self._task_locks: dict[str, asyncio.Lock] = {}
         self._manager_start_lock = asyncio.Lock()
         self._manager_lock = asyncio.Lock()
+        self._planning_tasks: dict[str, asyncio.Task[None]] = {}
         self._task_activity: dict[str, TaskActivity] = {}
         self._processing_input = False
 
@@ -142,11 +158,22 @@ class ProjectManager:
 
     def task_phase(self, task_id: str) -> str:
         activity = self._task_activity.get(task_id)
-        return activity.phase if activity is not None else "idle"
+        if activity is not None:
+            return activity.phase
+        record = self.registry.state.planning_record(self.project.name, task_id)
+        if record is not None and record.status in {
+            PlanningStatus.PENDING,
+            PlanningStatus.PLANNING,
+        }:
+            return "planning"
+        return "idle"
 
     def task_planned_workers(self, task_id: str) -> int:
         activity = self._task_activity.get(task_id)
-        return activity.planned_workers if activity is not None else 0
+        if activity is not None:
+            return activity.planned_workers
+        record = self.registry.state.planning_record(self.project.name, task_id)
+        return len(record.briefs) if record is not None else 0
 
     def _set_activity(self, task_id: str, phase: str, planned_workers: int | None = None) -> None:
         activity = self._task_activity.setdefault(task_id, TaskActivity())
@@ -160,11 +187,8 @@ class ProjectManager:
     def system_prompt(self, role: SessionRole) -> str:
         if role is SessionRole.MANAGER:
             base = MANAGER_BASE_PROMPT.format(project=self.project.name, path=self.project.path)
-            return (
-                base
-                + self.preferences.prompt(self.project.name, role)
-                + self.preferences.prompt(self.project.name, "planner")
-            )
+        elif role is SessionRole.PLANNER:
+            base = PLANNER_BASE_PROMPT.format(project=self.project.name, path=self.project.path)
         else:
             base = WORKER_BASE_PROMPT.format(project=self.project.name)
         return base + self.preferences.prompt(self.project.name, role)
@@ -181,18 +205,187 @@ class ProjectManager:
                 await self.notifications.publish(Notification(self.project.name, "manager started"))
         return self.manager
 
+    def plan_ready(self, task: Task) -> bool:
+        record = self.registry.state.planning_record(self.project.name, task.id)
+        return bool(
+            record is not None
+            and record.revision == self._plan_revision(task)
+            and record.status is PlanningStatus.READY
+            and record.briefs
+        )
+
+    async def start_planning(self, task: Task, backlog: Backlog) -> None:
+        revision = self._plan_revision(task)
+        record = self.registry.state.planning_record(self.project.name, task.id)
+        running = self._planning_tasks.get(task.id)
+        if record is not None and record.revision == revision:
+            if record.status is PlanningStatus.READY:
+                return
+            if running is not None and not running.done():
+                return
+            if record.status is PlanningStatus.FAILED:
+                retry_at = (
+                    datetime.fromisoformat(record.retry_at)
+                    if record.retry_at is not None
+                    else datetime.min.replace(tzinfo=UTC)
+                )
+                if datetime.now(UTC) < retry_at:
+                    return
+        elif running is not None and not running.done():
+            running.cancel()
+
+        attempts = record.attempts + 1 if record is not None and record.revision == revision else 1
+        self.registry.state.set_planning_record(
+            PlanningRecord(
+                project=self.project.name,
+                task_id=task.id,
+                revision=revision,
+                status=PlanningStatus.PLANNING,
+                attempts=attempts,
+            )
+        )
+        self.registry.persist()
+        self._set_activity(task.id, "planning", 0)
+        await self.notifications.publish(
+            Notification(
+                self.project.name,
+                f"planning {task.id}: {task.title}",
+                NotificationLevel.ACTIVE,
+            )
+        )
+        planning = asyncio.create_task(self._run_planner(task, backlog, revision))
+        self._planning_tasks[task.id] = planning
+
+        def finished(done: asyncio.Task[None], task_id: str = task.id) -> None:
+            if self._planning_tasks.get(task_id) is done:
+                self._planning_tasks.pop(task_id, None)
+
+        planning.add_done_callback(finished)
+
+    async def ensure_plan(self, task: Task, backlog: Backlog) -> list[WorkerBrief]:
+        await self.start_planning(task, backlog)
+        planning = self._planning_tasks.get(task.id)
+        if planning is not None:
+            await asyncio.shield(planning)
+        current = backlog.get(task.id)
+        record = self.registry.state.planning_record(self.project.name, task.id)
+        if (
+            record is None
+            or record.revision != self._plan_revision(current)
+            or record.status is not PlanningStatus.READY
+            or not record.briefs
+        ):
+            detail = record.error if record is not None else "planning result is unavailable"
+            raise RuntimeError(detail or "planning failed")
+        return [WorkerBrief(row["title"], row["brief"]) for row in record.briefs]
+
+    async def recover_planners(self) -> None:
+        restored = [
+            handle
+            for handle in self.registry.handles.values()
+            if handle.record.role is SessionRole.PLANNER
+            and handle.record.project == self.project.name
+        ]
+        changed = bool(restored)
+        if restored:
+            await asyncio.gather(
+                *(self.registry.stop(handle.record.id) for handle in restored),
+                return_exceptions=True,
+            )
+            for handle in restored:
+                self.registry.state.sessions.pop(handle.record.id, None)
+        for record in self.registry.state.planning.get(self.project.name, {}).values():
+            if record.status is PlanningStatus.PLANNING:
+                record.status = PlanningStatus.PENDING
+                record.updated_at = now_iso()
+                changed = True
+        if changed:
+            self.registry.persist()
+
+    async def clear_planning(self) -> None:
+        tasks = list(self._planning_tasks.values())
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self._planning_tasks.clear()
+        self._task_activity.clear()
+        self.registry.state.planning.pop(self.project.name, None)
+        self.registry.persist()
+
+    async def _run_planner(self, task: Task, backlog: Backlog, revision: str) -> None:
+        planner: SessionHandle | None = None
+        try:
+            async with self.local_planners:
+                planner = await self.registry.start(
+                    SessionRole.PLANNER,
+                    self.project.name,
+                    self.project.path,
+                    self.system_prompt(SessionRole.PLANNER),
+                    task.id,
+                    allow_tools=False,
+                )
+                response = await self.registry.send(
+                    planner,
+                    self._planning_request(task, backlog),
+                )
+                briefs = self._parse_plan(response_text(response), task)
+            current = self.registry.state.planning_record(self.project.name, task.id)
+            if current is None or current.revision != revision:
+                return
+            current.status = PlanningStatus.READY
+            current.briefs = tuple(
+                {"title": brief.title, "brief": brief.brief} for brief in briefs
+            )
+            current.error = None
+            current.retry_at = None
+            current.updated_at = now_iso()
+            self.registry.persist()
+            if task.id in self.registry.state.active_tasks.get(self.project.name, []):
+                self._set_activity(task.id, "preparing", len(briefs))
+            else:
+                self._task_activity.pop(task.id, None)
+            await self.notifications.publish(
+                Notification(
+                    self.project.name,
+                    f"planned {len(briefs)} worker task{'s' if len(briefs) != 1 else ''} "
+                    f"for {task.id}",
+                    NotificationLevel.SUCCESS,
+                )
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            current = self.registry.state.planning_record(self.project.name, task.id)
+            if current is not None and current.revision == revision:
+                current.status = PlanningStatus.FAILED
+                current.error = str(exc)
+                delay = min(60, 2 ** min(current.attempts, 6))
+                current.retry_at = (datetime.now(UTC) + timedelta(seconds=delay)).isoformat()
+                current.updated_at = now_iso()
+                self.registry.persist()
+                self._task_activity.pop(task.id, None)
+                await self.notifications.publish(
+                    Notification(
+                        self.project.name,
+                        f"planning attempt {current.attempts} failed for {task.id}; "
+                        f"retrying: {exc}",
+                        NotificationLevel.WARNING,
+                    )
+                )
+        finally:
+            if planner is not None:
+                await self.registry.stop(planner.record.id)
+                self.registry.state.sessions.pop(planner.record.id, None)
+                self.registry.persist()
+
     async def execute(self, task: Task, backlog: Backlog) -> None:
         async with self._task_lock(task.id):
-            await self.ensure_manager()
             task = backlog.get(task.id)
-            self._set_activity(task.id, "planning", 0)
             self.registry.state.add_active_task(self.project.name, task.id)
             self.registry.persist()
             if task.state is TaskState.QUEUED:
                 task = backlog.transition(task.id, TaskState.STARTED)
-            await self.notifications.publish(
-                Notification(self.project.name, f"planning {task.id}: {task.title}")
-            )
             try:
                 restored = [
                     handle
@@ -235,8 +428,7 @@ class ProjectManager:
                             )
                         )
                     else:
-                        plan_response = await self._send_manager(self._planning_request(task))
-                        briefs = self._parse_plan(response_text(plan_response), task)
+                        briefs = await self.ensure_plan(task, backlog)
                         async with self.repository_lock:
                             await self._stash_base(task)
                             isolated = await self.worktrees.can_isolate(self.project.path)
@@ -254,14 +446,6 @@ class ProjectManager:
                                     NotificationLevel.DECISION,
                                 )
                             )
-                        await self.notifications.publish(
-                            Notification(
-                                self.project.name,
-                                f"planned {len(briefs)} worker "
-                                f"task{'s' if len(briefs) != 1 else ''}",
-                                NotificationLevel.DECISION,
-                            )
-                        )
                         task = await self._forward_feedback_to_workers(task, backlog)
                         self._set_activity(task.id, "workers", len(briefs))
                         results = await asyncio.gather(
@@ -299,7 +483,11 @@ class ProjectManager:
                 self.registry.state.remove_waiting_task(self.project.name, task.id)
                 self.registry.persist()
                 await self.notifications.publish(
-                    Notification(self.project.name, f"preempted {task.id}; returned to queue")
+                    Notification(
+                        self.project.name,
+                        f"preempted {task.id}; returned to queue",
+                        NotificationLevel.PENDING,
+                    )
                 )
                 self._task_activity.pop(task.id, None)
                 raise
@@ -472,7 +660,11 @@ result. Respond using the same completion JSON schema as before."""
             self.registry.persist()
             self._task_activity.pop(task.id, None)
             await self.notifications.publish(
-                Notification(self.project.name, f"preempted {task.id}; returned to queue")
+                Notification(
+                    self.project.name,
+                    f"preempted {task.id}; returned to queue",
+                    NotificationLevel.PENDING,
+                )
             )
 
     def _retained_results(self, task: Task, exclude: set[str] | None = None) -> list[WorkerResult]:
@@ -538,7 +730,11 @@ result. Respond using the same completion JSON schema as before."""
                     worktree.branch,
                 )
                 await self.notifications.publish(
-                    Notification(self.project.name, f"worker:{index} started → {brief.title}")
+                    Notification(
+                        self.project.name,
+                        f"worker:{index} started → {brief.title}",
+                        NotificationLevel.ACTIVE,
+                    )
                 )
                 response = await self.registry.send(
                     worker,
@@ -590,7 +786,11 @@ result. Respond using the same completion JSON schema as before."""
                         worker.record.id,
                     )
                 await self.notifications.publish(
-                    Notification(self.project.name, f"worker:{index} completed → {brief.title}")
+                    Notification(
+                        self.project.name,
+                        f"worker:{index} completed → {brief.title}",
+                        NotificationLevel.SUCCESS,
+                    )
                 )
                 return WorkerResult(brief, worktree, output, worker_id=worker.record.id)
             except asyncio.CancelledError:
@@ -763,6 +963,7 @@ result. Respond using the same completion JSON schema as before."""
                 Notification(
                     self.project.name,
                     f"queued {task.id}: {task.title}",
+                    NotificationLevel.PENDING,
                 )
             )
         return created
@@ -810,6 +1011,7 @@ result. Respond using the same completion JSON schema as before."""
             self.registry.persist()
             await self._clean_worktrees(results)
             self._task_activity.pop(task.id, None)
+            self.registry.state.remove_planning_record(self.project.name, task.id)
         elif needs_input:
             self.registry.state.add_waiting_task(self.project.name, task.id)
             self._set_activity(task.id, "waiting")
@@ -819,11 +1021,20 @@ result. Respond using the same completion JSON schema as before."""
             self.registry.state.remove_waiting_task(self.project.name, task.id)
             self.registry.persist()
             self._task_activity.pop(task.id, None)
+            self.registry.state.remove_planning_record(self.project.name, task.id)
+        self.registry.persist()
+        level = (
+            NotificationLevel.SUCCESS
+            if completed
+            else NotificationLevel.INPUT
+            if needs_input
+            else NotificationLevel.ERROR
+        )
         await self.notifications.publish(
             Notification(
                 self.project.name,
                 message,
-                NotificationLevel.INPUT if needs_input else NotificationLevel.DECISION,
+                level,
                 needs_input=needs_input,
                 context_id=task.id if needs_input else None,
             )
@@ -832,18 +1043,54 @@ result. Respond using the same completion JSON schema as before."""
             self.registry.persist()
         await self._record_discovered(outcome, backlog)
 
-    @staticmethod
-    def _planning_request(task: Task) -> str:
-        return f"""Plan this backlog task for at most two parallel workers.
-Task id: {task.id}
-Title: {task.title}
-Description: {task.description}
-User feedback: {ProjectManager._feedback_prompt(task)}
+    def _planning_request(self, task: Task, backlog: Backlog) -> str:
+        snapshot = {
+            "project": self.project.name,
+            "path": str(self.project.path),
+            "base_commit": self._base_commit(),
+            "task": {
+                "id": task.id,
+                "title": task.title,
+                "description": task.description,
+                "kind": task.kind.value,
+                "priority": task.priority,
+                "feedback": [item.text for item in task.feedback],
+            },
+            "backlog": [
+                {"id": item.id, "title": item.title, "state": item.state.value}
+                for item in backlog.load()
+                if item.id != task.id
+            ][:20],
+            "worker_limit": self.project.max_workers,
+        }
+        return f"""Plan this task for at most two parallel workers from this immutable snapshot:
+{json.dumps(snapshot, sort_keys=True)}
 
 Respond with only JSON:
 {{"tasks":[{{"title":"short name","brief":"complete self-contained implementation brief"}}]}}
 Use one worker when parallel branches would overlap or the task is small.
 """
+
+    def _base_commit(self) -> str | None:
+        result = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=self.project.path,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return result.stdout.strip() if result.returncode == 0 else None
+
+    @staticmethod
+    def _plan_revision(task: Task) -> str:
+        payload = {
+            "title": task.title,
+            "description": task.description,
+            "kind": task.kind.value,
+            "feedback": [{"id": item.id, "text": item.text} for item in task.feedback],
+        }
+        encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+        return hashlib.sha256(encoded).hexdigest()
 
     async def _forward_feedback_to_workers(self, task: Task, backlog: Backlog) -> Task:
         forwarded = 0
@@ -1015,10 +1262,35 @@ class ManagerPool:
         return {
             (name, role): manager.system_prompt(role)
             for name, manager in self.managers.items()
-            for role in (SessionRole.MANAGER, SessionRole.WORKER)
+            for role in (SessionRole.MANAGER, SessionRole.PLANNER, SessionRole.WORKER)
         }
 
-    def bind_restored(self) -> None:
-        for handle in self.registry.handles.values():
-            if handle.record.role is SessionRole.MANAGER and handle.record.project in self.managers:
-                self.managers[handle.record.project].manager = handle
+    async def bind_restored(self) -> None:
+        for project, manager in self.managers.items():
+            handles = sorted(
+                (
+                    handle
+                    for handle in self.registry.handles.values()
+                    if handle.record.role is SessionRole.MANAGER
+                    and handle.record.project == project
+                ),
+                key=lambda handle: (handle.record.started_at, handle.record.id),
+            )
+            if not handles:
+                continue
+            manager.manager = handles[0]
+            duplicates = handles[1:]
+            if duplicates:
+                await asyncio.gather(
+                    *(self.registry.stop(handle.record.id) for handle in duplicates),
+                    return_exceptions=True,
+                )
+                for handle in duplicates:
+                    self.registry.state.sessions.pop(handle.record.id, None)
+                self.registry.persist()
+
+    async def recover_planners(self) -> None:
+        await asyncio.gather(*(manager.recover_planners() for manager in self.managers.values()))
+
+    async def clear_planning(self) -> None:
+        await asyncio.gather(*(manager.clear_planning() for manager in self.managers.values()))

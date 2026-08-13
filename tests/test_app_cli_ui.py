@@ -10,10 +10,10 @@ import pytest
 from master.__main__ import main
 from master.config import MasterConfig
 from master.core.loop import MasterApplication, enqueue_input
-from master.core.models import Notification, NotificationLevel, RuntimeState
+from master.core.models import InputSource, Notification, NotificationLevel, RuntimeState
 from master.core.state import StateStore
 from master.harness.manager import ScheduleAction, ScheduleDecision
-from master.harness.router import MasterDecision, MasterIntent, MasterRoute
+from master.harness.router import MasterDecision, MasterIntent, MasterRoute, RoutingError
 from master.tracking.backlog import BacklogStore
 from master.tracking.tasks import FeedbackStatus, Task, TaskState
 from master.ui.layout import SplitLayout
@@ -38,6 +38,12 @@ def config_file(tmp_path: Path, projects: int = 1) -> Path:
         encoding="utf-8",
     )
     return path
+
+
+async def wait_for_background_dispatch(app: MasterApplication) -> None:
+    tasks = list(app._background_tasks.values())
+    if tasks:
+        await asyncio.gather(*tasks)
 
 
 @pytest.mark.asyncio
@@ -113,6 +119,87 @@ async def test_master_llm_answers_status_without_project_manager(tmp_path: Path)
     await app.handle_input("what is currently running?")
 
     assert app.notifications.history[-1].message == "No tasks are active."
+
+
+@pytest.mark.asyncio
+async def test_very_low_confidence_voice_is_silently_ignored(tmp_path: Path) -> None:
+    app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
+    app.master_router.route = AsyncMock(  # type: ignore[method-assign]
+        side_effect=RoutingError("routing confidence too low", confidence=0.01)
+    )
+
+    await app.handle_input("people talking in the background", source=InputSource.VOICE)
+
+    assert app.notifications.history == ()
+    assert app.notifications.pending == ()
+    assert app.state.pending_route is None
+
+
+@pytest.mark.asyncio
+async def test_low_confidence_typed_prompt_is_replaced_without_stream_spam(
+    tmp_path: Path,
+) -> None:
+    app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
+    app.master_router.route = AsyncMock(  # type: ignore[method-assign]
+        side_effect=RoutingError("routing confidence too low", confidence=0.3)
+    )
+
+    await app.handle_input("first incomplete request")
+    await app.handle_input("second incomplete request")
+
+    assert len(app.notifications.pending) == 1
+    assert len(app.notifications.history) == 1
+    assert "0.3" not in app.notifications.history[0].message
+    assert app.state.pending_route == "second incomplete request"
+
+
+@pytest.mark.asyncio
+async def test_ambiguous_voice_replaces_one_prompt_without_numeric_noise(
+    tmp_path: Path,
+) -> None:
+    app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
+    app.master_router.route = AsyncMock(  # type: ignore[method-assign]
+        side_effect=RoutingError("routing confidence too low", confidence=0.49)
+    )
+
+    await app.handle_input("maybe change that", source=InputSource.VOICE)
+    await app.handle_input("change the other thing", source=InputSource.VOICE)
+
+    assert len(app.notifications.pending) == 1
+    assert len(app.notifications.history) == 1
+    assert "0.49" not in app.notifications.history[0].message
+
+
+@pytest.mark.asyncio
+async def test_actionable_voice_is_rendered_before_its_task_status(tmp_path: Path) -> None:
+    app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
+    app.master_router.route = AsyncMock(  # type: ignore[method-assign]
+        return_value=MasterDecision(
+            (MasterRoute(MasterIntent.TASK, "project-0", title="Update footer"),),
+            confidence=0.9,
+        )
+    )
+
+    await app.handle_input("update the footer", source=InputSource.VOICE)
+
+    messages = [item.message for item in app.notifications.history]
+    assert messages[:2] == [
+        "🎙: update the footer",
+        f"queued {app.backlogs.for_project('project-0').load()[0].id}: Update footer",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_voice_no_action_is_not_rendered_or_dispatched(tmp_path: Path) -> None:
+    app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
+    app.master_router.route = AsyncMock(  # type: ignore[method-assign]
+        return_value=MasterDecision((MasterRoute(MasterIntent.NO_ACTION),), confidence=0.9)
+    )
+
+    await app.handle_input("this is a cat tree", source=InputSource.VOICE)
+
+    assert app.notifications.history == ()
+    assert app.backlogs.for_project("project-0").load() == []
 
 
 @pytest.mark.asyncio
@@ -212,6 +299,49 @@ async def test_application_routes_answer_to_waiting_task(tmp_path: Path) -> None
 
 
 @pytest.mark.asyncio
+async def test_waiting_answer_keeps_a_new_follow_up_question(tmp_path: Path) -> None:
+    app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
+    backlog = app.backlogs.for_project("project-0")
+    task = Task.create("Choose storage")
+    backlog.add(task)
+    backlog.transition(task.id, TaskState.STARTED)
+    app.state.add_active_task("project-0", task.id)
+    app.state.add_waiting_task("project-0", task.id)
+    original = Notification(
+        "project-0",
+        "Which database?",
+        NotificationLevel.INPUT,
+        True,
+        context_id=task.id,
+    )
+    await app.notifications.publish(original)
+    app.master_router.route = AsyncMock(  # type: ignore[method-assign]
+        return_value=MasterDecision(
+            (MasterRoute(MasterIntent.ANSWER, "project-0", task_id=task.id),),
+            confidence=0.9,
+        )
+    )
+    follow_up = Notification(
+        "project-0",
+        "Which SQLite mode?",
+        NotificationLevel.INPUT,
+        True,
+        context_id=task.id,
+    )
+
+    async def resume(*_: object) -> None:
+        await app.notifications.publish(follow_up)
+
+    app.managers.get("project-0").resume_waiting = AsyncMock(  # type: ignore[method-assign]
+        side_effect=resume
+    )
+
+    await app.handle_input("use SQLite")
+
+    assert app.notifications.pending == (follow_up,)
+
+
+@pytest.mark.asyncio
 async def test_failed_waiting_answer_keeps_pending_question(tmp_path: Path) -> None:
     config = MasterConfig.load(config_file(tmp_path))
     app = MasterApplication(config)
@@ -232,6 +362,38 @@ async def test_failed_waiting_answer_keeps_pending_question(tmp_path: Path) -> N
         await app.handle_input("project-0 use SQLite")
 
     assert app.notifications.pending == (pending,)
+
+
+@pytest.mark.asyncio
+async def test_feedback_preempting_waiting_task_resolves_its_question(tmp_path: Path) -> None:
+    app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
+    backlog = app.backlogs.for_project("project-0")
+    waiting = Task.create("Waiting task")
+    backlog.add(waiting)
+    backlog.transition(waiting.id, TaskState.STARTED)
+    app.state.add_active_task("project-0", waiting.id)
+    app.state.add_waiting_task("project-0", waiting.id)
+    pending = Notification(
+        "project-0",
+        "Choose an option",
+        NotificationLevel.INPUT,
+        True,
+        context_id=waiting.id,
+    )
+    await app.notifications.publish(pending)
+    app.master_router.route = AsyncMock(  # type: ignore[method-assign]
+        return_value=MasterDecision(
+            (MasterRoute(MasterIntent.FEEDBACK, "project-0", task_id=waiting.id),),
+            confidence=0.9,
+        )
+    )
+    manager = app.managers.get("project-0")
+    manager.preempt_waiting = AsyncMock()  # type: ignore[method-assign]
+
+    await app.handle_input("use the local database")
+
+    manager.preempt_waiting.assert_awaited_once()
+    assert app.notifications.pending == ()
 
 
 @pytest.mark.asyncio
@@ -275,6 +437,7 @@ async def test_explicit_new_task_is_queued_while_another_waits(tmp_path: Path) -
     )
 
     await app.handle_input("project-0 implement audit logging")
+    await wait_for_background_dispatch(app)
 
     manager.resume_waiting.assert_not_awaited()
     manager.schedule.assert_awaited_once()
@@ -370,6 +533,7 @@ async def test_manager_can_queue_new_task_without_preempting_active_work(tmp_pat
 
     try:
         await app.handle_input("implement audit logging")
+        await wait_for_background_dispatch(app)
 
         assert not execution.cancelled()
         tasks = backlog.load()
@@ -379,6 +543,61 @@ async def test_manager_can_queue_new_task_without_preempting_active_work(tmp_pat
     finally:
         execution.cancel()
         await asyncio.gather(execution, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_slow_manager_scheduling_does_not_block_task_ingress(tmp_path: Path) -> None:
+    app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
+    backlog = app.backlogs.for_project("project-0")
+    active = Task.create("Existing task")
+    backlog.add(active)
+    backlog.transition(active.id, TaskState.STARTED)
+    app.state.add_active_task("project-0", active.id)
+    release = asyncio.Event()
+
+    async def slow_schedule(_: Task, __: list[Task]) -> ScheduleDecision:
+        await release.wait()
+        return ScheduleDecision(ScheduleAction.QUEUE)
+
+    manager = app.managers.get("project-0")
+    manager.schedule = AsyncMock(side_effect=slow_schedule)  # type: ignore[method-assign]
+
+    await asyncio.wait_for(app.handle_input("implement audit logging"), 0.2)
+
+    created = backlog.load()[-1]
+    assert app.state.pending_schedules == {"project-0": [created.id]}
+    assert app._background_tasks
+
+    release.set()
+    await wait_for_background_dispatch(app)
+    assert app.state.pending_schedules == {}
+
+
+@pytest.mark.asyncio
+async def test_failed_background_scheduling_retries_without_restart(tmp_path: Path) -> None:
+    app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
+    backlog = app.backlogs.for_project("project-0")
+    active = Task.create("Existing task")
+    backlog.add(active)
+    backlog.transition(active.id, TaskState.STARTED)
+    app.state.add_active_task("project-0", active.id)
+    manager = app.managers.get("project-0")
+    manager.schedule = AsyncMock(  # type: ignore[method-assign]
+        side_effect=[RuntimeError("temporary outage"), ScheduleDecision(ScheduleAction.QUEUE)]
+    )
+
+    await app.handle_input("implement audit logging")
+    await wait_for_background_dispatch(app)
+    created = backlog.load()[-1]
+    key = ("schedule", "project-0", created.id)
+    assert app.state.pending_schedules == {"project-0": [created.id]}
+
+    app._schedule_retry_at[key] = 0
+    app._start_background_schedule("project-0", created)
+    await wait_for_background_dispatch(app)
+
+    assert manager.schedule.await_count == 2
+    assert app.state.pending_schedules == {}
 
 
 @pytest.mark.asyncio
@@ -399,6 +618,7 @@ async def test_manager_can_interrupt_selected_task_for_new_work(tmp_path: Path) 
     app._preempt_task = AsyncMock()  # type: ignore[method-assign]
 
     await app.handle_input("implement replacement")
+    await wait_for_background_dispatch(app)
 
     created = backlog.load()[-1]
     app._preempt_task.assert_awaited_once_with("project-0", active.id)
@@ -420,6 +640,7 @@ async def test_manager_can_authorize_parallel_task(tmp_path: Path) -> None:
     )
 
     await app.handle_input("implement audit logging")
+    await wait_for_background_dispatch(app)
 
     created = backlog.load()[-1]
     assert app.state.parallel_tasks == {"project-0": [created.id]}
@@ -447,6 +668,8 @@ async def test_backlog_starts_authorized_task_alongside_active_work(tmp_path: Pa
         await finish.wait()
 
     manager = app.managers.get("project-0")
+    manager.start_planning = AsyncMock()  # type: ignore[method-assign]
+    manager.plan_ready = lambda _: True  # type: ignore[method-assign]
     manager.execute = AsyncMock(side_effect=execute)  # type: ignore[method-assign]
     runner = asyncio.create_task(app._backlog_loop())
     try:
@@ -480,6 +703,8 @@ async def test_interrupted_task_does_not_restart_before_prioritized_replacement(
         await finish.wait()
 
     manager = app.managers.get("project-0")
+    manager.start_planning = AsyncMock()  # type: ignore[method-assign]
+    manager.plan_ready = lambda _: True  # type: ignore[method-assign]
     manager.execute = AsyncMock(side_effect=execute)  # type: ignore[method-assign]
     runner = asyncio.create_task(app._backlog_loop())
     try:
@@ -530,7 +755,48 @@ async def test_clear_tasks_cancels_work_and_empties_all_manager_queues(tmp_path:
     assert app.state.active_tasks == {}
     assert app.state.waiting_tasks == {}
     assert app._cancel_project_tasks.await_count == 2
+    assert all(manager.phase == "idle" for manager in app.managers.managers.values())
     assert app.notifications.history[-1].message == "cleared 2 tasks from manager queues"
+
+
+@pytest.mark.asyncio
+async def test_clear_waits_for_execution_cleanup_and_blocks_new_planners(tmp_path: Path) -> None:
+    app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
+    backlog = app.backlogs.for_project("project-0")
+    task = Task.create("Active task")
+    backlog.add(task)
+    cleanup_started = asyncio.Event()
+    release_cleanup = asyncio.Event()
+
+    async def execution() -> None:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cleanup_started.set()
+            await release_cleanup.wait()
+
+    running = asyncio.create_task(execution())
+    key = ("project-0", task.id)
+    app._execution_tasks[key] = running
+    app._running_tasks.add(key)
+    manager = app.managers.get("project-0")
+    manager.start_planning = AsyncMock()  # type: ignore[method-assign]
+
+    clearing = asyncio.create_task(app.clear_manager_tasks())
+    await asyncio.wait_for(cleanup_started.wait(), 1)
+    backlog_runner = asyncio.create_task(app._backlog_loop())
+    await asyncio.sleep(0.05)
+
+    assert not clearing.done()
+    manager.start_planning.assert_not_awaited()
+
+    release_cleanup.set()
+    await clearing
+    backlog_runner.cancel()
+    await asyncio.gather(backlog_runner, return_exceptions=True)
+    assert backlog.load() == []
+    assert key not in app._execution_tasks
+    assert running.done()
 
 
 @pytest.mark.asyncio
@@ -555,6 +821,34 @@ async def test_ambiguous_feedback_is_attached_after_task_selection(tmp_path: Pat
 
     assert backlog.get(queue_task.id).feedback[0].text == "instead make it more compact"
     assert backlog.get(voice_task.id).feedback == ()
+
+
+@pytest.mark.asyncio
+async def test_ambiguous_feedback_context_survives_restart(tmp_path: Path) -> None:
+    config = MasterConfig.load(config_file(tmp_path))
+    app = MasterApplication(config)
+    backlog = app.backlogs.for_project("project-0")
+    queue_task = Task.create("Improve the task queue panel")
+    voice_task = Task.create("Tune voice filtering")
+    backlog.add(queue_task)
+    backlog.add(voice_task)
+    app.managers.get("project-0").forward = AsyncMock(  # type: ignore[method-assign]
+        return_value={"needs_input": True, "notification": "Which task?"}
+    )
+
+    await app.handle_input("instead make it more compact")
+
+    restored = MasterApplication(config)
+    restored.managers.get("project-0").forward = AsyncMock(  # type: ignore[method-assign]
+        return_value={"target_task_id": queue_task.id, "notification": "feedback applied"}
+    )
+    await restored.handle_input("the task queue panel")
+
+    restored_backlog = restored.backlogs.for_project("project-0")
+    assert restored_backlog.get(queue_task.id).feedback[0].text == (
+        "instead make it more compact"
+    )
+    assert restored_backlog.get(voice_task.id).feedback == ()
 
 
 def test_manager_queue_snapshot_shows_all_managers_and_tasks(tmp_path: Path) -> None:
@@ -632,7 +926,7 @@ def test_stream_and_split_layout_render_inputs() -> None:
     renderer.render([notice])
     layout = SplitLayout.render([notice], [pending])
 
-    assert "[alpha] finished" in output.getvalue()
+    assert output.getvalue() == "finished\n"
     assert "[info]" not in output.getvalue()
     assert "PENDING INPUTS" in layout
     assert "choose a target" in layout

@@ -189,3 +189,34 @@ def test_master_router_allows_multiple_complete_tasks_for_one_project(
     )
 
     assert [route.title for route in decision.routes] == ["First", "Second"]
+
+
+def test_master_router_accepts_voice_no_action_without_project(tmp_path: Path) -> None:
+    router = MasterLLMRouter(
+        tmp_path,
+        (ProjectConfig("alpha", tmp_path),),
+        FakeRegistry("{}"),  # type: ignore[arg-type]
+    )
+
+    decision = router.parse(
+        '{"routes":[{"kind":"no_action","project":null}],"confidence":0.9}',
+        {"projects": [], "input_source": "voice"},
+    )
+
+    assert len(decision.routes) == 1
+    assert decision.routes[0].kind is MasterIntent.NO_ACTION
+    assert decision.routes[0].project is None
+
+
+def test_master_router_rejects_no_action_for_typed_input(tmp_path: Path) -> None:
+    router = MasterLLMRouter(
+        tmp_path,
+        (ProjectConfig("alpha", tmp_path),),
+        FakeRegistry("{}"),  # type: ignore[arg-type]
+    )
+
+    with pytest.raises(RoutingError, match="only for voice"):
+        router.parse(
+            '{"routes":[{"kind":"no_action","project":null}],"confidence":0.9}',
+            {"projects": [], "input_source": "typed"},
+        )

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -27,13 +26,16 @@ def test_safe_display_text_removes_terminal_hyperlinks() -> None:
     ("level", "style"),
     [
         (NotificationLevel.INFO, "#7b8794"),
-        (NotificationLevel.DECISION, "#b48ead"),
+        (NotificationLevel.ACTIVE, "bold #88c0d0"),
+        (NotificationLevel.PENDING, "bold #ebcb8b"),
+        (NotificationLevel.SUCCESS, "bold #a3be8c"),
+        (NotificationLevel.DECISION, "#a3be8c"),
         (NotificationLevel.WARNING, "bold #d08770"),
         (NotificationLevel.INPUT, "bold #ebcb8b"),
         (NotificationLevel.ERROR, "bold #bf616a"),
     ],
 )
-def test_format_notification_colors_message_without_type_or_seconds(
+def test_format_notification_shows_only_colored_message(
     level: NotificationLevel, style: str
 ) -> None:
     notification = Notification(
@@ -45,13 +47,9 @@ def test_format_notification_colors_message_without_type_or_seconds(
     )
 
     rendered = MasterTUI.format_notification(notification)
-    message_start = rendered.plain.index(notification.message)
-    timestamp = datetime.fromisoformat(notification.created_at).astimezone().strftime("%H:%M")
 
-    assert rendered.plain.startswith(f"{timestamp}  master")
-    assert ":56" not in rendered.plain[:8]
-    assert level.value not in rendered.plain
-    assert rendered.spans[-1].start == message_start
+    assert rendered.plain == notification.message
+    assert rendered.spans[-1].start == 0
     assert str(rendered.spans[-1].style) == style
 
 

@@ -36,7 +36,7 @@ class MasterConfig:
     use_worktrees: bool = True
     opencode_command: str = "opencode"
     routing_timeout: float = 15.0
-    routing_confidence: float = 0.6
+    routing_confidence: float = 0.5
 
     @classmethod
     def load(cls, path: Path) -> MasterConfig:
@@ -84,7 +84,7 @@ class MasterConfig:
             use_worktrees=bool(settings.get("use_worktrees", True)),
             opencode_command=str(settings.get("opencode_command", "opencode")),
             routing_timeout=max(1.0, float(settings.get("routing_timeout", 15.0))),
-            routing_confidence=min(1.0, max(0.0, float(settings.get("routing_confidence", 0.6)))),
+            routing_confidence=min(1.0, max(0.0, float(settings.get("routing_confidence", 0.5)))),
         )
 
     def project(self, name: str) -> ProjectConfig:
