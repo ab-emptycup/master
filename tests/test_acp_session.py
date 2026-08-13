@@ -114,6 +114,14 @@ def test_autonomous_environment_allows_tools(monkeypatch: pytest.MonkeyPatch) ->
     assert content == {"share": "disabled", "permission": "allow"}
 
 
+def test_autonomous_environment_can_deny_tools(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("OPENCODE_CONFIG_CONTENT", raising=False)
+
+    content = json.loads(autonomous_environment(allow_tools=False)["OPENCODE_CONFIG_CONTENT"])
+
+    assert content == {"permission": "deny"}
+
+
 class FakeProcess:
     pid = 123
     returncode: int | None = None

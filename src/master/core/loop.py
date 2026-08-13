@@ -16,7 +16,14 @@ from master.core.queue import NotificationBus
 from master.core.restart import SourceWatcher
 from master.core.router import InputRouter, RouteKind
 from master.core.state import StateStore
-from master.harness.manager import ManagerPool
+from master.harness.manager import ManagerPool, ScheduleAction
+from master.harness.router import (
+    MasterDecision,
+    MasterIntent,
+    MasterLLMRouter,
+    MasterRoute,
+    RoutingError,
+)
 from master.harness.session import SessionRegistry
 from master.harness.worktree import WorktreeManager
 from master.learning.meta import MetaLearner
@@ -48,6 +55,13 @@ class MasterApplication:
         self.project_learning = ProjectLearner(self.preferences)
         self.meta_learning = MetaLearner(config.data_dir / "meta")
         self.registry = SessionRegistry(config.opencode_command, self.state, self.save_state)
+        self.master_router = MasterLLMRouter(
+            config.root,
+            config.projects,
+            self.registry,
+            config.routing_timeout,
+            config.routing_confidence,
+        )
         self.worktrees = WorktreeManager(
             config.data_dir / "state" / "worktrees", config.use_worktrees
         )
@@ -64,12 +78,15 @@ class MasterApplication:
         self._voice_enabled = False
         self._voice_task: asyncio.Task[None] | None = None
         self._voice_lock = asyncio.Lock()
-        self._running_tasks: set[str] = set()
-        self._execution_tasks: dict[str, asyncio.Task[None]] = {}
+        self._running_tasks: set[tuple[str, str]] = set()
+        self._execution_tasks: dict[tuple[str, str], asyncio.Task[None]] = {}
         self._pending_feedback: dict[str, tuple[str, tuple[str, ...]]] = {}
-        self._recover_tasks = set(self.state.active_tasks.values()) - set(
-            self.state.waiting_tasks.values()
-        )
+        self._recover_tasks = {
+            (project, task_id)
+            for project, task_ids in self.state.active_tasks.items()
+            for task_id in task_ids
+            if task_id not in self.state.waiting_tasks.get(project, [])
+        }
 
     def save_state(self) -> None:
         self.state.pending_inputs = list(self.notifications.pending)
@@ -81,8 +98,10 @@ class MasterApplication:
             raise RuntimeError("; ".join(errors))
         self._initialize_data()
         self._reconcile_task_state()
-        await self.registry.restore(self.managers.system_prompts())
+        system_prompts = self.managers.system_prompts() | self.master_router.system_prompts()
+        await self.registry.restore(system_prompts)
         self.managers.bind_restored()
+        self.master_router.bind_restored()
         await self.notifications.publish(Notification("master", "orchestrator started"))
 
         coroutines = [
@@ -128,7 +147,7 @@ class MasterApplication:
         text = text.strip()
         if not text:
             return
-        if text in {"/quit", ":quit", "quit"}:
+        if text in {"/quit", ":quit"}:
             self.stop_event.set()
             return
         if text in {"/sessions", ":sessions"}:
@@ -163,7 +182,38 @@ class MasterApplication:
             await self.clear_manager_tasks()
             return
 
-        route = self.router.route(text, self.state.last_project)
+        snapshot = self._routing_snapshot()
+        try:
+            if input_id is not None and input_id in self.state.routing_receipts:
+                decision = self.master_router.from_dict(
+                    self.state.routing_receipts[input_id],
+                    snapshot,
+                    validate_live_targets=False,
+                )
+            else:
+                routing_text = (
+                    f"Pending request: {self.state.pending_route}\nUser reply: {text}"
+                    if self.state.pending_route
+                    else text
+                )
+                decision = await self.master_router.route(routing_text, snapshot)
+                if input_id is not None:
+                    self.state.routing_receipts[input_id] = decision.to_dict()
+                    self.save_state()
+        except (RoutingError, TimeoutError, RuntimeError) as exc:
+            await self.notifications.publish(
+                Notification(
+                    "master",
+                    f"Master routing unavailable; using safe fallback: {exc}",
+                    NotificationLevel.WARNING,
+                )
+            )
+        else:
+            await self._dispatch_master_decision(text, decision, input_id)
+            return
+
+        fallback_context = self.state.last_project if len(self.config.projects) == 1 else None
+        route = self.router.route(text, fallback_context)
         if route.kind is RouteKind.AMBIGUOUS:
             self.state.ambiguous_inputs.append(text)
             await self.notifications.publish(
@@ -194,7 +244,6 @@ class MasterApplication:
         self.state.last_project = route.project
         pending_id = self._latest_pending_id(route.project, resolving_ambiguity)
         if route.is_new_task and not route.is_correction:
-            await self._preempt_project(route.project)
             kind = self._task_kind(text)
             task = Task.create(text, kind=kind, source=TaskSource.USER)
             if input_id is not None:
@@ -211,17 +260,32 @@ class MasterApplication:
                 Notification(route.project, f"queued {task.id}: {task.title}")
             )
             self.save_state()
+            await self._schedule_new_task(route.project, task)
             return
-        waiting_id = self.state.waiting_tasks.get(route.project)
-        if waiting_id is not None:
+        waiting_ids = self.state.waiting_tasks.get(route.project, [])
+        if waiting_ids:
             backlog = self.backlogs.for_project(route.project)
-            try:
-                waiting = backlog.get(waiting_id)
-            except KeyError:
-                self.state.waiting_tasks.pop(route.project, None)
-                self.state.active_tasks.pop(route.project, None)
+            waiting_tasks = []
+            for waiting_id in tuple(waiting_ids):
+                try:
+                    waiting_tasks.append(backlog.get(waiting_id))
+                except KeyError:
+                    self.state.remove_waiting_task(route.project, waiting_id)
+                    self.state.remove_active_task(route.project, waiting_id)
+            waiting = self._select_task(text, waiting_tasks)
+            if waiting is None and len(waiting_tasks) > 1:
+                await self.notifications.publish(
+                    Notification(
+                        route.project,
+                        "Which waiting task should receive this answer? "
+                        + ", ".join(task.id for task in waiting_tasks),
+                        NotificationLevel.INPUT,
+                        needs_input=True,
+                    )
+                )
                 self.save_state()
-            else:
+                return
+            if waiting is not None:
                 await self.managers.get(route.project).resume_waiting(text, waiting, backlog)
                 if pending_id is not None:
                     self.notifications.resolve(pending_id)
@@ -256,7 +320,7 @@ class MasterApplication:
             target_candidates = [task for task in candidates if task.id in candidate_ids]
         should_infer = (
             route.is_correction
-            or route.project in self.state.active_tasks
+            or bool(self.state.active_tasks.get(route.project))
             or pending_feedback is not None
         )
         target = (
@@ -275,8 +339,8 @@ class MasterApplication:
                     NotificationLevel.DECISION,
                 )
             )
-            if self.state.active_tasks.get(route.project) == target.id:
-                await self._preempt_project(route.project)
+            if target.id in self.state.active_tasks.get(route.project, []):
+                await self._preempt_task(route.project, target.id)
         outcome = await self.managers.get(route.project).forward(
             manager_text, project_backlog, candidates
         )
@@ -284,8 +348,8 @@ class MasterApplication:
             returned_id = str(outcome.get("target_task_id") or "")
             target = next((task for task in candidates if task.id == returned_id), None)
             if target is not None:
-                if self.state.active_tasks.get(route.project) == target.id:
-                    await self._preempt_project(route.project)
+                if target.id in self.state.active_tasks.get(route.project, []):
+                    await self._preempt_task(route.project, target.id)
                 feedback = project_backlog.add_feedback(
                     target.id, feedback_text, FeedbackStatus.MANAGER
                 )
@@ -310,19 +374,303 @@ class MasterApplication:
             self.notifications.resolve(pending_id)
         self.save_state()
 
+    def _routing_snapshot(self) -> dict[str, object]:
+        projects: list[dict[str, object]] = []
+        for project in self.config.projects:
+            tasks = self.backlogs.for_project(project.name).load()
+            active_ids = set(self.state.active_tasks.get(project.name, []))
+            waiting_ids = set(self.state.waiting_tasks.get(project.name, []))
+
+            def rows(
+                project_tasks: list[Task],
+                states: set[TaskState],
+                ids: set[str] | None = None,
+            ) -> list[dict[str, str]]:
+                return [
+                    {"id": task.id, "title": task.title, "state": task.state.value}
+                    for task in project_tasks
+                    if task.state in states and (ids is None or task.id in ids)
+                ][:20]
+
+            manager = self.managers.get(project.name)
+            projects.append(
+                {
+                    "name": project.name,
+                    "aliases": list(project.aliases),
+                    "manager_status": manager.phase,
+                    "active": rows(tasks, {TaskState.STARTED}, active_ids - waiting_ids),
+                    "waiting": rows(tasks, {TaskState.STARTED}, waiting_ids),
+                    "queued": rows(tasks, {TaskState.QUEUED}),
+                    "counts": {
+                        "active": len(active_ids - waiting_ids),
+                        "waiting": len(waiting_ids),
+                        "queued": sum(task.state is TaskState.QUEUED for task in tasks),
+                        "done": sum(task.state is TaskState.DONE for task in tasks),
+                        "failed": sum(task.state is TaskState.FAILED for task in tasks),
+                    },
+                }
+            )
+        return {
+            "projects": projects,
+            "last_project": self.state.last_project,
+            "pending_route": self.state.pending_route,
+            "pending_questions": [
+                {
+                    "project": item.project,
+                    "task_id": item.context_id,
+                    "message": item.message,
+                }
+                for item in self.notifications.pending
+            ],
+            "voice_enabled": self.voice_enabled,
+        }
+
+    async def _dispatch_master_decision(
+        self, text: str, decision: MasterDecision, input_id: str | None
+    ) -> None:
+        if decision.clarification:
+            self.state.pending_route = text
+            await self.notifications.publish(
+                Notification(
+                    "master",
+                    decision.clarification,
+                    NotificationLevel.INPUT,
+                    needs_input=True,
+                    context_id="master-route",
+                )
+            )
+            self.save_state()
+            return
+
+        self.state.pending_route = None
+        route_pending_id = self._latest_pending_id("master", context_id="master-route")
+        if route_pending_id is not None:
+            self.notifications.resolve(route_pending_id)
+        completed = set(self.state.completed_route_actions.get(input_id or "", []))
+        failures: list[str] = []
+        for index, route in enumerate(decision.routes):
+            if index in completed:
+                continue
+            try:
+                await self._dispatch_master_route(text, route, input_id, index)
+            except Exception as exc:
+                failures.append(f"route {index + 1}: {exc}")
+                await self.notifications.publish(
+                    Notification(
+                        route.project or "master",
+                        f"Master route {index + 1} failed: {exc}",
+                        NotificationLevel.ERROR,
+                    )
+                )
+                continue
+            if input_id is not None:
+                completed.add(index)
+                self.state.completed_route_actions[input_id] = sorted(completed)
+                self.save_state()
+        self.save_state()
+        if failures and input_id is not None:
+            raise RuntimeError("; ".join(failures))
+
+    async def _dispatch_master_route(
+        self,
+        text: str,
+        route: MasterRoute,
+        input_id: str | None,
+        index: int,
+    ) -> None:
+        if route.kind is MasterIntent.TASK:
+            assert route.project is not None
+            criteria = "\n".join(f"- {item}" for item in route.acceptance_criteria)
+            sections = [route.description]
+            if criteria:
+                sections.append(f"Acceptance criteria:\n{criteria}")
+            sections.append(f"Original request:\n{text}")
+            task = Task.create(
+                route.title,
+                "\n\n".join(section for section in sections if section),
+                self._task_kind(f"{route.title} {route.description}"),
+                TaskSource.USER,
+            )
+            if input_id is not None:
+                suffix = f"-{index}" if index else ""
+                task = replace(task, id=f"inbox-{input_id}{suffix}")
+            backlog = self.backlogs.for_project(route.project)
+            try:
+                backlog.add(task)
+            except ValueError as exc:
+                if "duplicate task id" not in str(exc):
+                    raise
+                task = backlog.get(task.id)
+            await self.notifications.publish(
+                Notification(route.project, f"queued {task.id}: {task.title}")
+            )
+            self.state.last_project = route.project
+            self.save_state()
+            await self._schedule_new_task(route.project, task)
+            return
+
+        if route.kind is MasterIntent.FEEDBACK:
+            assert route.project is not None and route.task_id is not None
+            backlog = self.backlogs.for_project(route.project)
+            feedback_id = f"route-{input_id}-{index}" if input_id is not None else None
+            backlog.add_feedback(
+                route.task_id,
+                text,
+                FeedbackStatus.MANAGER,
+                feedback_id,
+            )
+            if route.task_id in self.state.active_tasks.get(route.project, []):
+                await self._preempt_task(route.project, route.task_id)
+            await self.notifications.publish(
+                Notification(
+                    route.project,
+                    f"manager accepted feedback for {route.task_id}",
+                    NotificationLevel.DECISION,
+                )
+            )
+            return
+
+        if route.kind is MasterIntent.ANSWER:
+            assert route.project is not None and route.task_id is not None
+            if route.task_id not in self.state.waiting_tasks.get(route.project, []):
+                return
+            backlog = self.backlogs.for_project(route.project)
+            await self.managers.get(route.project).resume_waiting(
+                text, backlog.get(route.task_id), backlog
+            )
+            pending_id = self._latest_pending_id(route.project, context_id=route.task_id)
+            if pending_id is not None:
+                self.notifications.resolve(pending_id)
+            return
+
+        if route.kind is MasterIntent.CONVERSATION:
+            assert route.project is not None
+            backlog = self.backlogs.for_project(route.project)
+            candidates = [
+                task
+                for task in backlog.load()
+                if task.state in {TaskState.QUEUED, TaskState.STARTED}
+            ]
+            await self.managers.get(route.project).forward(text, backlog, candidates)
+            return
+
+        if route.kind is MasterIntent.META:
+            self.meta_learning.record(text, "nudge")
+            await self.notifications.publish(
+                Notification("master", "updated meta preferences", NotificationLevel.DECISION)
+            )
+            return
+
+        if route.kind is MasterIntent.STATUS:
+            await self.notifications.publish(
+                Notification("master", route.response, NotificationLevel.INFO)
+            )
+            return
+
+        if route.kind is MasterIntent.CONTROL:
+            commands = {
+                "quit": "/quit",
+                "clear_tasks": "/clear-tasks",
+                "voice_on": "/voice on",
+                "voice_off": "/voice off",
+                "voice_toggle": "/voice toggle",
+                "sessions": "/sessions",
+            }
+            command = commands[route.control or ""]
+            await self.notifications.publish(
+                Notification(
+                    "master",
+                    f"Use the explicit command {command} to perform that control action.",
+                    NotificationLevel.INPUT,
+                    needs_input=True,
+                    context_id="master-control",
+                )
+            )
+            return
+        raise RuntimeError(f"unsupported Master route: {route.kind}")
+
     async def _input_loop(self) -> None:
         while True:
             await self.handle_input(await self.inputs.get())
 
+    async def _schedule_new_task(self, project: str, task: Task) -> None:
+        backlog = self.backlogs.for_project(project)
+        active_ids = set(self.state.active_tasks.get(project, []))
+        active_ids.update(
+            task_id for project_name, task_id in self._running_tasks if project_name == project
+        )
+        active: list[Task] = []
+        for task_id in active_ids:
+            if task_id == task.id:
+                continue
+            try:
+                candidate = backlog.get(task_id)
+            except KeyError:
+                continue
+            if candidate.state in {TaskState.QUEUED, TaskState.STARTED}:
+                active.append(candidate)
+        if not active:
+            return
+        try:
+            decision = await self.managers.get(project).schedule(task, active)
+        except Exception as exc:
+            await self.notifications.publish(
+                Notification(
+                    project,
+                    f"manager scheduling failed for {task.id}; left queued: {exc}",
+                    NotificationLevel.ERROR,
+                )
+            )
+            return
+
+        reason = f": {decision.reason}" if decision.reason else ""
+        if decision.action is ScheduleAction.QUEUE:
+            await self.notifications.publish(
+                Notification(
+                    project,
+                    f"manager queued {task.id} behind active work{reason}",
+                    NotificationLevel.DECISION,
+                )
+            )
+            return
+
+        project_config = self.config.project(project)
+        if decision.action is ScheduleAction.PARALLEL:
+            if not self.config.use_worktrees or len(active) >= project_config.max_workers:
+                await self.notifications.publish(
+                    Notification(
+                        project,
+                        f"manager requested parallel work for {task.id}, but capacity or "
+                        "worktree isolation is unavailable; left queued",
+                        NotificationLevel.WARNING,
+                    )
+                )
+                return
+        else:
+            for target_id in decision.target_task_ids:
+                await self._preempt_task(project, target_id)
+
+        self.state.allow_parallel_task(project, task.id)
+        self.save_state()
+        action = "parallelized" if decision.action is ScheduleAction.PARALLEL else "prioritized"
+        await self.notifications.publish(
+            Notification(
+                project,
+                f"manager {action} {task.id}{reason}",
+                NotificationLevel.DECISION,
+            )
+        )
+
     async def clear_manager_tasks(self) -> None:
         removed = 0
         for project in self.config.projects:
-            await self._preempt_project(project.name)
+            await self._cancel_project_tasks(project.name)
             backlog = self.backlogs.for_project(project.name)
             removed += len(backlog.load())
             backlog.save([])
             self.state.active_tasks.pop(project.name, None)
             self.state.waiting_tasks.pop(project.name, None)
+            self.state.parallel_tasks.pop(project.name, None)
             self._pending_feedback.pop(project.name, None)
             for notification in tuple(self.notifications.pending):
                 if notification.project == project.name:
@@ -410,20 +758,25 @@ class MasterApplication:
                 and record.role is SessionRole.MANAGER
                 and record.status in live_statuses
             ]
-            status = manager.phase if manager.phase != "idle" else (
-                "idle" if manager_sessions else "sleeping"
+            status = (
+                manager.phase
+                if manager.phase != "idle"
+                else ("idle" if manager_sessions else "sleeping")
             )
             tasks = self.backlogs.for_project(project.name).load()
-            active = [
-                task for task in tasks if task.state in {TaskState.QUEUED, TaskState.STARTED}
-            ]
+            active = [task for task in tasks if task.state in {TaskState.QUEUED, TaskState.STARTED}]
             recent = sorted(
                 (task for task in tasks if task.state in {TaskState.DONE, TaskState.FAILED}),
                 key=lambda task: task.updated_at,
                 reverse=True,
             )[:3]
             views = tuple(
-                self._task_queue_view(project.name, task, manager.phase, manager.planned_workers)
+                self._task_queue_view(
+                    project.name,
+                    task,
+                    manager.task_phase(task.id),
+                    manager.task_planned_workers(task.id),
+                )
                 for task in (*active, *recent)
             )
             snapshots.append(ManagerQueueView(project.name, status, views))
@@ -433,11 +786,11 @@ class MasterApplication:
         self,
         project: str,
         task: Task,
-        manager_phase: str,
+        task_phase: str,
         planned_workers: int,
     ) -> TaskQueueView:
         if task.state is TaskState.STARTED:
-            if self.state.waiting_tasks.get(project) == task.id:
+            if task.id in self.state.waiting_tasks.get(project, []):
                 activity = "waiting"
             else:
                 workers = sum(
@@ -446,13 +799,12 @@ class MasterApplication:
                     if record.project == project
                     and record.role is SessionRole.WORKER
                     and record.task_id == task.id
-                    and record.status
-                    not in {SessionStatus.STOPPED, SessionStatus.FAILED}
+                    and record.status not in {SessionStatus.STOPPED, SessionStatus.FAILED}
                 )
                 activity = (
                     f"workers {workers}/{planned_workers or workers}"
                     if workers
-                    else (manager_phase if manager_phase != "idle" else "manager working")
+                    else (task_phase if task_phase != "idle" else "manager working")
                 )
         else:
             activity = task.state.value
@@ -467,37 +819,57 @@ class MasterApplication:
     async def _backlog_loop(self) -> None:
         while True:
             for project in self.config.projects:
-                if project.name in self.state.waiting_tasks:
-                    continue
-                execution = self._execution_tasks.get(project.name)
-                if execution is not None and not execution.done():
+                running_ids = {
+                    task_id
+                    for project_name, task_id in self._running_tasks
+                    if project_name == project.name
+                }
+                waiting_ids = set(self.state.waiting_tasks.get(project.name, []))
+                task_limit = project.max_workers if self.config.use_worktrees else 1
+                if len(running_ids | waiting_ids) >= task_limit:
                     continue
                 backlog = self.backlogs.for_project(project.name)
                 candidates = backlog.eligible()
-                for task in backlog.load():
-                    if task.state is TaskState.STARTED and task.id in self._recover_tasks:
-                        candidates.insert(0, task)
-                task = next(
-                    (
-                        candidate
-                        for candidate in candidates
-                        if candidate.id not in self._running_tasks
-                    ),
-                    None,
-                )
+                tasks = backlog.load()
+                recovering = [
+                    task
+                    for task in tasks
+                    if task.state is TaskState.STARTED
+                    and (project.name, task.id) in self._recover_tasks
+                    and task.id not in waiting_ids
+                ]
+                active_ids = set(self.state.active_tasks.get(project.name, [])) | running_ids
+                parallel_ids = set(self.state.parallel_tasks.get(project.name, []))
+                authorized = next((item for item in candidates if item.id in parallel_ids), None)
+                if authorized is not None:
+                    task = authorized
+                elif recovering:
+                    task = recovering[0]
+                elif not active_ids:
+                    task = next((item for item in candidates if item.id not in running_ids), None)
+                else:
+                    task = next(
+                        (
+                            item
+                            for item in candidates
+                            if item.id in parallel_ids and item.id not in running_ids
+                        ),
+                        None,
+                    )
                 if task is None:
                     continue
-                self._recover_tasks.discard(task.id)
-                self._running_tasks.add(task.id)
+                key = (project.name, task.id)
+                self._recover_tasks.discard(key)
+                self.state.remove_parallel_task(project.name, task.id)
+                self._running_tasks.add(key)
                 execution = asyncio.create_task(
                     self.managers.get(project.name).execute(task, backlog)
                 )
-                self._execution_tasks[project.name] = execution
+                self._execution_tasks[key] = execution
                 execution.add_done_callback(
-                    lambda done, project_name=project.name, task_id=task.id: (
-                        self._execution_finished(done, project_name, task_id)
-                    )
+                    lambda done, execution_key=key: self._execution_finished(done, execution_key)
                 )
+                self.save_state()
             await asyncio.sleep(self.config.backlog_poll_interval)
 
     async def _inbox_loop(self) -> None:
@@ -512,6 +884,17 @@ class MasterApplication:
                         await self.handle_input(str(data["text"]), identifier)
                         self.state.processed_inputs.append(identifier)
                         self.state.processed_inputs = self.state.processed_inputs[-1000:]
+                        retained = set(self.state.processed_inputs)
+                        self.state.routing_receipts = {
+                            key: value
+                            for key, value in self.state.routing_receipts.items()
+                            if key in retained
+                        }
+                        self.state.completed_route_actions = {
+                            key: value
+                            for key, value in self.state.completed_route_actions.items()
+                            if key in retained
+                        }
                         self.save_state()
                     path.unlink()
                 except (json.JSONDecodeError, KeyError, OSError) as exc:
@@ -538,12 +921,16 @@ class MasterApplication:
     async def _reaper_loop(self) -> None:
         while True:
             await asyncio.sleep(min(30.0, self.config.idle_timeout))
-            active_tasks = set(self.state.active_tasks.values())
+            active_tasks = {
+                task_id for task_ids in self.state.active_tasks.values() for task_id in task_ids
+            }
             preserve = {
                 record.id
                 for record in self.state.sessions.values()
                 if record.project in self.state.active_tasks or record.task_id in active_tasks
             }
+            if self.master_router.handle is not None:
+                preserve.add(self.master_router.handle.record.id)
             await self.registry.reap_idle(self.config.idle_timeout, preserve)
 
     async def _before_restart(self) -> None:
@@ -552,17 +939,37 @@ class MasterApplication:
         )
         self.save_state()
 
-    def _execution_finished(self, task: asyncio.Task[None], project: str, task_id: str) -> None:
-        self._running_tasks.discard(task_id)
-        if self._execution_tasks.get(project) is task:
-            self._execution_tasks.pop(project, None)
+    def _execution_finished(self, task: asyncio.Task[None], key: tuple[str, str]) -> None:
+        self._running_tasks.discard(key)
+        if self._execution_tasks.get(key) is task:
+            self._execution_tasks.pop(key, None)
 
-    async def _preempt_project(self, project: str) -> None:
-        execution = self._execution_tasks.get(project)
-        if execution is None or execution.done():
+    async def _preempt_task(self, project: str, task_id: str) -> None:
+        execution = self._execution_tasks.get((project, task_id))
+        if execution is not None and not execution.done():
+            execution.cancel()
+            await asyncio.gather(execution, return_exceptions=True)
             return
-        execution.cancel()
-        await asyncio.gather(execution, return_exceptions=True)
+        if task_id not in self.state.waiting_tasks.get(project, []):
+            return
+        backlog = self.backlogs.for_project(project)
+        try:
+            task = backlog.get(task_id)
+        except KeyError:
+            self.state.remove_active_task(project, task_id)
+            self.state.remove_waiting_task(project, task_id)
+            self.save_state()
+            return
+        await self.managers.get(project).preempt_waiting(task, backlog)
+
+    async def _cancel_project_tasks(self, project: str) -> None:
+        executions = [
+            execution
+            for (project_name, _), execution in self._execution_tasks.items()
+            if project_name == project and not execution.done()
+        ]
+        if executions:
+            await self._cancel_tasks(executions)
 
     @staticmethod
     async def _cancel_tasks(tasks: list[asyncio.Task[object]]) -> None:
@@ -591,33 +998,51 @@ class MasterApplication:
         for project in self.config.projects:
             backlog = self.backlogs.for_project(project.name)
             tasks = {task.id: task for task in backlog.load()}
-            active_id = self.state.active_tasks.get(project.name)
-            if active_id is not None:
-                active = tasks.get(active_id)
-                if active is None or active.state not in {TaskState.QUEUED, TaskState.STARTED}:
-                    self.state.active_tasks.pop(project.name, None)
-                    self.state.waiting_tasks.pop(project.name, None)
-                    active_id = None
-            if active_id is None:
-                started = [task for task in tasks.values() if task.state is TaskState.STARTED]
-                if started:
-                    active_id = started[0].id
-                    self.state.active_tasks[project.name] = active_id
-            waiting_id = self.state.waiting_tasks.get(project.name)
-            if waiting_id != active_id or (
-                waiting_id is not None and tasks[waiting_id].state is not TaskState.STARTED
-            ):
+            active_ids = {
+                task_id
+                for task_id in self.state.active_tasks.get(project.name, [])
+                if task_id in tasks and tasks[task_id].state is TaskState.STARTED
+            }
+            active_ids.update(task.id for task in tasks.values() if task.state is TaskState.STARTED)
+            if active_ids:
+                self.state.active_tasks[project.name] = sorted(active_ids)
+            else:
+                self.state.active_tasks.pop(project.name, None)
+
+            waiting_ids = [
+                task_id
+                for task_id in self.state.waiting_tasks.get(project.name, [])
+                if task_id in active_ids
+            ]
+            if waiting_ids:
+                self.state.waiting_tasks[project.name] = waiting_ids
+            else:
                 self.state.waiting_tasks.pop(project.name, None)
-            if active_id is not None and project.name not in self.state.waiting_tasks:
-                self._recover_tasks.add(active_id)
-            for task in tasks.values():
-                if task.state is TaskState.STARTED and task.id != active_id:
-                    backlog.transition(task.id, TaskState.QUEUED)
+
+            parallel_ids = [
+                task_id
+                for task_id in self.state.parallel_tasks.get(project.name, [])
+                if task_id in tasks and tasks[task_id].state is TaskState.QUEUED
+            ]
+            if parallel_ids:
+                self.state.parallel_tasks[project.name] = parallel_ids
+            else:
+                self.state.parallel_tasks.pop(project.name, None)
+
+            for task_id in active_ids - set(waiting_ids):
+                self._recover_tasks.add((project.name, task_id))
         self.save_state()
 
-    def _latest_pending_id(self, project: str, include_master: bool = False) -> str | None:
+    def _latest_pending_id(
+        self,
+        project: str,
+        include_master: bool = False,
+        context_id: str | None = None,
+    ) -> str | None:
         for notification in reversed(self.notifications.pending):
-            if notification.project == project:
+            if notification.project == project and (
+                context_id is None or notification.context_id == context_id
+            ):
                 return notification.id
         if include_master:
             for notification in reversed(self.notifications.pending):
@@ -625,14 +1050,18 @@ class MasterApplication:
                     return notification.id
         return None
 
-    def _infer_feedback_task(
-        self, text: str, project: str, candidates: list[Task]
-    ) -> Task | None:
-        active_id = self.state.active_tasks.get(project)
-        if active_id is not None:
-            active = next((task for task in candidates if task.id == active_id), None)
-            if active is not None:
-                return active
+    def _infer_feedback_task(self, text: str, project: str, candidates: list[Task]) -> Task | None:
+        active_ids = set(self.state.active_tasks.get(project, []))
+        active = [task for task in candidates if task.id in active_ids]
+        selected = self._select_task(text, active)
+        if selected is not None:
+            return selected
+        if len(candidates) == 1:
+            return candidates[0]
+        return self._select_task(text, candidates)
+
+    @staticmethod
+    def _select_task(text: str, candidates: list[Task]) -> Task | None:
         if len(candidates) == 1:
             return candidates[0]
         words = {word for word in re.findall(r"[a-z0-9]+", text.casefold()) if len(word) > 2}
@@ -651,9 +1080,7 @@ class MasterApplication:
             for task in candidates
         ]
         scored.sort(key=lambda item: item[0], reverse=True)
-        if scored and scored[0][0] > 0 and (
-            len(scored) == 1 or scored[0][0] > scored[1][0]
-        ):
+        if scored and scored[0][0] > 0 and (len(scored) == 1 or scored[0][0] > scored[1][0]):
             return scored[0][1]
         return None
 

@@ -49,7 +49,7 @@ def process_exists(pid: int) -> bool:
     return True
 
 
-def autonomous_environment() -> dict[str, str]:
+def autonomous_environment(*, allow_tools: bool = True) -> dict[str, str]:
     environment = os.environ.copy()
     content: dict[str, object] = {}
     configured = environment.get("OPENCODE_CONFIG_CONTENT")
@@ -58,7 +58,7 @@ def autonomous_environment() -> dict[str, str]:
             parsed = json.loads(configured)
             if isinstance(parsed, dict):
                 content.update(parsed)
-    content["permission"] = "allow"
+    content["permission"] = "allow" if allow_tools else "deny"
     environment["OPENCODE_CONFIG_CONTENT"] = json.dumps(content)
     return environment
 
@@ -94,6 +94,8 @@ class SessionRegistry:
         system_prompt: str,
         task_id: str | None = None,
         branch: str | None = None,
+        *,
+        allow_tools: bool = True,
     ) -> SessionHandle:
         port = available_port()
         url = f"http://127.0.0.1:{port}"
@@ -119,7 +121,7 @@ class SessionRegistry:
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.DEVNULL,
-            env=autonomous_environment(),
+            env=autonomous_environment(allow_tools=allow_tools),
         )
         record.pid = process.pid
         record.process_identity = await asyncio.to_thread(process_identity, process.pid)

@@ -73,13 +73,27 @@ def test_state_round_trip(tmp_path: Path) -> None:
         sessions={record.id: record},
         pending_inputs=[notification],
         last_project="podium",
-        active_tasks={"podium": "task-1"},
+        active_tasks={"podium": ["task-1"]},
     )
 
     store.save(state)
     restored = store.load()
 
     assert restored.to_dict() == state.to_dict()
+
+
+def test_state_migrates_legacy_scalar_task_state() -> None:
+    restored = RuntimeState.from_dict(
+        {
+            "version": 1,
+            "active_tasks": {"podium": "task-1"},
+            "waiting_tasks": {"podium": "task-1"},
+        }
+    )
+
+    assert restored.version == 3
+    assert restored.active_tasks == {"podium": ["task-1"]}
+    assert restored.waiting_tasks == {"podium": ["task-1"]}
 
 
 def test_state_store_quarantines_corruption(tmp_path: Path) -> None:

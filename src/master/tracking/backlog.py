@@ -96,8 +96,20 @@ class Backlog:
         task_id: str,
         text: str,
         status: FeedbackStatus = FeedbackStatus.RECEIVED,
+        feedback_id: str | None = None,
     ) -> TaskFeedback:
-        task = self.get(task_id).add_feedback(text, status)
+        current = self.get(task_id)
+        existing = next(
+            (
+                item
+                for item in current.feedback
+                if feedback_id is not None and item.id == feedback_id
+            ),
+            None,
+        )
+        if existing is not None:
+            return existing
+        task = current.add_feedback(text, status, feedback_id)
         self.replace(task)
         return task.feedback[-1]
 

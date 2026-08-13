@@ -100,8 +100,15 @@ class Task:
             raise ValueError(f"invalid task transition: {self.state} -> {target}")
         return replace(self, state=target, updated_at=now_iso())
 
-    def add_feedback(self, text: str, status: FeedbackStatus = FeedbackStatus.RECEIVED) -> Task:
-        feedback = TaskFeedback(" ".join(text.split()), status)
+    def add_feedback(
+        self,
+        text: str,
+        status: FeedbackStatus = FeedbackStatus.RECEIVED,
+        feedback_id: str | None = None,
+    ) -> Task:
+        if feedback_id is not None and any(item.id == feedback_id for item in self.feedback):
+            return self
+        feedback = TaskFeedback(" ".join(text.split()), status, id=feedback_id or uuid4().hex[:8])
         return replace(self, feedback=(*self.feedback, feedback), updated_at=now_iso())
 
     def update_feedback(self, feedback_id: str, status: FeedbackStatus) -> Task:

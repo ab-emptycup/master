@@ -17,7 +17,7 @@ from master.core.models import (
 )
 from master.core.queue import NotificationBus
 from master.harness.acp import OpenCodeClient
-from master.harness.manager import ProjectManager
+from master.harness.manager import ProjectManager, ScheduleAction
 from master.harness.session import SessionHandle
 from master.harness.worktree import PartialStashError, Worktree, WorktreeManager
 from master.learning.preferences import PreferenceStore
@@ -151,6 +151,26 @@ def test_manager_parses_structured_plan_and_outcome() -> None:
     assert ProjectManager._parse_outcome('{"completed":true,"notification":"done"}')["completed"]
 
 
+def test_manager_validates_scheduling_decisions() -> None:
+    parallel = ProjectManager._parse_schedule(
+        '{"action":"parallel","target_task_ids":[],"reason":"independent"}',
+        {"active-1"},
+    )
+    interrupt = ProjectManager._parse_schedule(
+        '{"action":"interrupt","target_task_ids":["active-1","unknown"]}',
+        {"active-1"},
+    )
+    invalid = ProjectManager._parse_schedule(
+        '{"action":"interrupt","target_task_ids":["unknown"]}', {"active-1"}
+    )
+
+    assert parallel.action is ScheduleAction.PARALLEL
+    assert parallel.target_task_ids == ()
+    assert interrupt.action is ScheduleAction.INTERRUPT
+    assert interrupt.target_task_ids == ("active-1",)
+    assert invalid.action is ScheduleAction.QUEUE
+
+
 def test_manager_falls_back_to_single_worker_for_invalid_plan() -> None:
     task = Task.create("Feature", "Details")
 
@@ -213,6 +233,65 @@ class FakeRegistry:
     async def stop(self, record_id: str) -> None:
         self.stopped.append(record_id)
         self.handles.pop(record_id, None)
+
+
+class ConcurrentRegistry(FakeRegistry):
+    def __init__(self) -> None:
+        super().__init__()
+        self.worker_calls = 0
+        self.workers_running = asyncio.Event()
+
+    async def send(self, handle: SessionHandle, text: str) -> dict[str, Any]:
+        if handle.record.role is SessionRole.WORKER:
+            self.worker_calls += 1
+            if self.worker_calls == 2:
+                self.workers_running.set()
+            await self.workers_running.wait()
+            payload = "implemented and tested"
+        elif "Plan this backlog" in text:
+            payload = '{"tasks":[{"title":"implementation","brief":"implement it"}]}'
+        else:
+            payload = '{"completed":true,"needs_input":false,"notification":"integrated"}'
+        return {"parts": [{"type": "text", "text": payload}]}
+
+
+class SerialRegistry(FakeRegistry):
+    def __init__(self) -> None:
+        super().__init__()
+        self.active_workers = 0
+        self.max_active_workers = 0
+
+    async def send(self, handle: SessionHandle, text: str) -> dict[str, Any]:
+        if handle.record.role is SessionRole.WORKER:
+            self.active_workers += 1
+            self.max_active_workers = max(self.max_active_workers, self.active_workers)
+            await asyncio.sleep(0.02)
+            self.active_workers -= 1
+            payload = "implemented and tested"
+        elif "Plan this backlog" in text:
+            payload = '{"tasks":[{"title":"implementation","brief":"implement it"}]}'
+        else:
+            payload = '{"completed":true,"needs_input":false,"notification":"integrated"}'
+        return {"parts": [{"type": "text", "text": payload}]}
+
+
+class FakeIsolatedWorktrees:
+    enabled = True
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+
+    async def stash_dirty(self, _: Path, __: str) -> dict[Path, str]:
+        return {}
+
+    async def can_isolate(self, _: Path) -> bool:
+        return True
+
+    async def create(self, _: str, __: Path, task_id: str, index: int) -> Worktree:
+        return Worktree(self.root / task_id / str(index), f"task/{task_id}/{index}")
+
+    async def remove(self, _: Path, __: Worktree) -> None:
+        pass
 
 
 class EscalatingRegistry(FakeRegistry):
@@ -292,6 +371,55 @@ async def test_project_manager_executes_task_end_to_end(tmp_path: Path) -> None:
     assert registry.state.active_tasks == {}
     assert any(item.message == "integrated and verified" for item in notifications.history)
     assert any(record_id.startswith("worker") for record_id in registry.stopped)
+
+
+@pytest.mark.asyncio
+async def test_project_manager_runs_independent_tasks_concurrently(tmp_path: Path) -> None:
+    backlog = Backlog(tmp_path / "backlog.md", "alpha")
+    first = Task.create("Implement first feature")
+    second = Task.create("Implement second feature")
+    backlog.add(first)
+    backlog.add(second)
+    registry = ConcurrentRegistry()
+    manager = ProjectManager(
+        ProjectConfig("alpha", tmp_path, max_workers=2),
+        registry,  # type: ignore[arg-type]
+        FakeIsolatedWorktrees(tmp_path / "worktrees"),  # type: ignore[arg-type]
+        PreferenceStore(tmp_path / "preferences"),
+        NotificationBus(tmp_path / "notifications.jsonl"),
+        asyncio.Semaphore(2),
+    )
+
+    await asyncio.wait_for(
+        asyncio.gather(manager.execute(first, backlog), manager.execute(second, backlog)), 2
+    )
+
+    assert registry.worker_calls == 2
+    assert backlog.get(first.id).state is TaskState.DONE
+    assert backlog.get(second.id).state is TaskState.DONE
+    assert registry.state.active_tasks == {}
+
+
+@pytest.mark.asyncio
+async def test_project_manager_serializes_tasks_without_worktrees(tmp_path: Path) -> None:
+    backlog = Backlog(tmp_path / "backlog.md", "alpha")
+    first = Task.create("Implement first feature")
+    second = Task.create("Implement second feature")
+    backlog.add(first)
+    backlog.add(second)
+    registry = SerialRegistry()
+    manager = ProjectManager(
+        ProjectConfig("alpha", tmp_path, max_workers=2),
+        registry,  # type: ignore[arg-type]
+        WorktreeManager(tmp_path / "worktrees", enabled=False),
+        PreferenceStore(tmp_path / "preferences"),
+        NotificationBus(tmp_path / "notifications.jsonl"),
+        asyncio.Semaphore(2),
+    )
+
+    await asyncio.gather(manager.execute(first, backlog), manager.execute(second, backlog))
+
+    assert registry.max_active_workers == 1
 
 
 @pytest.mark.asyncio
@@ -479,7 +607,7 @@ async def test_worker_escalation_waits_and_resumes_same_session(tmp_path: Path) 
     task = Task.create("Implement feature")
     backlog.add(task)
     registry = EscalatingRegistry()
-    waiting_snapshots: list[dict[str, str]] = []
+    waiting_snapshots: list[dict[str, list[str]]] = []
 
     def capture(notification: object) -> None:
         if getattr(notification, "needs_input", False):
@@ -499,9 +627,9 @@ async def test_worker_escalation_waits_and_resumes_same_session(tmp_path: Path) 
 
     worker_id = next(key for key in registry.handles if key.startswith("worker"))
     assert backlog.get(task.id).state is TaskState.STARTED
-    assert registry.state.waiting_tasks == {"alpha": task.id}
+    assert registry.state.waiting_tasks == {"alpha": [task.id]}
     assert notifications.pending[0].message == "Which database should the worker use?"
-    assert waiting_snapshots == [{"alpha": task.id}]
+    assert waiting_snapshots == [{"alpha": [task.id]}]
     assert worker_id not in registry.stopped
 
     await manager.resume_waiting("Use SQLite", backlog.get(task.id), backlog)
