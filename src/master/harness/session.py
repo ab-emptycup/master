@@ -286,7 +286,10 @@ class SessionRegistry:
         self.persist()
 
     async def stop_all(self) -> None:
-        await asyncio.gather(*(self.stop(record_id) for record_id in list(self.handles)))
+        await asyncio.gather(
+            *(self.stop(record_id) for record_id in list(self.handles)),
+            return_exceptions=True,
+        )
 
     async def reap_idle(self, idle_timeout: float, preserve: set[str] | None = None) -> None:
         preserve = preserve or set()

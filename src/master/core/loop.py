@@ -57,6 +57,13 @@ VOICE_FEEDBACK_SETTLE_SECONDS = 5.0
 WORKER_STALE_SECONDS = 30.0
 
 
+def _safe_age(now: datetime, iso_string: str) -> float:
+    try:
+        return (now - datetime.fromisoformat(iso_string)).total_seconds()
+    except ValueError:
+        return 0.0
+
+
 class MasterApplication:
     def __init__(self, config: MasterConfig, voice_override: bool | None = None) -> None:
         self.config = config
@@ -1023,6 +1030,7 @@ class MasterApplication:
                 self.voice = None
                 self._voice_task = None
                 self._voice_enabled = False
+                await capture.stop()
             await self.notifications.publish(
                 Notification("master", f"voice input stopped: {exc}", NotificationLevel.ERROR)
             )
@@ -1249,8 +1257,7 @@ class MasterApplication:
                 record.assignment or f"worker:{record.id[:6]} → task {task.id}",
                 record.status.value,
                 record.token_count,
-                (now - datetime.fromisoformat(record.last_activity_at)).total_seconds()
-                >= WORKER_STALE_SECONDS,
+                _safe_age(now, record.last_activity_at) >= WORKER_STALE_SECONDS,
             )
             for record in worker_records
         )

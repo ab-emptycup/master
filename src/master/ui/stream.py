@@ -76,7 +76,7 @@ def present_notification(
         title = match.groupdict().get("title")
         if not title and task_title_lookup is not None:
             title = task_title_lookup(notification.project, task_id)
-        return StreamPresentation(status, title) if title else None
+        return StreamPresentation(status, title or task_id)
 
     if INTERNAL_EVENT.match(notification.message):
         return None
