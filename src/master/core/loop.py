@@ -42,6 +42,8 @@ from master.ui.tui import ManagerQueueView, MasterTUI, TaskQueueView
 from master.voice.capture import VoiceCapture
 from master.voice.queue import InputQueue
 
+VOICE_FEEDBACK_SETTLE_SECONDS = 5.0
+
 
 class MasterApplication:
     def __init__(self, config: MasterConfig) -> None:
@@ -89,6 +91,13 @@ class MasterApplication:
         self._background_tasks: dict[tuple[str, str, str], asyncio.Task[None]] = {}
         self._schedule_attempts: dict[tuple[str, str, str], int] = {}
         self._schedule_retry_at: dict[tuple[str, str, str], float] = {}
+        self._voice_feedback_buffers: dict[tuple[str, str], list[str]] = {
+            (project, task_id): list(fragments)
+            for project, tasks in self.state.pending_voice_feedback.items()
+            for task_id, fragments in tasks.items()
+            if fragments
+        }
+        self._voice_feedback_tasks: dict[tuple[str, str], asyncio.Task[None]] = {}
         self._clearing_tasks = False
         self._pending_feedback: dict[str, tuple[str, tuple[str, ...]]] = {
             project: (
@@ -111,6 +120,10 @@ class MasterApplication:
             project: {"text": text, "candidate_ids": list(candidate_ids)}
             for project, (text, candidate_ids) in self._pending_feedback.items()
         }
+        pending_voice_feedback: dict[str, dict[str, list[str]]] = {}
+        for (project, task_id), fragments in self._voice_feedback_buffers.items():
+            pending_voice_feedback.setdefault(project, {})[task_id] = list(fragments)
+        self.state.pending_voice_feedback = pending_voice_feedback
         self.store.save(self.state)
 
     async def run(self, interactive: bool = True) -> None:
@@ -124,6 +137,7 @@ class MasterApplication:
         await self.managers.bind_restored()
         self.master_router.bind_restored()
         await self.managers.recover_planners()
+        self._restore_voice_feedback_tasks()
         await self.notifications.publish(Notification("master", "orchestrator started"))
 
         coroutines = [
@@ -163,6 +177,8 @@ class MasterApplication:
                 await self._cancel_tasks(list(self._execution_tasks.values()))
             if self._background_tasks:
                 await self._cancel_tasks(list(self._background_tasks.values()))
+            if self._voice_feedback_tasks:
+                await self._cancel_tasks(list(self._voice_feedback_tasks.values()))
             await self.set_voice_enabled(False, notify=False)
             await self.registry.stop_all()
             self.save_state()
@@ -267,7 +283,7 @@ class MasterApplication:
                 await self.notifications.publish(
                     Notification("master", f"🎙: {text}", NotificationLevel.INFO)
                 )
-            await self._dispatch_master_decision(text, decision, input_id)
+            await self._dispatch_master_decision(text, decision, input_id, source)
             return
 
         fallback_context = self.state.last_project if len(self.config.projects) == 1 else None
@@ -488,7 +504,11 @@ class MasterApplication:
         }
 
     async def _dispatch_master_decision(
-        self, text: str, decision: MasterDecision, input_id: str | None
+        self,
+        text: str,
+        decision: MasterDecision,
+        input_id: str | None,
+        source: InputSource,
     ) -> None:
         if decision.clarification:
             self.state.pending_route = text
@@ -512,7 +532,7 @@ class MasterApplication:
             if index in completed:
                 continue
             try:
-                await self._dispatch_master_route(text, route, input_id, index)
+                await self._dispatch_master_route(text, route, input_id, index, source)
             except Exception as exc:
                 failures.append(f"route {index + 1}: {exc}")
                 await self.notifications.publish(
@@ -537,6 +557,7 @@ class MasterApplication:
         route: MasterRoute,
         input_id: str | None,
         index: int,
+        source: InputSource,
     ) -> None:
         if route.kind is MasterIntent.TASK:
             assert route.project is not None
@@ -575,6 +596,9 @@ class MasterApplication:
 
         if route.kind is MasterIntent.FEEDBACK:
             assert route.project is not None and route.task_id is not None
+            if source is InputSource.VOICE:
+                await self._queue_voice_feedback(route.project, route.task_id, text)
+                return
             backlog = self.backlogs.for_project(route.project)
             feedback_id = f"route-{input_id}-{index}" if input_id is not None else None
             backlog.add_feedback(
@@ -768,6 +792,75 @@ class MasterApplication:
                 30, 2**attempts
             )
 
+    async def _queue_voice_feedback(self, project: str, task_id: str, text: str) -> None:
+        key = (project, task_id)
+        first_fragment = key not in self._voice_feedback_buffers
+        self._voice_feedback_buffers.setdefault(key, []).append(text)
+        if first_fragment and task_id in self.state.active_tasks.get(project, []):
+            await self._preempt_task(project, task_id)
+        existing = self._voice_feedback_tasks.get(key)
+        if existing is not None and not existing.done():
+            existing.cancel()
+        self._schedule_voice_feedback_flush(project, task_id)
+        self.save_state()
+
+    def _schedule_voice_feedback_flush(self, project: str, task_id: str) -> None:
+        key = (project, task_id)
+        flush = asyncio.create_task(self._flush_voice_feedback(project, task_id))
+        self._voice_feedback_tasks[key] = flush
+
+        def finished(done: asyncio.Task[None]) -> None:
+            if self._voice_feedback_tasks.get(key) is done:
+                self._voice_feedback_tasks.pop(key, None)
+            if not done.cancelled():
+                done.exception()
+
+        flush.add_done_callback(finished)
+
+    def _restore_voice_feedback_tasks(self) -> None:
+        for project, task_id in tuple(self._voice_feedback_buffers):
+            existing = self._voice_feedback_tasks.get((project, task_id))
+            if existing is None or existing.done():
+                self._schedule_voice_feedback_flush(project, task_id)
+
+    async def _flush_voice_feedback(self, project: str, task_id: str) -> None:
+        await asyncio.sleep(VOICE_FEEDBACK_SETTLE_SECONDS)
+        key = (project, task_id)
+        fragments = list(self._voice_feedback_buffers.get(key, []))
+        if not fragments:
+            return
+        backlog = self.backlogs.for_project(project)
+        try:
+            task = backlog.get(task_id)
+        except KeyError:
+            self._voice_feedback_buffers.pop(key, None)
+            self.save_state()
+            return
+        if task.state not in {TaskState.QUEUED, TaskState.STARTED}:
+            self._voice_feedback_buffers.pop(key, None)
+            self.save_state()
+            return
+        text = " ".join(fragment.strip() for fragment in fragments if fragment.strip())
+        if not text:
+            self._voice_feedback_buffers.pop(key, None)
+            self.save_state()
+            return
+        backlog.add_feedback(task_id, text, FeedbackStatus.MANAGER)
+        self._voice_feedback_buffers.pop(key, None)
+        if task_id in self.state.active_tasks.get(project, []):
+            await self._preempt_task(project, task_id)
+        await self.notifications.publish(
+            Notification(
+                project,
+                f"manager accepted feedback for {task_id}",
+                NotificationLevel.DECISION,
+            )
+        )
+        self.save_state()
+
+    def _has_pending_voice_feedback(self, project: str, task_id: str) -> bool:
+        return (project, task_id) in self._voice_feedback_buffers
+
     async def clear_manager_tasks(self) -> None:
         self._clearing_tasks = True
         try:
@@ -775,6 +868,10 @@ class MasterApplication:
             background = list(self._background_tasks.values())
             await self._cancel_tasks(background, timeout=None)
             self._background_tasks.clear()
+            voice_feedback = list(self._voice_feedback_tasks.values())
+            await self._cancel_tasks(voice_feedback, timeout=None)
+            self._voice_feedback_tasks.clear()
+            self._voice_feedback_buffers.clear()
             self._schedule_attempts.clear()
             self._schedule_retry_at.clear()
             for project in self.config.projects:
@@ -952,7 +1049,9 @@ class MasterApplication:
                 manager = self.managers.get(project.name)
                 tasks = backlog.load()
                 for queued in tasks:
-                    if queued.state is TaskState.QUEUED:
+                    if queued.state is TaskState.QUEUED and not self._has_pending_voice_feedback(
+                        project.name, queued.id
+                    ):
                         await manager.start_planning(queued, backlog)
                         if queued.id in self.state.pending_schedules.get(project.name, []):
                             self._start_background_schedule(project.name, queued)
@@ -965,13 +1064,19 @@ class MasterApplication:
                 task_limit = project.max_workers if self.config.use_worktrees else 1
                 if len(running_ids | waiting_ids) >= task_limit:
                     continue
-                candidates = [item for item in backlog.eligible() if manager.plan_ready(item)]
+                candidates = [
+                    item
+                    for item in backlog.eligible()
+                    if manager.plan_ready(item)
+                    and not self._has_pending_voice_feedback(project.name, item.id)
+                ]
                 recovering = [
                     task
                     for task in tasks
                     if task.state is TaskState.STARTED
                     and (project.name, task.id) in self._recover_tasks
                     and task.id not in waiting_ids
+                    and not self._has_pending_voice_feedback(project.name, task.id)
                 ]
                 active_ids = set(self.state.active_tasks.get(project.name, [])) | running_ids
                 parallel_ids = set(self.state.parallel_tasks.get(project.name, []))

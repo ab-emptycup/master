@@ -190,6 +190,83 @@ async def test_actionable_voice_is_rendered_before_its_task_status(tmp_path: Pat
 
 
 @pytest.mark.asyncio
+async def test_voice_feedback_fragments_are_coalesced_before_replanning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("master.core.loop.VOICE_FEEDBACK_SETTLE_SECONDS", 0.02)
+    app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
+    backlog = app.backlogs.for_project("project-0")
+    task = Task.create("Register project")
+    backlog.add(task)
+    backlog.transition(task.id, TaskState.STARTED)
+    app.state.add_active_task("project-0", task.id)
+    app.master_router.route = AsyncMock(  # type: ignore[method-assign]
+        return_value=MasterDecision(
+            (MasterRoute(MasterIntent.FEEDBACK, "project-0", task_id=task.id),),
+            confidence=0.9,
+        )
+    )
+
+    async def preempt(project: str, task_id: str) -> None:
+        app.state.remove_active_task(project, task_id)
+        if backlog.get(task_id).state is TaskState.STARTED:
+            backlog.transition(task_id, TaskState.QUEUED)
+
+    app._preempt_task = AsyncMock(side_effect=preempt)  # type: ignore[method-assign]
+
+    fragments = [
+        "it is present in my home folder slash work",
+        "do not create a duplicate; use the existing project",
+        "create a worktree if isolation is needed",
+    ]
+    for fragment in fragments:
+        await app.handle_input(fragment, source=InputSource.VOICE)
+
+    assert backlog.get(task.id).feedback == ()
+    assert app._has_pending_voice_feedback("project-0", task.id)
+    app._preempt_task.assert_awaited_once_with("project-0", task.id)
+
+    await asyncio.sleep(0.05)
+
+    feedback = backlog.get(task.id).feedback
+    assert len(feedback) == 1
+    assert feedback[0].text == " ".join(fragments)
+    assert not app._has_pending_voice_feedback("project-0", task.id)
+    accepted = [
+        item
+        for item in app.notifications.history
+        if item.message == f"manager accepted feedback for {task.id}"
+    ]
+    assert len(accepted) == 1
+
+
+@pytest.mark.asyncio
+async def test_buffered_voice_feedback_blocks_recovered_execution(tmp_path: Path) -> None:
+    config = MasterConfig.load(config_file(tmp_path))
+    app = MasterApplication(config)
+    backlog = app.backlogs.for_project("project-0")
+    task = Task.create("Recover task")
+    backlog.add(task)
+    backlog.transition(task.id, TaskState.STARTED)
+    app.state.add_active_task("project-0", task.id)
+    app._voice_feedback_buffers[("project-0", task.id)] = ["new direction"]
+    app.save_state()
+
+    restored = MasterApplication(config)
+    manager = restored.managers.get("project-0")
+    manager.execute = AsyncMock()  # type: ignore[method-assign]
+
+    runner = asyncio.create_task(restored._backlog_loop())
+    await asyncio.sleep(0.05)
+    runner.cancel()
+    await asyncio.gather(runner, return_exceptions=True)
+
+    manager.execute.assert_not_awaited()
+    assert restored._voice_feedback_buffers[("project-0", task.id)] == ["new direction"]
+    assert ("project-0", task.id) in restored._recover_tasks
+
+
+@pytest.mark.asyncio
 async def test_voice_no_action_is_not_rendered_or_dispatched(tmp_path: Path) -> None:
     app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
     app.master_router.route = AsyncMock(  # type: ignore[method-assign]

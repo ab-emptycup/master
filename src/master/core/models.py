@@ -179,7 +179,8 @@ class RuntimeState:
     completed_route_actions: dict[str, list[int]] = field(default_factory=dict)
     planning: dict[str, dict[str, PlanningRecord]] = field(default_factory=dict)
     pending_feedback: dict[str, dict[str, Any]] = field(default_factory=dict)
-    version: int = 4
+    pending_voice_feedback: dict[str, dict[str, list[str]]] = field(default_factory=dict)
+    version: int = 5
 
     @staticmethod
     def _add_task(mapping: dict[str, list[str]], project: str, task_id: str) -> None:
@@ -254,6 +255,7 @@ class RuntimeState:
                 for project, records in self.planning.items()
             },
             "pending_feedback": self.pending_feedback,
+            "pending_voice_feedback": self.pending_voice_feedback,
         }
 
     @classmethod
@@ -268,7 +270,7 @@ class RuntimeState:
             return result
 
         return cls(
-            version=4,
+            version=5,
             sessions={
                 key: SessionRecord.from_dict(value)
                 for key, value in data.get("sessions", {}).items()
@@ -312,5 +314,14 @@ class RuntimeState:
                 }
                 for project, row in data.get("pending_feedback", {}).items()
                 if isinstance(row, dict) and row.get("text")
+            },
+            pending_voice_feedback={
+                str(project): {
+                    str(task_id): [str(fragment) for fragment in fragments if str(fragment)]
+                    for task_id, fragments in tasks.items()
+                    if isinstance(fragments, list)
+                }
+                for project, tasks in data.get("pending_voice_feedback", {}).items()
+                if isinstance(tasks, dict)
             },
         )

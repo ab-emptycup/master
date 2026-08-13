@@ -92,7 +92,7 @@ def test_state_migrates_legacy_scalar_task_state() -> None:
         }
     )
 
-    assert restored.version == 4
+    assert restored.version == 5
     assert restored.active_tasks == {"podium": ["task-1"]}
     assert restored.waiting_tasks == {"podium": ["task-1"]}
 
