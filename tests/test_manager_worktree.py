@@ -8,12 +8,18 @@ from typing import Any
 import pytest
 
 from master.config import ProjectConfig
-from master.core.models import RuntimeState, SessionRecord, SessionRole, SessionStatus
+from master.core.models import (
+    NotificationLevel,
+    RuntimeState,
+    SessionRecord,
+    SessionRole,
+    SessionStatus,
+)
 from master.core.queue import NotificationBus
 from master.harness.acp import OpenCodeClient
 from master.harness.manager import ProjectManager
 from master.harness.session import SessionHandle
-from master.harness.worktree import Worktree, WorktreeManager
+from master.harness.worktree import PartialStashError, Worktree, WorktreeManager
 from master.learning.preferences import PreferenceStore
 from master.tracking.backlog import Backlog
 from master.tracking.tasks import FeedbackStatus, Task, TaskSource, TaskState
@@ -76,7 +82,7 @@ async def test_worktree_manager_cleans_branch_without_worktree(tmp_path: Path) -
 
 
 @pytest.mark.asyncio
-async def test_worktree_manager_rejects_dirty_base(tmp_path: Path) -> None:
+async def test_worktree_manager_stashes_dirty_base(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()
     git(repo, "init")
@@ -86,8 +92,52 @@ async def test_worktree_manager_rejects_dirty_base(tmp_path: Path) -> None:
     git(repo, "add", "README.md")
     git(repo, "commit", "-m", "base")
     (repo / "README.md").write_text("dirty\n", encoding="utf-8")
+    (repo / "untracked.txt").write_text("untracked\n", encoding="utf-8")
+    goal = repo / ".opencode" / "goals" / "active.json"
+    goal.parent.mkdir(parents=True)
+    goal.write_text("{}\n", encoding="utf-8")
+    manager = WorktreeManager(tmp_path / "worktrees")
 
-    assert not await WorktreeManager(tmp_path / "worktrees").can_isolate(repo)
+    stashes = await manager.stash_dirty(repo, "task-1")
+
+    assert stashes.keys() == {repo}
+    assert (repo / "README.md").read_text(encoding="utf-8") == "base\n"
+    assert not (repo / "untracked.txt").exists()
+    assert goal.exists()
+    assert await manager.can_isolate(repo)
+    stash_list = subprocess.run(
+        ["git", "stash", "list"], cwd=repo, check=True, capture_output=True, text=True
+    )
+    assert "master auto-stash before task-1" in stash_list.stdout
+
+
+@pytest.mark.asyncio
+async def test_worktree_manager_stashes_dirty_submodule(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    git(source, "init")
+    git(source, "config", "user.email", "test@example.com")
+    git(source, "config", "user.name", "Test")
+    (source / "module.txt").write_text("base\n", encoding="utf-8")
+    git(source, "add", "module.txt")
+    git(source, "commit", "-m", "base")
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init")
+    git(repo, "config", "user.email", "test@example.com")
+    git(repo, "config", "user.name", "Test")
+    git(repo, "-c", "protocol.file.allow=always", "submodule", "add", str(source), "vendor/sub")
+    git(repo, "commit", "-am", "add submodule")
+    module = repo / "vendor" / "sub"
+    (module / "module.txt").write_text("dirty\n", encoding="utf-8")
+    manager = WorktreeManager(tmp_path / "worktrees")
+
+    stashes = await manager.stash_dirty(repo, "task-1")
+
+    assert stashes.keys() == {module}
+    assert (module / "module.txt").read_text(encoding="utf-8") == "base\n"
+    assert await manager.can_isolate(repo)
 
 
 def test_manager_parses_structured_plan_and_outcome() -> None:
@@ -268,7 +318,7 @@ async def test_project_manager_forwards_persisted_feedback_to_worker(tmp_path: P
 
 
 @pytest.mark.asyncio
-async def test_dirty_base_blocks_worker_when_isolation_is_enabled(tmp_path: Path) -> None:
+async def test_dirty_base_is_stashed_before_isolated_worker(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()
     git(repo, "init")
@@ -282,19 +332,112 @@ async def test_dirty_base_blocks_worker_when_isolation_is_enabled(tmp_path: Path
     task = Task.create("Implement feature")
     backlog.add(task)
     registry = FakeRegistry()
+    notifications = NotificationBus(tmp_path / "notifications.jsonl")
     manager = ProjectManager(
         ProjectConfig("alpha", repo),
         registry,  # type: ignore[arg-type]
         WorktreeManager(tmp_path / "worktrees"),
         PreferenceStore(tmp_path / "preferences"),
-        NotificationBus(tmp_path / "notifications.jsonl"),
+        notifications,
+        asyncio.Semaphore(2),
+    )
+
+    await manager.execute(task, backlog)
+
+    assert backlog.get(task.id).state is TaskState.DONE
+    assert any(record.role is SessionRole.WORKER for record in registry.state.sessions.values())
+    warning = next(item for item in notifications.history if "stashed dirty base" in item.message)
+    assert warning.level is NotificationLevel.WARNING
+    assert "git stash apply" in warning.message
+    assert (repo / "README.md").read_text(encoding="utf-8") == "base\n"
+
+
+@pytest.mark.asyncio
+async def test_partial_stash_is_reported_before_task_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init")
+    git(repo, "config", "user.email", "test@example.com")
+    git(repo, "config", "user.name", "Test")
+    (repo / "README.md").write_text("base\n", encoding="utf-8")
+    git(repo, "add", "README.md")
+    git(repo, "commit", "-m", "base")
+    backlog = Backlog(tmp_path / "backlog.md", "alpha")
+    task = Task.create("Implement feature")
+    backlog.add(task)
+    notifications = NotificationBus(tmp_path / "notifications.jsonl")
+    worktrees = WorktreeManager(tmp_path / "worktrees")
+
+    async def fail_after_stash(_: Path, __: str) -> dict[Path, str]:
+        raise PartialStashError("second repository failed", {repo: "abc1234"})
+
+    monkeypatch.setattr(worktrees, "stash_dirty", fail_after_stash)
+    manager = ProjectManager(
+        ProjectConfig("alpha", repo),
+        FakeRegistry(),  # type: ignore[arg-type]
+        worktrees,
+        PreferenceStore(tmp_path / "preferences"),
+        notifications,
         asyncio.Semaphore(2),
     )
 
     await manager.execute(task, backlog)
 
     assert backlog.get(task.id).state is TaskState.FAILED
-    assert not any(record.role is SessionRole.WORKER for record in registry.state.sessions.values())
+    warning = next(item for item in notifications.history if "stashed dirty base" in item.message)
+    assert warning.level is NotificationLevel.WARNING
+    assert ".@abc1234" in warning.message
+    assert notifications.history[-1].level is NotificationLevel.ERROR
+
+
+@pytest.mark.asyncio
+async def test_cancelled_stash_is_reported_before_task_returns_to_queue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init")
+    git(repo, "config", "user.email", "test@example.com")
+    git(repo, "config", "user.name", "Test")
+    (repo / "README.md").write_text("base\n", encoding="utf-8")
+    git(repo, "add", "README.md")
+    git(repo, "commit", "-m", "base")
+    backlog = Backlog(tmp_path / "backlog.md", "alpha")
+    task = Task.create("Implement feature")
+    backlog.add(task)
+    notifications = NotificationBus(tmp_path / "notifications.jsonl")
+    worktrees = WorktreeManager(tmp_path / "worktrees")
+    stashing = asyncio.Event()
+    finish_stash = asyncio.Event()
+
+    async def delayed_stash(_: Path, __: str) -> dict[Path, str]:
+        stashing.set()
+        await finish_stash.wait()
+        return {repo: "abc1234"}
+
+    monkeypatch.setattr(worktrees, "stash_dirty", delayed_stash)
+    manager = ProjectManager(
+        ProjectConfig("alpha", repo),
+        FakeRegistry(),  # type: ignore[arg-type]
+        worktrees,
+        PreferenceStore(tmp_path / "preferences"),
+        notifications,
+        asyncio.Semaphore(2),
+    )
+    execution = asyncio.create_task(manager.execute(task, backlog))
+    await stashing.wait()
+
+    execution.cancel()
+    finish_stash.set()
+    with pytest.raises(asyncio.CancelledError):
+        await execution
+
+    assert backlog.get(task.id).state is TaskState.QUEUED
+    warning = next(item for item in notifications.history if "stashed dirty base" in item.message)
+    assert warning.level is NotificationLevel.WARNING
+    assert ".@abc1234" in warning.message
 
 
 def test_worker_prompt_formats_json_schema(tmp_path: Path) -> None:

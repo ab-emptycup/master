@@ -13,7 +13,7 @@ from master.core.models import Notification, NotificationLevel, SessionRole
 from master.core.queue import NotificationBus
 from master.harness.acp import response_text
 from master.harness.session import SessionHandle, SessionRegistry
-from master.harness.worktree import Worktree, WorktreeManager
+from master.harness.worktree import PartialStashError, Worktree, WorktreeManager
 from master.learning.preferences import PreferenceStore
 from master.tracking.backlog import Backlog
 from master.tracking.tasks import FeedbackStatus, Task, TaskKind, TaskSource, TaskState
@@ -184,11 +184,12 @@ class ProjectManager:
                     else:
                         plan_response = await self._send_manager(self._planning_request(task))
                         briefs = self._parse_plan(response_text(plan_response), task)
+                        await self._stash_base(task)
                         isolated = await self.worktrees.can_isolate(self.project.path)
                         if self.worktrees.enabled and not isolated:
                             raise RuntimeError(
-                                "worktree isolation is enabled but the project base is dirty "
-                                "or has no commit"
+                                "worktree isolation is enabled but the project base could not be "
+                                "cleaned or has no commit"
                             )
                         if len(briefs) > 1 and not isolated:
                             briefs = briefs[:1]
@@ -566,6 +567,41 @@ result. Respond using the same completion JSON schema as before."""
                         NotificationLevel.ERROR,
                     )
                 )
+
+    async def _stash_base(self, task: Task) -> None:
+        operation = asyncio.create_task(self.worktrees.stash_dirty(self.project.path, task.id))
+        try:
+            stashes = await asyncio.shield(operation)
+        except asyncio.CancelledError as cancelled:
+            try:
+                stashes = await operation
+            except PartialStashError as exc:
+                await self._publish_stash_warning(task, exc.stashes)
+            except RuntimeError:
+                pass
+            else:
+                await self._publish_stash_warning(task, stashes)
+            raise cancelled
+        except PartialStashError as exc:
+            await self._publish_stash_warning(task, exc.stashes)
+            raise
+        await self._publish_stash_warning(task, stashes)
+
+    async def _publish_stash_warning(self, task: Task, stashes: dict[Path, str]) -> None:
+        if not stashes:
+            return
+        references = ", ".join(
+            f"{path.relative_to(self.project.path) or '.'}@{reference}"
+            for path, reference in stashes.items()
+        )
+        await self.notifications.publish(
+            Notification(
+                self.project.name,
+                f"stashed dirty base changes before {task.id}: {references}; "
+                "restore each with git stash apply <hash> in its listed path",
+                NotificationLevel.WARNING,
+            )
+        )
 
     async def _record_discovered(
         self, outcome: dict[str, Any], backlog: Backlog

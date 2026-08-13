@@ -28,6 +28,7 @@ def test_safe_display_text_removes_terminal_hyperlinks() -> None:
     [
         (NotificationLevel.INFO, "#7b8794"),
         (NotificationLevel.DECISION, "#b48ead"),
+        (NotificationLevel.WARNING, "bold #d08770"),
         (NotificationLevel.INPUT, "bold #ebcb8b"),
         (NotificationLevel.ERROR, "bold #bf616a"),
     ],

@@ -13,6 +13,12 @@ class Worktree:
     branch: str
 
 
+class PartialStashError(RuntimeError):
+    def __init__(self, message: str, stashes: dict[Path, str]) -> None:
+        super().__init__(message)
+        self.stashes = stashes
+
+
 class WorktreeManager:
     def __init__(self, directory: Path, enabled: bool = True) -> None:
         self.directory = directory
@@ -77,6 +83,99 @@ class WorktreeManager:
             return False
         changes = [line[3:] for line in status_output.decode().splitlines()]
         return not any(not path.startswith(".opencode/goals/") for path in changes)
+
+    async def stash_dirty(self, repo: Path, task_id: str) -> dict[Path, str]:
+        if not self.enabled:
+            return {}
+        submodules = await asyncio.create_subprocess_exec(
+            "git",
+            "submodule",
+            "foreach",
+            "--recursive",
+            "--quiet",
+            "pwd",
+            cwd=repo,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await submodules.communicate()
+        if submodules.returncode != 0:
+            raise RuntimeError(f"unable to inspect project submodules: {stderr.decode().strip()}")
+        repositories = [Path(path) for path in reversed(stdout.decode().splitlines())]
+        repositories.append(repo)
+        stashes: dict[Path, str] = {}
+        async with self._lock:
+            for repository in repositories:
+                try:
+                    reference = await self._stash_repository(repository, task_id)
+                except RuntimeError as exc:
+                    if stashes:
+                        raise PartialStashError(str(exc), stashes) from exc
+                    raise
+                if reference:
+                    stashes[repository] = reference
+        return stashes
+
+    @staticmethod
+    async def _stash_repository(repo: Path, task_id: str) -> str | None:
+        status = await asyncio.create_subprocess_exec(
+            "git",
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            cwd=repo,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await status.communicate()
+        if status.returncode != 0:
+            raise RuntimeError(f"unable to inspect project base: {stderr.decode().strip()}")
+        changes = [line[3:] for line in stdout.decode().splitlines()]
+        if not any(not path.startswith(".opencode/goals/") for path in changes):
+            return None
+
+        previous = await WorktreeManager._stash_reference(repo)
+        stash = await asyncio.create_subprocess_exec(
+            "git",
+            "stash",
+            "push",
+            "--include-untracked",
+            "-m",
+            f"master auto-stash before {task_id}",
+            "--",
+            ".",
+            ":(exclude).opencode/goals/**",
+            cwd=repo,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        _, stderr = await stash.communicate()
+        if stash.returncode != 0:
+            raise RuntimeError(f"unable to stash dirty project base: {stderr.decode().strip()}")
+        reference = await WorktreeManager._stash_reference(repo)
+        if not reference or reference == previous:
+            raise RuntimeError(f"dirty project base was not stashed: {repo}")
+        return reference
+
+    @staticmethod
+    async def _stash_reference(repo: Path) -> str | None:
+        reference = await asyncio.create_subprocess_exec(
+            "git",
+            "rev-parse",
+            "--short",
+            "--verify",
+            "refs/stash",
+            cwd=repo,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        stdout, _ = await reference.communicate()
+        if reference.returncode != 0:
+            return None
+        value = stdout.decode().strip()
+        if not value:
+            return None
+        return value
 
     async def remove(self, repo: Path, worktree: Worktree) -> None:
         if worktree.branch == "current":

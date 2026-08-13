@@ -307,6 +307,7 @@ class MasterTUI(App[None]):
         level_styles = {
             NotificationLevel.INFO: "#7b8794",
             NotificationLevel.DECISION: "#b48ead",
+            NotificationLevel.WARNING: "bold #d08770",
             NotificationLevel.INPUT: "bold #ebcb8b",
             NotificationLevel.ERROR: "bold #bf616a",
         }

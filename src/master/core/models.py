@@ -14,6 +14,7 @@ def now_iso() -> str:
 class NotificationLevel(StrEnum):
     INFO = "info"
     DECISION = "decision"
+    WARNING = "warning"
     INPUT = "input"
     ERROR = "error"
 
