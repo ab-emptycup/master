@@ -4,7 +4,7 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
-from textual.widgets import Input, Static
+from textual.widgets import Input, RichLog, Static
 
 from master.core.models import Notification, NotificationLevel
 from master.core.queue import NotificationBus
@@ -145,6 +145,41 @@ async def test_tui_panes_and_prompt_fit_terminal(
         assert prompt.x > stream.x
         assert prompt.right < stream.right
         assert prompt.bottom < stream.bottom
+
+
+@pytest.mark.asyncio
+async def test_tui_hides_feedback_sent_to_workers_from_task_queue(tmp_path: Path) -> None:
+    notifications = NotificationBus(tmp_path / "notifications.jsonl")
+
+    async def ignore(_: object) -> None:
+        pass
+
+    queues = (
+        ManagerQueueView(
+            "master",
+            "workers",
+            (
+                TaskQueueView(
+                    "task-1",
+                    "Improve the task queue",
+                    "started",
+                    "workers 1/1",
+                    (
+                        ("manager", "Keep this visible"),
+                        ("worker", "Hide this worker message"),
+                    ),
+                ),
+            ),
+        ),
+    )
+    tui = MasterTUI(notifications, ignore, ignore, lambda: False, lambda: None, lambda: queues)
+
+    async with tui.run_test(size=(100, 30)):
+        rendered = "\n".join(line.text for line in tui.query_one("#task-queues", RichLog).lines)
+
+        assert "Keep this visible" in rendered
+        assert "Hide this worker message" not in rendered
+        assert "sent to worker" not in rendered
 
 
 @pytest.mark.asyncio
