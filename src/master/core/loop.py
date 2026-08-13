@@ -1079,7 +1079,8 @@ class MasterApplication:
                 }
                 waiting_ids = set(self.state.waiting_tasks.get(project.name, []))
                 task_limit = project.max_workers if self.config.use_worktrees else 1
-                if len(running_ids | waiting_ids) >= task_limit:
+                capacity = task_limit - len(running_ids | waiting_ids)
+                if capacity <= 0:
                     continue
                 candidates = [
                     item
@@ -1097,14 +1098,8 @@ class MasterApplication:
                 ]
                 active_ids = set(self.state.active_tasks.get(project.name, [])) | running_ids
                 parallel_ids = set(self.state.parallel_tasks.get(project.name, []))
-                authorized = next((item for item in candidates if item.id in parallel_ids), None)
-                if authorized is not None:
-                    task = authorized
-                elif recovering:
-                    task = recovering[0]
-                elif not active_ids:
-                    task = next((item for item in candidates if item.id not in running_ids), None)
-                else:
+                dispatched = False
+                while capacity > 0:
                     task = next(
                         (
                             item
@@ -1113,20 +1108,35 @@ class MasterApplication:
                         ),
                         None,
                     )
-                if task is None:
-                    continue
-                key = (project.name, task.id)
-                self._recover_tasks.discard(key)
-                self.state.remove_parallel_task(project.name, task.id)
-                self._running_tasks.add(key)
-                execution = asyncio.create_task(
-                    self.managers.get(project.name).execute(task, backlog)
-                )
-                self._execution_tasks[key] = execution
-                execution.add_done_callback(
-                    lambda done, execution_key=key: self._execution_finished(done, execution_key)
-                )
-                self.save_state()
+                    if task is None:
+                        task = next(
+                            (item for item in recovering if item.id not in running_ids), None
+                        )
+                    if task is None and not active_ids:
+                        task = next(
+                            (item for item in candidates if item.id not in running_ids), None
+                        )
+                    if task is None:
+                        break
+                    key = (project.name, task.id)
+                    self._recover_tasks.discard(key)
+                    self.state.remove_parallel_task(project.name, task.id)
+                    self._running_tasks.add(key)
+                    running_ids.add(task.id)
+                    active_ids.add(task.id)
+                    capacity -= 1
+                    dispatched = True
+                    execution = asyncio.create_task(
+                        self.managers.get(project.name).execute(task, backlog)
+                    )
+                    self._execution_tasks[key] = execution
+                    execution.add_done_callback(
+                        lambda done, execution_key=key: self._execution_finished(
+                            done, execution_key
+                        )
+                    )
+                if dispatched:
+                    self.save_state()
             await asyncio.sleep(self.config.backlog_poll_interval)
 
     async def _inbox_loop(self) -> None:

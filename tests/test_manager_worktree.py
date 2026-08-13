@@ -17,7 +17,7 @@ from master.core.models import (
 )
 from master.core.queue import NotificationBus
 from master.harness.acp import OpenCodeClient
-from master.harness.manager import ProjectManager, ScheduleAction
+from master.harness.manager import ProjectManager, ScheduleAction, WorkerBrief
 from master.harness.session import SessionHandle
 from master.harness.worktree import PartialStashError, Worktree, WorktreeManager
 from master.learning.preferences import PreferenceStore
@@ -148,11 +148,14 @@ async def test_worktree_manager_stashes_dirty_submodule(tmp_path: Path) -> None:
 def test_manager_parses_structured_plan_and_outcome() -> None:
     task = Task.create("Feature", "Details")
     plan = ProjectManager._parse_plan(
-        '```json\n{"tasks":[{"title":"A","brief":"Do A"},{"title":"B","brief":"Do B"}]}\n```',
+        '```json\n{"tasks":['
+        '{"title":"A","brief":"Do A"},{"title":"B","brief":"Do B"},'
+        '{"title":"C","brief":"Do C"},{"title":"D","brief":"Do D"},'
+        '{"title":"E","brief":"Do E"}]}\n```',
         task,
     )
 
-    assert [item.title for item in plan] == ["A", "B"]
+    assert [item.title for item in plan] == ["A", "B", "C", "D"]
     assert ProjectManager._parse_outcome('{"completed":true,"notification":"done"}')["completed"]
 
 
@@ -282,6 +285,34 @@ class SerialRegistry(FakeRegistry):
         return {"parts": [{"type": "text", "text": payload}]}
 
 
+class BoundedWorkerRegistry(FakeRegistry):
+    def __init__(self) -> None:
+        super().__init__()
+        self.active_workers = 0
+        self.max_active_workers = 0
+        self.four_workers = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def send(self, handle: SessionHandle, text: str) -> dict[str, Any]:
+        self.active_workers += 1
+        self.max_active_workers = max(self.max_active_workers, self.active_workers)
+        handle.record.status = SessionStatus.BUSY
+        if self.active_workers == 4:
+            self.four_workers.set()
+        try:
+            await self.release.wait()
+            if handle.record.id == "worker-1":
+                raise RuntimeError("worker failed")
+            handle.record.status = SessionStatus.IDLE
+            return {"parts": [{"type": "text", "text": "implemented and tested"}]}
+        finally:
+            self.active_workers -= 1
+
+    async def stop(self, record_id: str) -> None:
+        await super().stop(record_id)
+        self.state.sessions[record_id].status = SessionStatus.STOPPED
+
+
 class FakeIsolatedWorktrees:
     enabled = True
 
@@ -405,6 +436,43 @@ async def test_project_manager_runs_independent_tasks_concurrently(tmp_path: Pat
     assert backlog.get(first.id).state is TaskState.DONE
     assert backlog.get(second.id).state is TaskState.DONE
     assert registry.state.active_tasks == {}
+
+
+@pytest.mark.asyncio
+async def test_project_worker_pool_allows_four_and_queues_fifth(tmp_path: Path) -> None:
+    registry = BoundedWorkerRegistry()
+    manager = ProjectManager(
+        ProjectConfig("alpha", tmp_path, max_workers=4),
+        registry,  # type: ignore[arg-type]
+        FakeIsolatedWorktrees(tmp_path / "worktrees"),  # type: ignore[arg-type]
+        PreferenceStore(tmp_path / "preferences"),
+        NotificationBus(tmp_path / "notifications.jsonl"),
+        asyncio.Semaphore(10),
+    )
+    task = Task.create("Implement independent changes")
+    executions = [
+        asyncio.create_task(manager._run_worker(task, WorkerBrief(str(index), "work"), index))
+        for index in range(1, 6)
+    ]
+
+    await asyncio.wait_for(registry.four_workers.wait(), 1)
+    await asyncio.sleep(0)
+
+    assert registry.max_active_workers == 4
+    assert registry.start_calls == 4
+    assert len(registry.handles) == 4
+    assert all(record.status is SessionStatus.BUSY for record in registry.state.sessions.values())
+
+    registry.release.set()
+    results = await asyncio.wait_for(asyncio.gather(*executions), 1)
+
+    assert registry.start_calls == 5
+    assert registry.max_active_workers == 4
+    assert sum(result.error is not None for result in results) == 1
+    assert len(registry.stopped) == 5
+    assert all(
+        record.status is SessionStatus.STOPPED for record in registry.state.sessions.values()
+    )
 
 
 @pytest.mark.asyncio

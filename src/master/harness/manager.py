@@ -329,7 +329,7 @@ class ProjectManager:
                     planner,
                     self._planning_request(task, backlog),
                 )
-                briefs = self._parse_plan(response_text(response), task)
+                briefs = self._parse_plan(response_text(response), task, self.project.max_workers)
             current = self.registry.state.planning_record(self.project.name, task.id)
             if current is None or current.revision != revision:
                 return
@@ -1065,7 +1065,8 @@ result. Respond using the same completion JSON schema as before."""
             ][:20],
             "worker_limit": self.project.max_workers,
         }
-        return f"""Plan this task for at most two parallel workers from this immutable snapshot:
+        return f"""Plan this task for at most {self.project.max_workers} parallel workers from
+this immutable snapshot:
 {json.dumps(snapshot, sort_keys=True)}
 
 Respond with only JSON:
@@ -1166,13 +1167,13 @@ decision.
             return ScheduleDecision(ScheduleAction.QUEUE, reason="invalid manager decision")
 
     @classmethod
-    def _parse_plan(cls, text: str, task: Task) -> list[WorkerBrief]:
+    def _parse_plan(cls, text: str, task: Task, worker_limit: int = 4) -> list[WorkerBrief]:
         try:
             data = cls._json(text)
             rows = data.get("tasks", [])
             briefs = [
                 WorkerBrief(str(row["title"]), str(row["brief"]))
-                for row in rows[:2]
+                for row in rows[:worker_limit]
                 if isinstance(row, dict) and row.get("title") and row.get("brief")
             ]
             if briefs:

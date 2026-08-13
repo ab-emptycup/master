@@ -47,7 +47,7 @@ command = ["whisper-stream", "-m", "models/ggml-base.en.bin"]
 name = "master"
 path = "."
 aliases = ["master-repo"]
-max_workers = 2
+max_workers = 4
 ```
 
 ## Run

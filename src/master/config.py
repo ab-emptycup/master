@@ -12,7 +12,7 @@ class ProjectConfig:
     name: str
     path: Path
     aliases: tuple[str, ...] = ()
-    max_workers: int = 2
+    max_workers: int = 4
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,7 +53,7 @@ class MasterConfig:
                 name=str(row["name"]),
                 path=(base / str(row["path"])).resolve(),
                 aliases=tuple(str(alias) for alias in row.get("aliases", [])),
-                max_workers=max(1, int(row.get("max_workers", 2))),
+                max_workers=max(1, int(row.get("max_workers", 4))),
             )
             for row in project_rows
         )

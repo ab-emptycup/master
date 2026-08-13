@@ -770,6 +770,76 @@ async def test_backlog_starts_authorized_task_alongside_active_work(tmp_path: Pa
 
 
 @pytest.mark.asyncio
+async def test_backlog_fills_four_slots_and_starts_fifth_after_completion(
+    tmp_path: Path,
+) -> None:
+    config = MasterConfig.load(config_file(tmp_path))
+    object.__setattr__(config, "backlog_poll_interval", 0.01)
+    app = MasterApplication(config)
+    backlog = app.backlogs.for_project("project-0")
+    tasks = [Task.create(f"Task {index}") for index in range(1, 6)]
+    for task in tasks:
+        backlog.add(task)
+        app.state.allow_parallel_task("project-0", task.id)
+    releases = {task.id: asyncio.Event() for task in tasks}
+    four_started = asyncio.Event()
+    fifth_started = asyncio.Event()
+    active = 0
+    maximum = 0
+
+    async def execute(task: Task, _: object) -> None:
+        nonlocal active, maximum
+        backlog.transition(task.id, TaskState.STARTED)
+        active += 1
+        maximum = max(maximum, active)
+        if active == 4:
+            four_started.set()
+        if task.id == tasks[4].id:
+            fifth_started.set()
+        await releases[task.id].wait()
+        active -= 1
+        outcome = TaskState.FAILED if task.id == tasks[2].id else TaskState.DONE
+        backlog.transition(task.id, outcome)
+
+    manager = app.managers.get("project-0")
+    manager.start_planning = AsyncMock()  # type: ignore[method-assign]
+    manager.plan_ready = lambda _: True  # type: ignore[method-assign]
+    manager.execute = AsyncMock(side_effect=execute)  # type: ignore[method-assign]
+    runner = asyncio.create_task(app._backlog_loop())
+    try:
+        await asyncio.wait_for(four_started.wait(), 1)
+
+        assert maximum == 4
+        assert backlog.get(tasks[4].id).state is TaskState.QUEUED
+        assert ("project-0", tasks[4].id) not in app._running_tasks
+
+        releases[tasks[0].id].set()
+        await asyncio.wait_for(fifth_started.wait(), 1)
+
+        assert backlog.get(tasks[0].id).state is TaskState.DONE
+        assert backlog.get(tasks[4].id).state is TaskState.STARTED
+        assert len(app._running_tasks) == 4
+
+        for task in tasks[1:]:
+            releases[task.id].set()
+        await asyncio.wait_for(
+            asyncio.gather(*list(app._execution_tasks.values())), 1
+        )
+
+        assert backlog.get(tasks[2].id).state is TaskState.FAILED
+        assert all(
+            backlog.get(task.id).state is TaskState.DONE
+            for task in (tasks[0], tasks[1], tasks[3], tasks[4])
+        )
+        assert maximum == 4
+    finally:
+        for release in releases.values():
+            release.set()
+        runner.cancel()
+        await asyncio.gather(runner, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 async def test_interrupted_task_does_not_restart_before_prioritized_replacement(
     tmp_path: Path,
 ) -> None:
