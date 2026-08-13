@@ -200,6 +200,44 @@ async def test_actionable_voice_is_rendered_before_its_task_status(tmp_path: Pat
 
 
 @pytest.mark.asyncio
+async def test_voice_recording_preference_survives_capture_shutdown_and_reload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = MasterConfig.load(config_file(tmp_path))
+    app = MasterApplication(config)
+    monkeypatch.setattr("master.core.loop.shutil.which", lambda _: "/usr/bin/voice")
+
+    await app.set_voice_enabled(True)
+    await app.set_voice_enabled(False, notify=False, persist=False)
+    restored = MasterApplication(config)
+
+    assert app.state.voice_enabled is True
+    assert restored._voice_preference is True
+
+
+def test_application_restores_stream_session_state(tmp_path: Path) -> None:
+    config = MasterConfig.load(config_file(tmp_path))
+    app = MasterApplication(config)
+
+    app._save_stream_position(17.0, False)
+    restored = MasterApplication(config)
+
+    assert restored.state.stream_position == 17.0
+    assert restored.state.stream_at_end is False
+
+
+def test_explicit_voice_override_wins_without_erasing_preference(tmp_path: Path) -> None:
+    config = MasterConfig.load(config_file(tmp_path))
+    state = StateStore(config.data_dir / "state")
+    state.save(RuntimeState(voice_enabled=True))
+
+    app = MasterApplication(config, voice_override=False)
+
+    assert app._voice_preference is False
+    assert app.state.voice_enabled is True
+
+
+@pytest.mark.asyncio
 async def test_voice_feedback_fragments_are_coalesced_before_replanning(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

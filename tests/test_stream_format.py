@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from textual.widgets import Input, RichLog, Static
 
-from master.core.models import Notification, NotificationLevel
+from master.core.models import InputSource, Notification, NotificationLevel
 from master.core.queue import NotificationBus
 from master.ui.stream import StreamRenderer
 from master.ui.tui import (
@@ -61,7 +61,7 @@ def test_direct_question_response_uses_theme_foreground() -> None:
     assert rendered.plain == notification.message
     assert rendered.spans == []
     assert rendered.style == ""
-    assert "use_theme_foreground" not in notification.to_dict()
+    assert notification.to_dict()["use_theme_foreground"] is True
 
 
 def test_non_question_info_keeps_muted_style() -> None:
@@ -281,6 +281,45 @@ async def test_tui_labels_typed_input_with_keyboard_prefix(tmp_path: Path) -> No
 
         assert submitted == ["Ship this"]
         assert [line.text for line in lines] == ["⌨: Ship this"]
+
+    restored = NotificationBus(tmp_path / "notifications.jsonl")
+    assert len(restored.history) == 1
+    assert restored.history[0].input_source is InputSource.TYPED
+
+
+@pytest.mark.asyncio
+async def test_tui_restores_history_once_in_order_and_restores_scroll_position(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "notifications.jsonl"
+    notifications = NotificationBus(path)
+    for index in range(40):
+        await notifications.publish(Notification("master", f"message {index}", id=f"id-{index}"))
+
+    async def ignore(_: object) -> None:
+        pass
+
+    saved: list[tuple[float, bool]] = []
+    tui = MasterTUI(
+        NotificationBus(path),
+        ignore,
+        ignore,
+        lambda: False,
+        lambda: None,
+        stream_position=3.0,
+        stream_at_end=False,
+        save_stream_position=lambda position, at_end: saved.append((position, at_end)),
+    )
+
+    async with tui.run_test(size=(80, 16)) as pilot:
+        await pilot.pause()
+        stream = tui.query_one("#stream", RichLog)
+
+        assert [line.text for line in stream.lines] == [f"message {index}" for index in range(40)]
+        assert stream.scroll_y == 3.0
+        stream.scroll_to(y=5.0, animate=False, force=True)
+
+    assert saved[-1] == (5.0, False)
 
 
 @pytest.mark.parametrize(

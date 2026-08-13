@@ -11,7 +11,7 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.widgets import Footer, Input, RichLog, Static
 
-from master.core.models import Notification, NotificationLevel
+from master.core.models import InputSource, Notification, NotificationLevel
 from master.core.queue import NotificationBus
 from master.ui.stream import present_notification
 
@@ -190,6 +190,9 @@ class MasterTUI(App[None]):
         voice_enabled: Callable[[], bool],
         request_stop: Callable[[], None],
         manager_queues: Callable[[], tuple[ManagerQueueView, ...]] | None = None,
+        stream_position: float | None = None,
+        stream_at_end: bool = True,
+        save_stream_position: Callable[[float, bool], None] | None = None,
     ) -> None:
         super().__init__()
         self.notifications = notifications
@@ -198,8 +201,15 @@ class MasterTUI(App[None]):
         self.voice_enabled = voice_enabled
         self.request_stop = request_stop
         self.manager_queues = manager_queues or (lambda: ())
+        self.stream_position = stream_position
+        self.stream_at_end = stream_at_end
+        self.save_stream_position = save_stream_position
         self._notification_task: asyncio.Task[None] | None = None
         self._queue_snapshot: tuple[ManagerQueueView, ...] | None = None
+        self._rendered_ids: set[str] = set()
+        self._saved_stream_position: tuple[float, bool] | None = None
+        self._stream_position_restored = False
+        self._stream: RichLog | None = None
 
     def compose(self) -> ComposeResult:
         title = "MASTER  /  ORCHESTRATOR CONSOLE                        vv  voice"
@@ -218,12 +228,19 @@ class MasterTUI(App[None]):
         yield Footer()
 
     def on_mount(self) -> None:
+        stream = self.query_one("#stream", RichLog)
+        self._stream = stream
+        stream.auto_scroll = self.stream_at_end
+        for notification in self.notifications.history:
+            self._write_notification(stream, notification)
         self._notification_task = asyncio.create_task(self._notification_loop())
         self.set_interval(0.5, self._sync_status)
         self._sync_status()
+        self.call_after_refresh(self._restore_stream_position)
         self.query_one("#task-input", Input).focus()
 
     def on_unmount(self) -> None:
+        self._persist_stream_position(detaching=True)
         if self._notification_task is not None:
             self._notification_task.cancel()
 
@@ -232,9 +249,10 @@ class MasterTUI(App[None]):
         if not text:
             return
         event.input.clear()
-        self.query_one("#stream", RichLog).write(
-            Text.assemble(("⌨: ", "bold #88c0d0"), safe_display_text(text))
+        await self.notifications.publish(
+            Notification("master", text, input_source=InputSource.TYPED)
         )
+        self._persist_stream_position()
         await self.submit_input(text)
 
     async def on_input_changed(self, event: Input.Changed) -> None:
@@ -244,6 +262,7 @@ class MasterTUI(App[None]):
         await self.action_toggle_voice()
 
     def action_request_quit(self) -> None:
+        self._persist_stream_position()
         self.query_one("#task-input", Input).disabled = True
         self.query_one("#titlebar", Static).update("MASTER  /  SHUTTING DOWN")
         self.request_stop()
@@ -266,14 +285,48 @@ class MasterTUI(App[None]):
         while True:
             batch = await self.notifications.next_batch(0.05)
             for notification in batch:
-                rendered = self.format_notification(notification, self._task_title)
-                if rendered is not None:
-                    self.query_one("#stream", RichLog).write(rendered)
+                self._write_notification(self.query_one("#stream", RichLog), notification)
             self._sync_pending()
+
+    def _write_notification(self, stream: RichLog, notification: Notification) -> None:
+        if notification.id in self._rendered_ids:
+            return
+        self._rendered_ids.add(notification.id)
+        rendered = self.format_notification(notification, self._task_title)
+        if rendered is not None:
+            stream.write(rendered)
+
+    def _restore_stream_position(self) -> None:
+        stream = self.query_one("#stream", RichLog)
+        if self.stream_at_end:
+            stream.scroll_end(animate=False, force=True)
+        elif self.stream_position is not None:
+            stream.scroll_to(y=self.stream_position, animate=False, force=True)
+        self._saved_stream_position = (float(stream.scroll_y), self.stream_at_end)
+        self._stream_position_restored = True
+
+    def _persist_stream_position(self, detaching: bool = False) -> None:
+        if (
+            self.save_stream_position is None
+            or not self._stream_position_restored
+            or self._stream is None
+        ):
+            return
+        stream = self._stream
+        at_end = stream.is_vertical_scroll_end
+        if detaching and self._saved_stream_position is not None:
+            at_end = self._saved_stream_position[1]
+        position = (float(stream.scroll_y), at_end)
+        if position == self._saved_stream_position:
+            return
+        self._saved_stream_position = position
+        stream.auto_scroll = position[1]
+        self.save_stream_position(*position)
 
     def _sync_status(self) -> None:
         self._sync_pending()
         self._sync_manager_queues()
+        self._persist_stream_position()
 
     def _sync_pending(self) -> None:
         pending = tuple(
@@ -373,6 +426,8 @@ class MasterTUI(App[None]):
         if presentation is None:
             return None
         message = safe_display_text(presentation.message)
+        if notification.input_source is InputSource.TYPED:
+            return Text.assemble(("⌨: ", "bold #88c0d0"), message)
         if presentation.task_title is not None:
             return Text.assemble(
                 ("  ⚙: ", "bold #7b8794"),

@@ -18,19 +18,57 @@ class NotificationBus:
     ) -> None:
         self._queue: asyncio.Queue[Notification] = asyncio.Queue()
         self._history: deque[Notification] = deque(maxlen=history_limit)
+        self._ids: set[str] = set()
         self._pending: dict[str, Notification] = {}
         self.history_path = history_path
         self.on_change = on_change
+        self._restore_history()
+
+    def _restore_history(self) -> None:
+        if not self.history_path.exists():
+            return
+        with self.history_path.open(encoding="utf-8") as stream:
+            for line in stream:
+                try:
+                    notification = Notification.from_dict(json.loads(line))
+                except (json.JSONDecodeError, KeyError, TypeError, ValueError):
+                    continue
+                if notification.id in self._ids:
+                    continue
+                self._ids.add(notification.id)
+                self._history.append(notification)
+
+    def _append_history(self, notification: Notification) -> None:
+        self.history_path.parent.mkdir(parents=True, exist_ok=True)
+        with self.history_path.open("ab+") as stream:
+            stream.seek(0, 2)
+            if stream.tell():
+                stream.seek(-1, 2)
+                if stream.read(1) != b"\n":
+                    stream.write(b"\n")
+            stream.write(
+                (json.dumps(notification.to_dict(), sort_keys=True) + "\n").encode("utf-8")
+            )
+        self._ids.add(notification.id)
+        self._history.append(notification)
 
     async def publish(self, notification: Notification) -> None:
-        self._history.append(notification)
+        if notification.id in self._ids:
+            return
+        previous_pending = self._pending.get(notification.id)
         if notification.needs_input:
             self._pending[notification.id] = notification
-        if self.on_change is not None:
-            self.on_change(notification)
-        self.history_path.parent.mkdir(parents=True, exist_ok=True)
-        with self.history_path.open("a", encoding="utf-8") as stream:
-            stream.write(json.dumps(notification.to_dict(), sort_keys=True) + "\n")
+        try:
+            if self.on_change is not None:
+                self.on_change(notification)
+        except Exception:
+            if notification.needs_input:
+                if previous_pending is None:
+                    self._pending.pop(notification.id, None)
+                else:
+                    self._pending[notification.id] = previous_pending
+            raise
+        self._append_history(notification)
         await self._queue.put(notification)
 
     async def publish_or_replace_pending(self, notification: Notification) -> None:
@@ -84,4 +122,7 @@ class NotificationBus:
         return tuple(self._history)
 
     def restore_pending(self, notifications: list[Notification]) -> None:
+        for notification in notifications:
+            if notification.id not in self._ids:
+                self._append_history(notification)
         self._pending = {item.id: item for item in notifications}

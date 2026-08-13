@@ -104,11 +104,12 @@ class Notification:
     id: str = field(default_factory=lambda: uuid4().hex)
     created_at: str = field(default_factory=now_iso)
     use_theme_foreground: bool = False
+    input_source: InputSource | None = None
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
-        data.pop("use_theme_foreground")
         data["level"] = self.level.value
+        data["input_source"] = self.input_source.value if self.input_source is not None else None
         return data
 
     @classmethod
@@ -121,6 +122,10 @@ class Notification:
             needs_input=bool(data.get("needs_input", False)),
             context_id=data.get("context_id"),
             created_at=str(data["created_at"]),
+            use_theme_foreground=bool(data.get("use_theme_foreground", False)),
+            input_source=(
+                InputSource(data["input_source"]) if data.get("input_source") else None
+            ),
         )
 
 
@@ -188,7 +193,10 @@ class RuntimeState:
     planning: dict[str, dict[str, PlanningRecord]] = field(default_factory=dict)
     pending_feedback: dict[str, dict[str, Any]] = field(default_factory=dict)
     pending_voice_feedback: dict[str, dict[str, list[str]]] = field(default_factory=dict)
-    version: int = 5
+    voice_enabled: bool | None = None
+    stream_position: float | None = None
+    stream_at_end: bool = True
+    version: int = 6
 
     @staticmethod
     def _add_task(mapping: dict[str, list[str]], project: str, task_id: str) -> None:
@@ -264,6 +272,9 @@ class RuntimeState:
             },
             "pending_feedback": self.pending_feedback,
             "pending_voice_feedback": self.pending_voice_feedback,
+            "voice_enabled": self.voice_enabled,
+            "stream_position": self.stream_position,
+            "stream_at_end": self.stream_at_end,
         }
 
     @classmethod
@@ -278,7 +289,7 @@ class RuntimeState:
             return result
 
         return cls(
-            version=5,
+            version=6,
             sessions={
                 key: SessionRecord.from_dict(value)
                 for key, value in data.get("sessions", {}).items()
@@ -332,4 +343,13 @@ class RuntimeState:
                 for project, tasks in data.get("pending_voice_feedback", {}).items()
                 if isinstance(tasks, dict)
             },
+            voice_enabled=(
+                bool(data["voice_enabled"]) if data.get("voice_enabled") is not None else None
+            ),
+            stream_position=(
+                max(0.0, float(data["stream_position"]))
+                if data.get("stream_position") is not None
+                else None
+            ),
+            stream_at_end=bool(data.get("stream_at_end", True)),
         )

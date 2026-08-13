@@ -48,7 +48,7 @@ WORKER_STALE_SECONDS = 30.0
 
 
 class MasterApplication:
-    def __init__(self, config: MasterConfig) -> None:
+    def __init__(self, config: MasterConfig, voice_override: bool | None = None) -> None:
         self.config = config
         self.store = StateStore(config.data_dir / "state")
         self.state = self.store.load()
@@ -86,6 +86,15 @@ class MasterApplication:
         self.stop_event = asyncio.Event()
         self.voice: VoiceCapture | None = None
         self._voice_enabled = False
+        self._voice_preference = (
+            voice_override
+            if voice_override is not None
+            else (
+                self.state.voice_enabled
+                if self.state.voice_enabled is not None
+                else self.config.voice.enabled
+            )
+        )
         self._voice_task: asyncio.Task[None] | None = None
         self._voice_lock = asyncio.Lock()
         self._running_tasks: set[tuple[str, str]] = set()
@@ -152,7 +161,7 @@ class MasterApplication:
             coroutines.append(self._tui_loop())
         else:
             coroutines.append(self._render_loop())
-        if self.config.voice.enabled:
+        if self._voice_preference:
             await self.set_voice_enabled(True)
         if self.config.auto_restart:
             watcher = SourceWatcher(self.config.root / "src" / "master")
@@ -181,7 +190,7 @@ class MasterApplication:
                 await self._cancel_tasks(list(self._background_tasks.values()))
             if self._voice_feedback_tasks:
                 await self._cancel_tasks(list(self._voice_feedback_tasks.values()))
-            await self.set_voice_enabled(False, notify=False)
+            await self.set_voice_enabled(False, notify=False, persist=False)
             await self.registry.stop_all()
             self.save_state()
 
@@ -911,9 +920,15 @@ class MasterApplication:
     def voice_enabled(self) -> bool:
         return self._voice_enabled
 
-    async def set_voice_enabled(self, enabled: bool, notify: bool = True) -> None:
+    async def set_voice_enabled(
+        self, enabled: bool, notify: bool = True, persist: bool = True
+    ) -> None:
         async with self._voice_lock:
             if enabled == self._voice_enabled:
+                if persist and enabled != self._voice_preference:
+                    self._voice_preference = enabled
+                    self.state.voice_enabled = enabled
+                    self.save_state()
                 return
             if enabled:
                 executable = self.config.voice.command[0]
@@ -935,6 +950,10 @@ class MasterApplication:
                     await capture.stop()
                 if task is not None:
                     await asyncio.gather(task, return_exceptions=True)
+            if persist:
+                self._voice_preference = enabled
+                self.state.voice_enabled = enabled
+                self.save_state()
             if notify:
                 state = "on" if enabled else "off"
                 await self.notifications.publish(
@@ -964,8 +983,16 @@ class MasterApplication:
             lambda: self.voice_enabled,
             self.stop_event.set,
             self.manager_queue_snapshot,
+            self.state.stream_position,
+            self.state.stream_at_end,
+            self._save_stream_position,
         )
         await tui.run_async()
+
+    def _save_stream_position(self, position: float, at_end: bool) -> None:
+        self.state.stream_position = position
+        self.state.stream_at_end = at_end
+        self.save_state()
 
     def manager_queue_snapshot(self) -> tuple[ManagerQueueView, ...]:
         snapshots: list[ManagerQueueView] = []
@@ -1051,8 +1078,12 @@ class MasterApplication:
 
     async def _render_loop(self) -> None:
         renderer = StreamRenderer(sys.stdout, self._stream_task_title)
+        rendered_ids = {notification.id for notification in self.notifications.history}
+        renderer.render(self.notifications.history)
         while True:
-            renderer.render(await self.notifications.next_batch(self.config.batch_window))
+            batch = await self.notifications.next_batch(self.config.batch_window)
+            renderer.render(item for item in batch if item.id not in rendered_ids)
+            rendered_ids.update(item.id for item in batch)
 
     def _stream_task_title(self, project: str, task_id: str) -> str | None:
         try:

@@ -128,11 +128,16 @@ def main(argv: list[str] | None = None) -> int:
         config = MasterConfig.load(args.config)
         command = args.command or "run"
         if command == "run":
-            if getattr(args, "no_voice", False):
+            voice_override = False if getattr(args, "no_voice", False) else None
+            if voice_override is False:
                 config = replace(config, voice=replace(config.voice, enabled=False))
             if getattr(args, "no_restart", False):
                 config = replace(config, auto_restart=False)
-            app = MasterApplication(config)
+            app = (
+                MasterApplication(config)
+                if voice_override is None
+                else MasterApplication(config, voice_override=voice_override)
+            )
             interactive = not getattr(args, "no_input", False)
             terminal_guard = preserve_terminal_input() if interactive else nullcontext()
             with terminal_guard:

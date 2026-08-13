@@ -78,6 +78,9 @@ def test_state_round_trip(tmp_path: Path) -> None:
         pending_inputs=[notification],
         last_project="podium",
         active_tasks={"podium": ["task-1"]},
+        voice_enabled=True,
+        stream_position=12.0,
+        stream_at_end=False,
     )
 
     store.save(state)
@@ -95,7 +98,7 @@ def test_state_migrates_legacy_scalar_task_state() -> None:
         }
     )
 
-    assert restored.version == 5
+    assert restored.version == 6
     assert restored.active_tasks == {"podium": ["task-1"]}
     assert restored.waiting_tasks == {"podium": ["task-1"]}
 
@@ -134,6 +137,8 @@ def test_notification_bus_restores_pending(tmp_path: Path) -> None:
     bus.restore_pending([pending])
 
     assert bus.pending == (pending,)
+    assert bus.history == (pending,)
+    assert NotificationBus(bus.history_path).history == (pending,)
 
 
 @pytest.mark.asyncio
@@ -145,3 +150,59 @@ async def test_notification_bus_does_not_replay_restored_pending(tmp_path: Path)
 
     with pytest.raises(TimeoutError):
         await asyncio.wait_for(bus.next_batch(0), 0.01)
+
+
+@pytest.mark.asyncio
+async def test_notification_bus_restores_order_and_deduplicates_reloads(tmp_path: Path) -> None:
+    path = tmp_path / "notifications.jsonl"
+    first = Notification("master", "first", id="message-1")
+    second = Notification(
+        "master",
+        "second",
+        id="message-2",
+        use_theme_foreground=True,
+    )
+    path.write_text(
+        "\n".join(
+            [
+                json.dumps(first.to_dict()),
+                json.dumps(second.to_dict()),
+                json.dumps(first.to_dict()),
+                "incomplete",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    restored = NotificationBus(path)
+    third = Notification("master", "third", id="message-3")
+    await restored.publish(third)
+    await restored.publish(first)
+    reloaded = NotificationBus(path)
+
+    assert [item.id for item in restored.history] == ["message-1", "message-2", "message-3"]
+    assert [item.message for item in reloaded.history] == ["first", "second", "third"]
+    assert reloaded.history[1].use_theme_foreground is True
+    assert len(path.read_text(encoding="utf-8").splitlines()) == 5
+
+
+@pytest.mark.asyncio
+async def test_notification_publish_retries_after_state_save_failure(tmp_path: Path) -> None:
+    attempts = 0
+
+    def save(_: Notification | None) -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise OSError("state unavailable")
+
+    bus = NotificationBus(tmp_path / "notifications.jsonl", on_change=save)
+    notification = Notification("master", "answer needed", needs_input=True)
+
+    with pytest.raises(OSError, match="state unavailable"):
+        await bus.publish(notification)
+    await bus.publish(notification)
+
+    assert attempts == 2
+    assert bus.pending == (notification,)
+    assert bus.history == (notification,)
