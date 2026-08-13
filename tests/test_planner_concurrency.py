@@ -256,7 +256,7 @@ class PromptClient:
         self.active -= 1
         return {"parts": []}
 
-    async def messages(self, *_: object) -> list[dict[str, object]]:
+    async def messages(self, *_: object, **__: object) -> list[dict[str, object]]:
         return []
 
 

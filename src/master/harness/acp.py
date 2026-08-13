@@ -83,9 +83,16 @@ class OpenCodeClient:
             body["agent"] = agent
         await self._request("POST", f"/session/{session_id}/prompt_async", body)
 
-    async def messages(self, session_id: str, limit: int | None = None) -> list[dict[str, Any]]:
+    async def messages(
+        self,
+        session_id: str,
+        limit: int | None = None,
+        request_timeout: float | None = None,
+    ) -> list[dict[str, Any]]:
         suffix = f"?limit={limit}" if limit is not None else ""
-        result = await self._request("GET", f"/session/{session_id}/message{suffix}")
+        result = await self._request(
+            "GET", f"/session/{session_id}/message{suffix}", timeout=request_timeout
+        )
         return result if isinstance(result, list) else []
 
     async def abort(self, session_id: str) -> None:
@@ -145,12 +152,15 @@ class OpenCodeClient:
         method: str,
         path: str,
         body: dict[str, Any] | None = None,
+        timeout: float | None = None,
     ) -> Any:
         request = self._build_request(method, path, body)
 
         def perform() -> Any:
             try:
-                with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                with urllib.request.urlopen(
+                    request, timeout=self.timeout if timeout is None else timeout
+                ) as response:
                     raw = response.read()
                     if not raw:
                         return None

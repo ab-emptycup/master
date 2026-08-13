@@ -27,6 +27,7 @@ from master.core.queue import NotificationBus
 from master.core.restart import SourceWatcher
 from master.core.router import InputRouter, RouteKind
 from master.core.state import StateStore
+from master.harness.acp import OpenCodeError
 from master.harness.manager import ManagerPool, ScheduleAction
 from master.harness.router import (
     MasterDecision,
@@ -35,7 +36,7 @@ from master.harness.router import (
     MasterRoute,
     RoutingError,
 )
-from master.harness.session import SessionRegistry
+from master.harness.session import SessionRegistry, session_tail_text
 from master.harness.worktree import WorktreeManager
 from master.learning.meta import MetaLearner
 from master.learning.preferences import PreferenceStore
@@ -43,7 +44,13 @@ from master.learning.project import ProjectLearner
 from master.tracking.backlog import BacklogStore
 from master.tracking.tasks import FeedbackStatus, Task, TaskKind, TaskSource, TaskState
 from master.ui.stream import StreamRenderer
-from master.ui.tui import ManagerQueueView, MasterTUI, TaskQueueView, WorkerQueueView
+from master.ui.tui import (
+    ManagerQueueView,
+    MasterTUI,
+    SessionTailView,
+    TaskQueueView,
+    WorkerQueueView,
+)
 from master.voice.capture import VoiceCapture, VoiceEvent, VoiceEventKind, normalize_transcript
 from master.voice.queue import InputQueue
 from master.voice.turns import (
@@ -1179,6 +1186,7 @@ class MasterApplication:
             self.update_voice_draft,
             self.submit_voice_draft,
             self.cancel_voice_draft,
+            self.worker_session_tail,
         )
         await tui.run_async()
 
@@ -1223,6 +1231,43 @@ class MasterApplication:
             snapshots.append(ManagerQueueView(project.name, status, views))
         return tuple(snapshots)
 
+    async def worker_session_tail(self, worker_id: str) -> SessionTailView:
+        record = self.state.sessions.get(worker_id)
+        if record is None or record.role is not SessionRole.WORKER:
+            return SessionTailView("unavailable")
+        if record.status is SessionStatus.FAILED:
+            return SessionTailView("failed", record.session_tail)
+        if record.status is SessionStatus.STARTING:
+            return SessionTailView("loading")
+        handle = self.registry.handles.get(worker_id)
+        text = record.session_tail
+        if handle is not None and record.session_id is not None:
+            try:
+                messages = await handle.client.messages(
+                    record.session_id, limit=20, request_timeout=2
+                )
+            except (TimeoutError, OpenCodeError):
+                pass
+            else:
+                text = session_tail_text(messages)
+                if text != record.session_tail:
+                    record.session_tail = text
+                    self.save_state()
+        if not text and (handle is None or record.session_id is None):
+            return SessionTailView("unavailable")
+        task = (
+            self.backlogs.for_project(record.project).get(record.task_id)
+            if record.task_id is not None
+            else None
+        )
+        if task and task.state is TaskState.FAILED:
+            state = "failed"
+        elif task and task.state is TaskState.DONE:
+            state = "completed"
+        else:
+            state = record.status.value
+        return SessionTailView(state if text else "empty", text)
+
     def _task_queue_view(
         self,
         project: str,
@@ -1236,13 +1281,16 @@ class MasterApplication:
             if record.project == project
             and record.role is SessionRole.WORKER
             and record.task_id == task.id
-            and record.status not in {SessionStatus.STOPPED, SessionStatus.FAILED}
         )
         if task.state is TaskState.STARTED:
             if task.id in self.state.waiting_tasks.get(project, []):
                 activity = "waiting"
             else:
-                workers = len(worker_records)
+                workers = sum(
+                    record.status
+                    in {SessionStatus.STARTING, SessionStatus.IDLE, SessionStatus.BUSY}
+                    for record in worker_records
+                )
                 activity = (
                     f"workers {workers}/{planned_workers or workers}"
                     if workers
@@ -1254,6 +1302,16 @@ class MasterApplication:
             activity = task.state.value
         feedback = tuple((item.status.value, item.text) for item in task.feedback[-3:])
         now = datetime.now(UTC)
+        live_statuses = {SessionStatus.STARTING, SessionStatus.IDLE, SessionStatus.BUSY}
+        ordered_workers = sorted(
+            worker_records,
+            key=lambda record: (
+                task.state in {TaskState.QUEUED, TaskState.STARTED}
+                and record.status in live_statuses,
+                record.started_at,
+            ),
+            reverse=True,
+        )
         worker_views = tuple(
             WorkerQueueView(
                 record.id,
@@ -1262,7 +1320,7 @@ class MasterApplication:
                 record.token_count,
                 _safe_age(now, record.last_activity_at) >= WORKER_STALE_SECONDS,
             )
-            for record in worker_records
+            for record in ordered_workers
         )
         return TaskQueueView(
             task.id, task.title, task.state.value, activity, feedback, worker_views

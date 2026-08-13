@@ -4,6 +4,7 @@ import asyncio
 import io
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -1204,6 +1205,91 @@ def test_manager_queue_snapshot_tracks_worker_progress_and_staleness(tmp_path: P
 
     assert updated.token_count == 1_500
     assert updated.stale is False
+
+    stopped = SessionRecord(
+        "stopped-worker",
+        SessionRole.WORKER,
+        "project-0",
+        "http://example.test",
+        1235,
+        SessionStatus.STOPPED,
+        task_id=task.id,
+        started_at=(datetime.now(UTC) + timedelta(minutes=1)).isoformat(),
+    )
+    app.state.sessions[stopped.id] = stopped
+
+    workers = app.manager_queue_snapshot()[0].tasks[0].workers
+    assert [item.id for item in workers] == [worker.id, stopped.id]
+
+
+@pytest.mark.asyncio
+async def test_worker_session_tail_uses_selected_workers_live_messages(tmp_path: Path) -> None:
+    config = MasterConfig.load(config_file(tmp_path))
+    app = MasterApplication(config)
+    backlog = app.backlogs.for_project("project-0")
+    task = Task.create("Inspect worker output")
+    backlog.add(task)
+    backlog.transition(task.id, TaskState.STARTED)
+    backlog.transition(task.id, TaskState.DONE)
+    worker = SessionRecord(
+        "worker-session",
+        SessionRole.WORKER,
+        "project-0",
+        "http://example.test",
+        1234,
+        SessionStatus.IDLE,
+        session_id="opencode-session",
+        task_id=task.id,
+    )
+    client = SimpleNamespace(
+        messages=AsyncMock(
+            return_value=[
+                {
+                    "info": {"role": "assistant"},
+                    "parts": [{"type": "text", "text": "implemented\nand verified"}],
+                }
+            ]
+        )
+    )
+    app.state.sessions[worker.id] = worker
+    app.registry.handles[worker.id] = SimpleNamespace(client=client)  # type: ignore[assignment]
+
+    tail = await app.worker_session_tail(worker.id)
+
+    assert tail.state == "completed"
+    assert tail.text == "assistant: implemented\nand verified"
+    client.messages.assert_awaited_once_with("opencode-session", limit=20, request_timeout=2)
+
+    app.registry.handles.clear()
+    worker.status = SessionStatus.STOPPED
+    persisted = await app.worker_session_tail(worker.id)
+    assert persisted.state == "completed"
+    assert persisted.text == "assistant: implemented\nand verified"
+
+    worker.status = SessionStatus.FAILED
+    failed_session = await app.worker_session_tail(worker.id)
+    assert failed_session.state == "failed"
+    assert failed_session.text == "assistant: implemented\nand verified"
+
+    failed_task = Task.create("Diagnose failure")
+    backlog.add(failed_task)
+    backlog.transition(failed_task.id, TaskState.STARTED)
+    backlog.transition(failed_task.id, TaskState.FAILED)
+    failed_worker = SessionRecord(
+        "failed-task-worker",
+        SessionRole.WORKER,
+        "project-0",
+        "http://example.test",
+        1235,
+        SessionStatus.STOPPED,
+        task_id=failed_task.id,
+        session_tail="assistant: failure details",
+    )
+    app.state.sessions[failed_worker.id] = failed_worker
+
+    failed_tail = await app.worker_session_tail(failed_worker.id)
+    assert failed_tail.state == "failed"
+    assert failed_tail.text == "assistant: failure details"
 
 
 @pytest.mark.asyncio

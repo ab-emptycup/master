@@ -201,6 +201,7 @@ class SessionRecord:
     process_identity: str | None = None
     assignment: str | None = None
     token_count: int = 0
+    session_tail: str = ""
     last_activity_at: str = field(default_factory=now_iso)
     started_at: str = field(default_factory=now_iso)
 
@@ -227,6 +228,7 @@ class SessionRecord:
             process_identity=data.get("process_identity"),
             assignment=data.get("assignment"),
             token_count=max(0, int(data.get("token_count", 0))),
+            session_tail=str(data.get("session_tail", "")),
             last_activity_at=str(data.get("last_activity_at", data.get("started_at", now_iso()))),
             started_at=str(data.get("started_at", now_iso())),
         )

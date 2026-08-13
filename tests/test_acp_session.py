@@ -150,10 +150,16 @@ def test_registry_progress_updates_worker_tokens_and_activity() -> None:
 
     registry._update_progress(
         handle,
-        [{"info": {"role": "assistant", "tokens": {"input": 20, "output": 5}}}],
+        [
+            {
+                "info": {"role": "assistant", "tokens": {"input": 20, "output": 5}},
+                "parts": [{"type": "text", "text": "progress"}],
+            }
+        ],
     )
 
     assert record.token_count == 25
+    assert record.session_tail == "assistant: progress"
     assert record.last_activity_at != "2026-08-13T12:00:00+00:00"
     assert persisted == [1]
 
@@ -203,7 +209,7 @@ class FakeClient:
     async def prompt(self, session_id: str, text: str, **kwargs: object) -> dict[str, Any]:
         return {"parts": [{"type": "text", "text": text}]}
 
-    async def messages(self, session_id: str) -> list[dict[str, Any]]:
+    async def messages(self, session_id: str, **_: object) -> list[dict[str, Any]]:
         return []
 
     async def delete_session(self, session_id: str) -> None:
@@ -216,7 +222,7 @@ class ErrorClient(FakeClient):
 
 
 class UsageClient(FakeClient):
-    async def messages(self, session_id: str) -> list[dict[str, Any]]:
+    async def messages(self, session_id: str, **_: object) -> list[dict[str, Any]]:
         return [{"info": {"role": "assistant", "tokens": {"input": 20, "output": 5}}}]
 
 

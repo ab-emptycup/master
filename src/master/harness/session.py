@@ -228,10 +228,13 @@ class SessionRegistry:
 
     def _update_progress(self, handle: SessionHandle, messages: list[dict[str, object]]) -> None:
         token_count = session_token_count(messages)
-        if token_count <= handle.record.token_count:
+        tail = session_tail_text(messages)
+        if token_count <= handle.record.token_count and tail == handle.record.session_tail:
             return
-        handle.record.token_count = token_count
-        handle.record.last_activity_at = now_iso()
+        if token_count > handle.record.token_count:
+            handle.record.token_count = token_count
+            handle.record.last_activity_at = now_iso()
+        handle.record.session_tail = tail
         handle.last_used = monotonic()
         self.persist()
 
@@ -255,6 +258,11 @@ class SessionRegistry:
         handle = self.handles.pop(record_id, None)
         record = self.state.sessions.get(record_id)
         if handle is not None and record is not None and record.session_id:
+            with suppress(TimeoutError, OpenCodeError):
+                messages = await asyncio.wait_for(
+                    handle.client.messages(record.session_id, request_timeout=2), 3
+                )
+                self._update_progress(handle, messages)
             with suppress(TimeoutError, OpenCodeError):
                 await asyncio.wait_for(handle.client.delete_session(record.session_id), 2)
         if handle is not None and handle.process is not None:
@@ -332,3 +340,18 @@ def session_token_count(messages: list[dict[str, object]]) -> int:
             elif isinstance(value, int):
                 total += value
     return total
+
+
+def session_tail_text(messages: list[dict[str, object]], max_lines: int = 12) -> str:
+    lines: list[str] = []
+    for message in messages:
+        info = message.get("info", message)
+        role = info.get("role", "worker") if isinstance(info, dict) else "worker"
+        parts = message.get("parts", [])
+        if not isinstance(parts, list):
+            continue
+        for part in parts:
+            if not isinstance(part, dict) or part.get("type") != "text" or not part.get("text"):
+                continue
+            lines.extend(f"{role}: {part['text']}".splitlines())
+    return "\n".join(lines[-max_lines:])

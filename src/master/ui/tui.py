@@ -4,6 +4,7 @@ import asyncio
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from time import monotonic
 
 from rich.text import Text
 from textual.app import App, ComposeResult
@@ -87,6 +88,47 @@ class ManagerQueueView:
     tasks: tuple[TaskQueueView, ...] = ()
 
 
+@dataclass(frozen=True, slots=True)
+class SessionTailView:
+    state: str
+    text: str = ""
+
+
+SessionTailGetter = Callable[[str], Awaitable[SessionTailView]]
+
+
+class TaskQueueLog(RichLog):
+    can_focus = True
+    BINDINGS = [
+        Binding("up", "move(-1)", "Previous task", show=False),
+        Binding("k", "move(-1)", "Previous task", show=False),
+        Binding("down", "move(1)", "Next task", show=False),
+        Binding("j", "move(1)", "Next task", show=False),
+        Binding("home", "first", "First task", show=False),
+        Binding("end", "last", "Last task", show=False),
+    ]
+
+    def action_move(self, offset: int) -> None:
+        assert isinstance(self.app, MasterTUI)
+        self.app.move_queue_selection(offset)
+
+    def action_first(self) -> None:
+        assert isinstance(self.app, MasterTUI)
+        self.app.move_queue_selection(first=True)
+
+    def action_last(self) -> None:
+        assert isinstance(self.app, MasterTUI)
+        self.app.move_queue_selection(last=True)
+
+    def on_focus(self) -> None:
+        assert isinstance(self.app, MasterTUI)
+        self.app.render_manager_queues()
+
+    def on_blur(self) -> None:
+        assert isinstance(self.app, MasterTUI)
+        self.app.render_manager_queues()
+
+
 class MasterTUI(App[None]):
     CSS = """
     Screen {
@@ -150,6 +192,11 @@ class MasterTUI(App[None]):
     }
 
     #task-queues {
+        height: 2fr;
+        overflow-x: hidden;
+    }
+
+    #session-tail {
         height: 1fr;
         overflow-x: hidden;
     }
@@ -198,6 +245,7 @@ class MasterTUI(App[None]):
         update_voice_draft: UpdateVoiceDraft | None = None,
         submit_voice_draft: SubmitVoiceDraft | None = None,
         cancel_voice_draft: CancelVoiceDraft | None = None,
+        session_tail: SessionTailGetter | None = None,
     ) -> None:
         super().__init__()
         self.notifications = notifications
@@ -213,6 +261,7 @@ class MasterTUI(App[None]):
         self.update_voice_draft = update_voice_draft or (lambda _: None)
         self.submit_voice_draft = submit_voice_draft
         self.cancel_voice_draft = cancel_voice_draft
+        self.session_tail = session_tail
         self._notification_task: asyncio.Task[None] | None = None
         self._queue_snapshot: tuple[ManagerQueueView, ...] | None = None
         self._rendered_ids: set[str] = set()
@@ -221,6 +270,12 @@ class MasterTUI(App[None]):
         self._stream: RichLog | None = None
         self._history_revision = notifications.history_revision
         self._displayed_voice_draft: str | None = None
+        self._queue_entries: tuple[tuple[str, TaskQueueView], ...] = ()
+        self._selected_task: tuple[str, str] | None = None
+        self._selected_worker_id: str | None = None
+        self._session_tail_task: asyncio.Task[None] | None = None
+        self._session_tail_view = SessionTailView("unavailable")
+        self._session_tail_loaded_at = 0.0
 
     def compose(self) -> ComposeResult:
         title = "MASTER  /  ORCHESTRATOR CONSOLE                        vv  voice"
@@ -235,7 +290,9 @@ class MasterTUI(App[None]):
                 )
             with Vertical(id="queue-pane"):
                 yield Static("MANAGER TASK QUEUES", classes="section-heading")
-                yield RichLog(id="task-queues", wrap=True, highlight=False, markup=False)
+                yield TaskQueueLog(id="task-queues", wrap=True, highlight=False, markup=False)
+                yield Static("WORKER SESSION TAIL", classes="section-heading")
+                yield RichLog(id="session-tail", wrap=True, highlight=False, markup=False)
         yield Footer()
 
     def on_mount(self) -> None:
@@ -254,6 +311,8 @@ class MasterTUI(App[None]):
         self._persist_stream_position(detaching=True)
         if self._notification_task is not None:
             self._notification_task.cancel()
+        if self._session_tail_task is not None:
+            self._session_tail_task.cancel()
 
     async def on_input_submitted(self, event: Input.Submitted) -> None:
         text = event.value.strip()
@@ -434,11 +493,77 @@ class MasterTUI(App[None]):
 
     def _sync_manager_queues(self) -> None:
         managers = self.manager_queues()
-        if managers == self._queue_snapshot:
+        selection_changed = self._reconcile_queue_selection(managers)
+        if managers != self._queue_snapshot or selection_changed:
+            self._queue_snapshot = managers
+            self.render_manager_queues()
+        self._sync_session_tail()
+
+    def _reconcile_queue_selection(self, managers: tuple[ManagerQueueView, ...]) -> bool:
+        old_entries = self._queue_entries
+        old_selection = self._selected_task
+        old_worker = self._selected_worker_id
+        old_index = next(
+            (
+                index
+                for index, (project, task) in enumerate(old_entries)
+                if (project, task.id) == old_selection
+            ),
+            0,
+        )
+        self._queue_entries = tuple(
+            (manager.project, task) for manager in managers for task in manager.tasks
+        )
+        keys = tuple((project, task.id) for project, task in self._queue_entries)
+        if old_selection in keys:
+            self._selected_task = old_selection
+        elif keys:
+            self._selected_task = keys[min(old_index, len(keys) - 1)]
+        else:
+            self._selected_task = None
+        selected = next(
+            (
+                task
+                for project, task in self._queue_entries
+                if (project, task.id) == self._selected_task
+            ),
+            None,
+        )
+        worker_ids = tuple(worker.id for worker in selected.workers) if selected else ()
+        self._selected_worker_id = next(iter(worker_ids), None)
+        if self._selected_worker_id != old_worker:
+            self._reset_session_tail()
+        return self._selected_task != old_selection or self._selected_worker_id != old_worker
+
+    def move_queue_selection(
+        self, offset: int = 0, *, first: bool = False, last: bool = False
+    ) -> None:
+        if not self._queue_entries:
             return
+        keys = tuple((project, task.id) for project, task in self._queue_entries)
+        try:
+            index = keys.index(self._selected_task)
+        except ValueError:
+            index = 0
+        target = (
+            0 if first else len(keys) - 1 if last else max(0, min(len(keys) - 1, index + offset))
+        )
+        if keys[target] == self._selected_task:
+            return
+        self._selected_task = keys[target]
+        selected = self._queue_entries[target][1]
+        self._selected_worker_id = selected.workers[0].id if selected.workers else None
+        self._reset_session_tail()
+        self.render_manager_queues()
+        self._sync_session_tail()
+
+    def render_manager_queues(self) -> None:
+        managers = self._queue_snapshot or ()
         self._queue_snapshot = managers
-        log = self.query_one("#task-queues", RichLog)
+        log = self.query_one("#task-queues", TaskQueueLog)
+        log.auto_scroll = False
         log.clear()
+        selected_line: int | None = None
         for manager in managers:
             status_style = lifecycle_style(manager.status)
             log.write(
@@ -456,14 +581,24 @@ class MasterTUI(App[None]):
             for task in manager.tasks:
                 status = task.activity
                 state_style = lifecycle_style(status, task.state)
-                if task.workers:
+                if (
+                    task.state not in {"done", "failed"}
+                    and task.workers
+                    and task.workers[0].state in {"starting", "idle", "busy"}
+                ):
                     worker = task.workers[0]
                     status = f"{worker.state}{' stale' if worker.stale else ''}"
                     state_style = "bold #d08770" if worker.stale else lifecycle_style(worker.state)
+                selected = (manager.project, task.id) == self._selected_task
+                if selected:
+                    selected_line = len(log.lines)
+                marker = "▶ " if selected else "  "
+                title_style = "bold reverse" if selected and log.has_focus else "bold"
                 log.write(
                     Text.assemble(
-                        ("  ├─ ", "#4c566a"),
-                        (safe_display_text(task.title, single_line=True), "bold"),
+                        (marker, "bold #88c0d0" if selected else "#4c566a"),
+                        ("├─ ", "#4c566a"),
+                        (safe_display_text(task.title, single_line=True), title_style),
                         (f"  {safe_display_text(status, single_line=True)}", state_style),
                     )
                 )
@@ -478,6 +613,80 @@ class MasterTUI(App[None]):
                         )
                     )
             log.write("")
+        if selected_line is not None:
+            log.scroll_to(y=selected_line, animate=False, force=True)
+
+    def _reset_session_tail(self) -> None:
+        if self._session_tail_task is not None:
+            self._session_tail_task.cancel()
+            self._session_tail_task = None
+        self._session_tail_loaded_at = 0.0
+        self._session_tail_view = SessionTailView(
+            "loading" if self._selected_worker_id and self.session_tail else "unavailable"
+        )
+        if self.is_mounted:
+            self._render_session_tail()
+
+    def _sync_session_tail(self) -> None:
+        worker_id = self._selected_worker_id
+        if worker_id is None or self.session_tail is None:
+            self._session_tail_view = SessionTailView("unavailable")
+            self._render_session_tail()
+            return
+        if self._session_tail_task is not None and not self._session_tail_task.done():
+            return
+        if monotonic() - self._session_tail_loaded_at < 0.5:
+            return
+        self._session_tail_task = asyncio.create_task(self._load_session_tail(worker_id))
+
+    async def _load_session_tail(self, worker_id: str) -> None:
+        try:
+            assert self.session_tail is not None
+            view = await asyncio.wait_for(self.session_tail(worker_id), timeout=3)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            view = SessionTailView("unavailable")
+        if worker_id != self._selected_worker_id:
+            return
+        self._session_tail_view = view
+        self._session_tail_loaded_at = monotonic()
+        self._render_session_tail()
+
+    def _render_session_tail(self) -> None:
+        log = self.query_one("#session-tail", RichLog)
+        log.clear()
+        selected = next(
+            (
+                task
+                for project, task in self._queue_entries
+                if (project, task.id) == self._selected_task
+            ),
+            None,
+        )
+        if selected is None:
+            log.write(Text("Select a queued task to inspect its worker session.", style="#5f6b78"))
+            return
+        if self._selected_worker_id is None:
+            log.write(Text("No worker session for this task.", style="#5f6b78"))
+            return
+        state = self._session_tail_view.state
+        style = lifecycle_style(state)
+        log.write(
+            Text.assemble(
+                (f"{safe_display_text(selected.title, single_line=True)}  ", "bold"),
+                (state, style),
+            )
+        )
+        messages = {
+            "loading": "Loading session output...",
+            "unavailable": "Session output is unavailable.",
+            "empty": "No session output yet.",
+            "failed": "Worker session failed.",
+        }
+        text = self._session_tail_view.text or messages.get(state, "")
+        if text:
+            log.write(Text(safe_display_text(text), style="#bf616a" if state == "failed" else ""))
 
     def _write_stream_error(self, _speaker: str, message: str) -> None:
         self.query_one("#stream", RichLog).write(
