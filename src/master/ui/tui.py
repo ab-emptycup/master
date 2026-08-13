@@ -347,6 +347,8 @@ class MasterTUI(App[None]):
 
     @staticmethod
     def format_notification(notification: Notification) -> Text:
+        if notification.use_theme_foreground:
+            return Text(safe_display_text(notification.message))
         return Text.assemble(
             (
                 safe_display_text(notification.message),

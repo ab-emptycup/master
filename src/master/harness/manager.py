@@ -550,6 +550,7 @@ class ProjectManager:
                     message or "Manager needs input but did not provide a question.",
                     NotificationLevel.INPUT if needs_input else NotificationLevel.INFO,
                     needs_input=needs_input,
+                    use_theme_foreground=not needs_input,
                 )
             )
         return outcome

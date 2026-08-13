@@ -906,3 +906,4 @@ async def test_forward_corrects_false_persistence_claim(tmp_path: Path) -> None:
     assert notifications.history[-1].message == (
         "No task was persisted; the task queue is unchanged."
     )
+    assert notifications.history[-1].use_theme_foreground is True

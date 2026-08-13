@@ -48,6 +48,52 @@ def test_tui_notifications_show_only_the_styled_message_body(
     assert notification.created_at == "2026-08-13T12:34:56+00:00"
 
 
+def test_direct_question_response_uses_theme_foreground() -> None:
+    notification = Notification(
+        "alpha",
+        "The answer follows the terminal theme.",
+        use_theme_foreground=True,
+    )
+
+    rendered = MasterTUI.format_notification(notification)
+
+    assert rendered.plain == notification.message
+    assert rendered.spans == []
+    assert rendered.style == ""
+    assert "use_theme_foreground" not in notification.to_dict()
+
+
+def test_non_question_info_keeps_muted_style() -> None:
+    rendered = MasterTUI.format_notification(Notification("alpha", "manager started"))
+
+    assert str(rendered.spans[0].style) == "#7b8794"
+
+
+@pytest.mark.asyncio
+async def test_theme_foreground_changes_between_light_and_dark_themes(tmp_path: Path) -> None:
+    notifications = NotificationBus(tmp_path / "notifications.jsonl")
+
+    async def ignore(_: object) -> None:
+        pass
+
+    tui = MasterTUI(notifications, ignore, ignore, lambda: False, lambda: None)
+
+    async with tui.run_test(size=(100, 30)) as pilot:
+        stream = tui.query_one("#stream", RichLog)
+        tui.theme = "textual-dark"
+        await pilot.pause()
+        dark_foreground = stream.styles.color
+        tui.theme = "textual-light"
+        await pilot.pause()
+        light_foreground = stream.styles.color
+
+        assert dark_foreground != light_foreground
+        rendered = MasterTUI.format_notification(
+            Notification("alpha", "Answer", use_theme_foreground=True)
+        )
+        assert rendered.spans == []
+
+
 def test_headless_stream_shows_only_message_bodies() -> None:
     output = io.StringIO()
     renderer = StreamRenderer(output)

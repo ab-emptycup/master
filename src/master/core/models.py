@@ -103,9 +103,11 @@ class Notification:
     context_id: str | None = None
     id: str = field(default_factory=lambda: uuid4().hex)
     created_at: str = field(default_factory=now_iso)
+    use_theme_foreground: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
+        data.pop("use_theme_foreground")
         data["level"] = self.level.value
         return data
 
