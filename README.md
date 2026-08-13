@@ -66,10 +66,11 @@ opencode attach http://127.0.0.1:4001
 ```
 
 The interactive TUI keeps the master stream and prompt on the left. The right pane shows every
-manager and its task queue, including inline planning, worker, review, and waiting states. Feedback
-is attached to its inferred task with plain statuses: `feedback received`, `manager acknowledged`,
-and `sent to worker`. Voice starts off. Type `vv` in the prompt to toggle recording; changes are
-acknowledged in the stream. The `/voice on` and `/voice off` commands are also available.
+manager and its task queue, including inline planning, worker, review, and waiting states. Newly
+received feedback can appear with a `feedback received` status; manager acknowledgements and
+worker-forwarding messages stay out of the task queue. Voice starts off. Type `vv` in the prompt to
+toggle recording; changes are acknowledged in the stream. The `/voice on` and `/voice off` commands
+are also available.
 Use `/quit` or `Ctrl+Q` for a graceful shutdown. `master run --no-input` supports a background
 process while retaining `master send` and configured voice input.
 

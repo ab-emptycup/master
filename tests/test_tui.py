@@ -177,7 +177,9 @@ async def test_tui_panes_and_prompt_fit_terminal(
 
 
 @pytest.mark.asyncio
-async def test_tui_hides_feedback_sent_to_workers_from_task_queue(tmp_path: Path) -> None:
+async def test_tui_excludes_acknowledged_and_forwarded_feedback_from_task_queue(
+    tmp_path: Path,
+) -> None:
     notifications = NotificationBus(tmp_path / "notifications.jsonl")
 
     async def ignore(_: object) -> None:
@@ -194,7 +196,8 @@ async def test_tui_hides_feedback_sent_to_workers_from_task_queue(tmp_path: Path
                     "started",
                     "workers 1/1",
                     (
-                        ("manager", "Keep this visible"),
+                        ("received", "Keep this visible"),
+                        ("manager", "Hide this acknowledgement"),
                         ("worker", "Hide this worker message"),
                     ),
                 ),
@@ -206,7 +209,11 @@ async def test_tui_hides_feedback_sent_to_workers_from_task_queue(tmp_path: Path
     async with tui.run_test(size=(100, 30)):
         rendered = "\n".join(line.text for line in tui.query_one("#task-queues", RichLog).lines)
 
+        assert "Improve the task queue  workers 1/1" in rendered
         assert "Keep this visible" in rendered
+        assert "feedback received" in rendered
+        assert "Hide this acknowledgement" not in rendered
+        assert "manager acknowledged" not in rendered
         assert "Hide this worker message" not in rendered
         assert "sent to worker" not in rendered
 

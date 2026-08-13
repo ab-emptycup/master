@@ -331,12 +331,11 @@ class MasterTUI(App[None]):
                         )
                     )
                 for feedback_status, feedback_text in task.feedback:
-                    if feedback_status == "worker":
+                    if feedback_status in {"manager", "worker"}:
                         continue
-                    status = {
-                        "received": "feedback received",
-                        "manager": "manager acknowledged",
-                    }.get(feedback_status, "feedback")
+                    status = {"received": "feedback received"}.get(
+                        feedback_status, "feedback"
+                    )
                     log.write(
                         Text.assemble(
                             (f"     {status}: ", "bold"),
