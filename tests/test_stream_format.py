@@ -211,9 +211,7 @@ def test_headless_stream_hides_internal_events_and_relabels_task_updates() -> No
     renderer = StreamRenderer(
         output,
         lambda project, task_id: (
-            "Readable task title"
-            if project == "alpha" and task_id in {"", "task-123"}
-            else None
+            "Readable task title" if project == "alpha" and task_id in {"", "task-123"} else None
         ),
     )
     notifications = [

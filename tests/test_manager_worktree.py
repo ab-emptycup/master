@@ -83,9 +83,7 @@ async def test_worktree_manager_cleans_branch_without_worktree(tmp_path: Path) -
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("ignore_goals", [False, True])
-async def test_worktree_manager_stashes_dirty_base(
-    tmp_path: Path, ignore_goals: bool
-) -> None:
+async def test_worktree_manager_stashes_dirty_base(tmp_path: Path, ignore_goals: bool) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()
     git(repo, "init")

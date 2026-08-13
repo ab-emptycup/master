@@ -181,9 +181,7 @@ class Notification:
             context_id=data.get("context_id"),
             created_at=str(data["created_at"]),
             use_theme_foreground=bool(data.get("use_theme_foreground", False)),
-            input_source=(
-                InputSource(data["input_source"]) if data.get("input_source") else None
-            ),
+            input_source=(InputSource(data["input_source"]) if data.get("input_source") else None),
         )
 
 
@@ -348,9 +346,7 @@ class RuntimeState:
                     result[str(project)] = list(dict.fromkeys(tasks))
             return result
 
-        pending_inputs = [
-            Notification.from_dict(item) for item in data.get("pending_inputs", [])
-        ]
+        pending_inputs = [Notification.from_dict(item) for item in data.get("pending_inputs", [])]
         pending_route: PendingRoute | None = None
         raw_pending_route = data.get("pending_route")
         if isinstance(raw_pending_route, dict):
@@ -408,9 +404,7 @@ class RuntimeState:
             pending_feedback={
                 str(project): {
                     "text": str(row.get("text", "")),
-                    "candidate_ids": [
-                        str(task_id) for task_id in row.get("candidate_ids", [])
-                    ],
+                    "candidate_ids": [str(task_id) for task_id in row.get("candidate_ids", [])],
                 }
                 for project, row in data.get("pending_feedback", {}).items()
                 if isinstance(row, dict) and row.get("text")

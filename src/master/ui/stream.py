@@ -76,7 +76,7 @@ def present_notification(
         title = match.groupdict().get("title")
         if not title and task_title_lookup is not None:
             title = task_title_lookup(notification.project, task_id)
-        return StreamPresentation(status, title) if title else None
+        return StreamPresentation(status, title or task_id)
 
     if INTERNAL_EVENT.match(notification.message):
         return None
@@ -89,9 +89,7 @@ def present_notification(
     ):
         title = task_title_lookup(notification.project, "") if task_title_lookup else None
         if title:
-            status = (
-                "completed" if notification.level is NotificationLevel.SUCCESS else "failed"
-            )
+            status = "completed" if notification.level is NotificationLevel.SUCCESS else "failed"
             return StreamPresentation(status, title)
         return None
 
@@ -104,9 +102,7 @@ def present_notification(
         if title:
             if notification.level in {NotificationLevel.SUCCESS, NotificationLevel.ERROR}:
                 status = (
-                    "completed"
-                    if notification.level is NotificationLevel.SUCCESS
-                    else "failed"
+                    "completed" if notification.level is NotificationLevel.SUCCESS else "failed"
                 )
                 return StreamPresentation(status, title)
             return StreamPresentation(

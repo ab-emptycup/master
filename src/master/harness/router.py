@@ -213,10 +213,7 @@ class MasterLLMRouter:
                 kind = MasterIntent(str(row.get("kind", "")))
             except ValueError as exc:
                 raise RoutingError(f"unknown route kind: {row.get('kind')}") from exc
-            if (
-                kind is MasterIntent.NO_ACTION
-                and snapshot.get("input_source") != "voice"
-            ):
+            if kind is MasterIntent.NO_ACTION and snapshot.get("input_source") != "voice":
                 raise RoutingError("no_action is allowed only for voice input")
             project_value = row.get("project")
             project = self._canonical_project(project_value) if project_value else None
@@ -231,12 +228,16 @@ class MasterLLMRouter:
                 and project is None
             ):
                 raise RoutingError(f"{kind.value} route requires a project")
-            if kind in {
-                MasterIntent.META,
-                MasterIntent.STATUS,
-                MasterIntent.CONTROL,
-                MasterIntent.NO_ACTION,
-            } and project:
+            if (
+                kind
+                in {
+                    MasterIntent.META,
+                    MasterIntent.STATUS,
+                    MasterIntent.CONTROL,
+                    MasterIntent.NO_ACTION,
+                }
+                and project
+            ):
                 raise RoutingError(f"{kind.value} route cannot name a project")
 
             task_id_value = row.get("task_id")

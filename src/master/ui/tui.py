@@ -22,9 +22,7 @@ UpdateVoiceDraft = Callable[[str], None]
 SubmitVoiceDraft = Callable[[str], Awaitable[None]]
 CancelVoiceDraft = Callable[[], Awaitable[None]]
 
-ANSI_SEQUENCE = re.compile(
-    r"\x1b(?:\][^\x07]*(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~]|[@-_])"
-)
+ANSI_SEQUENCE = re.compile(r"\x1b(?:\][^\x07]*(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~]|[@-_])")
 CONTROL_CHARACTER = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 NOTIFICATION_STYLES = {
@@ -60,9 +58,7 @@ def safe_display_text(value: object, *, single_line: bool = False) -> str:
 def lifecycle_style(value: str, fallback: str = "") -> str:
     token = safe_display_text(value, single_line=True).casefold().partition(" ")[0]
     fallback_token = safe_display_text(fallback, single_line=True).casefold().partition(" ")[0]
-    return LIFECYCLE_STYLES.get(
-        token, LIFECYCLE_STYLES.get(fallback_token, "#7b8794")
-    )
+    return LIFECYCLE_STYLES.get(token, LIFECYCLE_STYLES.get(fallback_token, "#7b8794"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -446,9 +442,7 @@ class MasterTUI(App[None]):
                 if task.workers:
                     worker = task.workers[0]
                     status = f"{worker.state}{' stale' if worker.stale else ''}"
-                    state_style = (
-                        "bold #d08770" if worker.stale else lifecycle_style(worker.state)
-                    )
+                    state_style = "bold #d08770" if worker.stale else lifecycle_style(worker.state)
                 log.write(
                     Text.assemble(
                         ("  ├─ ", "#4c566a"),
@@ -459,9 +453,7 @@ class MasterTUI(App[None]):
                 for feedback_status, feedback_text in task.feedback:
                     if feedback_status in {"manager", "worker"}:
                         continue
-                    status = {"received": "feedback received"}.get(
-                        feedback_status, "feedback"
-                    )
+                    status = {"received": "feedback received"}.get(feedback_status, "feedback")
                     log.write(
                         Text.assemble(
                             (f"     {status}: ", "bold"),

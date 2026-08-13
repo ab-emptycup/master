@@ -257,7 +257,7 @@ data/backlogs/
 ```
 
 Markdown-backed, tasks-axi pattern. Each backlog supports:
-- States: queued, started, done
+- States: queued, started, done, failed
 - Blocking/holding relationships
 - Task kinds (feature, bug, investigation)
 - Priority (user-initiated always preempts system-discovered)
@@ -324,18 +324,24 @@ master/
 ├── src/master/
 │   ├── __init__.py
 │   ├── __main__.py          # Entry point: `python -m master`
+│   ├── config.py            # TOML config loading and validation
 │   ├── core/
 │   │   ├── loop.py          # Main event loop
+│   │   ├── models.py        # Shared data models and enums
 │   │   ├── queue.py         # Notification queue, multiplexing
+│   │   ├── restart.py       # Self-restart via os.execv
 │   │   ├── router.py        # Input classification and routing
 │   │   └── state.py         # State serialization/restoration
 │   ├── harness/
 │   │   ├── acp.py           # OpenCode ACP client
+│   │   ├── manager.py       # Manager session orchestration
+│   │   ├── router.py        # Harness-level message routing
 │   │   ├── session.py       # Session lifecycle management
-│   │   └── manager.py       # Manager session orchestration
+│   │   └── worktree.py      # Git worktree isolation for workers
 │   ├── voice/
-│   │   ├── capture.py       # whisper-stream subprocess management
-│   │   └── queue.py         # Voice input transcription queue
+│   │   ├── capture.py       # whisper-stream subprocess, VAD, transcript merge
+│   │   ├── queue.py         # Voice input transcription queue
+│   │   └── turns.py         # Draft composition and endpoint detection
 │   ├── tracking/
 │   │   ├── backlog.py       # Markdown backlog read/write
 │   │   └── tasks.py         # Task state machine
@@ -344,13 +350,15 @@ master/
 │   │   ├── project.py       # Project learning loop
 │   │   └── preferences.py   # Scoped preference management
 │   └── ui/
+│       ├── layout.py        # Split layout (notifications + inputs)
 │       ├── stream.py        # Notification stream renderer
-│       └── layout.py        # Split layout (notifications + inputs)
+│       └── tui.py           # Textual TUI application
 ├── data/
 │   ├── backlogs/            # Per-project backlog markdown files
 │   ├── preferences/         # Per-scope preference files
 │   ├── meta/                # System-level learning data
 │   └── state/               # Serialized state for restart recovery
+├── master.toml
 ├── pyproject.toml
 └── README.md
 ```

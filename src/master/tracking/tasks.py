@@ -112,12 +112,14 @@ class Task:
         return replace(self, feedback=(*self.feedback, feedback), updated_at=now_iso())
 
     def update_feedback(self, feedback_id: str, status: FeedbackStatus) -> Task:
+        if not any(item.id == feedback_id for item in self.feedback):
+            raise KeyError(feedback_id)
         feedback = tuple(
             replace(item, status=status) if item.id == feedback_id else item
             for item in self.feedback
         )
         if feedback == self.feedback:
-            raise KeyError(feedback_id)
+            return self
         return replace(self, feedback=feedback, updated_at=now_iso())
 
     def is_eligible(self, tasks: dict[str, Task]) -> bool:

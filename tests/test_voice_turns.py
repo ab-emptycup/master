@@ -86,9 +86,7 @@ async def test_voice_fragments_route_once_as_one_turn(tmp_path: Path) -> None:
         "I want to change the response color to yellow"
     )
     voice_messages = [
-        item.message
-        for item in app.notifications.history
-        if item.input_source is InputSource.VOICE
+        item.message for item in app.notifications.history if item.input_source is InputSource.VOICE
     ]
     assert voice_messages == ["I want to change the response color to yellow"]
 
@@ -246,9 +244,7 @@ async def test_scoped_voice_answer_and_expiry(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_pending_voice_question_expires_without_more_input(tmp_path: Path) -> None:
-    app = MasterApplication(
-        MasterConfig.load(config_file(tmp_path, clarification=0.02))
-    )
+    app = MasterApplication(MasterConfig.load(config_file(tmp_path, clarification=0.02)))
     app.master_router.route = AsyncMock(  # type: ignore[method-assign]
         return_value=MasterDecision((), clarification="Which color?", confidence=0.8)
     )
@@ -279,7 +275,8 @@ async def test_new_request_clears_scoped_question(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_send_it_commits_current_capture_without_waiting(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     blocked = asyncio.Event()
 

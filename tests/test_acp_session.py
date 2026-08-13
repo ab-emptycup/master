@@ -217,9 +217,7 @@ class ErrorClient(FakeClient):
 
 class UsageClient(FakeClient):
     async def messages(self, session_id: str) -> list[dict[str, Any]]:
-        return [
-            {"info": {"role": "assistant", "tokens": {"input": 20, "output": 5}}}
-        ]
+        return [{"info": {"role": "assistant", "tokens": {"input": 20, "output": 5}}}]
 
 
 @pytest.mark.asyncio

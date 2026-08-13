@@ -327,16 +327,14 @@ class ProjectManager:
                 )
                 response = await self.registry.send(
                     planner,
-                    self._planning_request(task, backlog),
+                    await self._planning_request(task, backlog),
                 )
                 briefs = self._parse_plan(response_text(response), task, self.project.max_workers)
             current = self.registry.state.planning_record(self.project.name, task.id)
             if current is None or current.revision != revision:
                 return
             current.status = PlanningStatus.READY
-            current.briefs = tuple(
-                {"title": brief.title, "brief": brief.brief} for brief in briefs
-            )
+            current.briefs = tuple({"title": brief.title, "brief": brief.brief} for brief in briefs)
             current.error = None
             current.retry_at = None
             current.updated_at = now_iso()
@@ -1046,11 +1044,11 @@ result. Respond using the same completion JSON schema as before."""
             self.registry.persist()
         await self._record_discovered(outcome, backlog)
 
-    def _planning_request(self, task: Task, backlog: Backlog) -> str:
+    async def _planning_request(self, task: Task, backlog: Backlog) -> str:
         snapshot = {
             "project": self.project.name,
             "path": str(self.project.path),
-            "base_commit": self._base_commit(),
+            "base_commit": await self._base_commit(),
             "task": {
                 "id": task.id,
                 "title": task.title,
@@ -1075,15 +1073,17 @@ Respond with only JSON:
 Use one worker when parallel branches would overlap or the task is small.
 """
 
-    def _base_commit(self) -> str | None:
-        result = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
+    async def _base_commit(self) -> str | None:
+        proc = await asyncio.create_subprocess_exec(
+            "git",
+            "rev-parse",
+            "HEAD",
             cwd=self.project.path,
-            capture_output=True,
-            text=True,
-            check=False,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
         )
-        return result.stdout.strip() if result.returncode == 0 else None
+        stdout, _ = await proc.communicate()
+        return stdout.decode().strip() if proc.returncode == 0 else None
 
     @staticmethod
     def _plan_revision(task: Task) -> str:

@@ -226,9 +226,7 @@ class SessionRegistry:
                 self._update_progress(handle, await handle.client.messages(session_id))
             await asyncio.sleep(0.5)
 
-    def _update_progress(
-        self, handle: SessionHandle, messages: list[dict[str, object]]
-    ) -> None:
+    def _update_progress(self, handle: SessionHandle, messages: list[dict[str, object]]) -> None:
         token_count = session_token_count(messages)
         if token_count <= handle.record.token_count:
             return
@@ -286,7 +284,10 @@ class SessionRegistry:
         self.persist()
 
     async def stop_all(self) -> None:
-        await asyncio.gather(*(self.stop(record_id) for record_id in list(self.handles)))
+        await asyncio.gather(
+            *(self.stop(record_id) for record_id in list(self.handles)),
+            return_exceptions=True,
+        )
 
     async def reap_idle(self, idle_timeout: float, preserve: set[str] | None = None) -> None:
         preserve = preserve or set()
