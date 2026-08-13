@@ -5,7 +5,7 @@ import re
 from master.voice.capture import merge_transcript
 
 INCOMPLETE_ENDINGS = re.compile(
-    r"(?:\b(?:and|or|but|because|if|that|to|which|who|when|where|while)|"
+    r"(?:\b(?:about|and|as|but|because|for|from|if|of|or|that|to|which|who|when|where|while|with)|"
     r"\b(?:a|an|the|this|these|those|my|your|our)|"
     r"\b(?:want|need|like|trying|going|have|has)\s+to|"
     r"\b(?:want|need|would\s+like)\s+you\s+to|"

@@ -1225,6 +1225,7 @@ def test_voice_capture_default_silence_timeout() -> None:
         "(birds chirping)\r        (keyboard clicking)",
         "(bell chimes)",
         "[MUSIC PLAYING] (dramatic music)",
+        "[Start speaking]",
         "(speaking in a foreign language)",
         "(speaking Spanish)",
         "umm... uh",
@@ -1249,6 +1250,7 @@ def test_voice_normalizes_spoken_transcript() -> None:
     [
         ("(background noise) fix the TUI", "fix the TUI"),
         ("[music] please add a status line", "please add a status line"),
+        ("[Start speaking] Clear the Master's Stream", "Clear the Master's Stream"),
         ("Please support José's project", "Please support José's project"),
     ],
 )
@@ -1431,10 +1433,15 @@ async def test_voice_capture_times_out_an_unterminated_first_update(
 
 
 @pytest.mark.asyncio
-async def test_voice_capture_flushes_on_thats_it(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("end_phrase", ["that's it", "send it", "send it to me"])
+async def test_voice_capture_flushes_on_end_phrase(
+    monkeypatch: pytest.MonkeyPatch, end_phrase: str
+) -> None:
     class FakeStdout:
         def __init__(self) -> None:
-            self.lines = iter([b"change the timestamps\n", b"remove seconds, that's it\n", b""])
+            self.lines = iter(
+                [b"change the timestamps\n", f"remove seconds, {end_phrase}\n".encode(), b""]
+            )
 
         async def read(self, _: int = -1) -> bytes:
             return next(self.lines)

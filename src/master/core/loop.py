@@ -44,7 +44,7 @@ from master.tracking.backlog import BacklogStore
 from master.tracking.tasks import FeedbackStatus, Task, TaskKind, TaskSource, TaskState
 from master.ui.stream import StreamRenderer
 from master.ui.tui import ManagerQueueView, MasterTUI, TaskQueueView, WorkerQueueView
-from master.voice.capture import VoiceCapture, VoiceEvent, VoiceEventKind
+from master.voice.capture import VoiceCapture, VoiceEvent, VoiceEventKind, normalize_transcript
 from master.voice.queue import InputQueue
 from master.voice.turns import (
     is_cancel_command,
@@ -168,6 +168,7 @@ class MasterApplication:
         self.master_router.bind_restored()
         await self.managers.recover_planners()
         self._restore_voice_feedback_tasks()
+        self._clear_noise_pending_route()
         self._schedule_pending_route_expiry()
         await self.notifications.publish(Notification("master", "orchestrator started"))
 
@@ -182,7 +183,7 @@ class MasterApplication:
         else:
             coroutines.append(self._render_loop())
         if self._voice_preference:
-            await self.set_voice_enabled(True)
+            await self.set_voice_enabled(True, notify=False)
         if self.config.auto_restart:
             watcher = SourceWatcher(self.config.root / "src" / "master")
             coroutines.append(watcher.watch(self._before_restart))
@@ -1576,6 +1577,11 @@ class MasterApplication:
             self._clear_pending_route()
             return None
         return pending
+
+    def _clear_noise_pending_route(self) -> None:
+        pending = self.state.pending_route
+        if pending is not None and normalize_transcript(pending.request) is None:
+            self._clear_pending_route()
 
     def _set_pending_route(self, request: str, question: str, source: InputSource) -> None:
         expires_at = datetime.now(UTC) + timedelta(seconds=self.config.voice.clarification_timeout)

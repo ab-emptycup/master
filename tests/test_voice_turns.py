@@ -212,6 +212,15 @@ async def test_spoken_cancel_clears_pending_question(tmp_path: Path) -> None:
         await asyncio.wait_for(app.inputs.get_envelope(), 0.01)
 
 
+def test_capture_marker_pending_question_is_cleared_on_startup(tmp_path: Path) -> None:
+    app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
+    app._set_pending_route("[Start speaking]", "Please rephrase it.", InputSource.VOICE)
+
+    app._clear_noise_pending_route()
+
+    assert app.state.pending_route is None
+
+
 @pytest.mark.asyncio
 async def test_scoped_voice_answer_and_expiry(tmp_path: Path) -> None:
     app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
@@ -379,6 +388,7 @@ async def test_turning_voice_off_preserves_draft_without_submitting(tmp_path: Pa
         "Also I want you to",
         "I want all the",
         "No I want to change",
+        "manager task queues as",
     ],
 )
 def test_incomplete_voice_phrases_are_not_committed_early(text: str) -> None:
