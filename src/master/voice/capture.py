@@ -106,7 +106,7 @@ FILLER_ONLY = re.compile(
 )
 WHITESPACE = re.compile(r"\s+")
 END_PHRASE = re.compile(r"\bthat(?:'|’)?s\s+it\b[.!?]*", re.IGNORECASE)
-DEFAULT_SILENCE_SECONDS = 5.0
+DEFAULT_SILENCE_SECONDS = 3.0
 
 
 class VoiceCapture:

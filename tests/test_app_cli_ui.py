@@ -642,6 +642,10 @@ def test_voice_timestamp_prefix() -> None:
     assert TIMESTAMP_PREFIX.sub("", "[00:01:02.000 --> 00:01:03.000] hello") == "hello"
 
 
+def test_voice_capture_default_silence_timeout() -> None:
+    assert VoiceCapture(("fake-whisper",)).silence_seconds == 3.0
+
+
 @pytest.mark.parametrize(
     "raw",
     [
