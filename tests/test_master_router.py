@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -70,6 +71,21 @@ def snapshot() -> dict[str, object]:
             },
         ]
     }
+
+
+@pytest.mark.asyncio
+async def test_clear_stops_and_forgets_master_session(tmp_path: Path) -> None:
+    registry = FakeRegistry("")
+    registry.stop = AsyncMock()  # type: ignore[attr-defined,method-assign]
+    router = MasterLLMRouter(tmp_path, (), registry)  # type: ignore[arg-type]
+    handle = await router.ensure_session()
+    router._route_count = 4
+
+    await router.clear()
+
+    registry.stop.assert_awaited_once_with(handle.record.id)
+    assert router.handle is None
+    assert router._route_count == 0
 
 
 @pytest.mark.asyncio

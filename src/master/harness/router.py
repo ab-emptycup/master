@@ -122,6 +122,13 @@ class MasterLLMRouter:
             )
         return self.handle
 
+    async def clear(self) -> None:
+        async with self._lock:
+            if self.handle is not None:
+                await self.registry.stop(self.handle.record.id)
+            self.handle = None
+            self._route_count = 0
+
     async def route(self, text: str, snapshot: dict[str, Any]) -> MasterDecision:
         prompt = (
             "Interpret and route this input. Respond with only JSON:\n"

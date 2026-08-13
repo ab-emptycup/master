@@ -262,6 +262,10 @@ class MasterApplication:
         if text in {"/clear-tasks", ":clear-tasks"}:
             await self.clear_manager_tasks()
             return
+        if text in {"/clear", ":clear"}:
+            await self.master_router.clear()
+            await self.notifications.publish(Notification("master", "master dream cleared"))
+            return
         if text in {"/clear-stream", ":clear-stream"}:
             self.notifications.clear_history()
             return

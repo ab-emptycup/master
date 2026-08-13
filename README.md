@@ -78,8 +78,8 @@ changes are acknowledged in the stream. Speech builds one editable draft in the 
 requests submit after three seconds of VAD-filtered silence; incomplete requests remain open for up
 to twelve seconds. Press Enter or say `send it` or `that's it` to submit immediately, and press Escape
 or say `cancel` to discard the draft. Follow-up answers remain scoped to a visible Master question for
-60 seconds. Use `/clear-stream` to clear only the visible and persisted Master stream without
-resetting conversations or manager tasks; it is distinct from `/clear`. The `/voice on` and
+60 seconds. Use `/clear` to reset the Master's conversation state, or `/clear-stream` to clear only
+the visible and persisted Master stream. Neither command resets manager tasks. The `/voice on` and
 `/voice off` commands are also available.
 Use `/quit` or `Ctrl+Q` for a graceful shutdown. `master run --no-input` supports a background
 process while retaining `master send` and configured voice input.

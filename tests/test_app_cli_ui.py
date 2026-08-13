@@ -976,6 +976,19 @@ async def test_clear_stream_preserves_conversation_and_pending_input(tmp_path: P
 
 
 @pytest.mark.asyncio
+async def test_clear_resets_master_dream_and_reports_outcome(tmp_path: Path) -> None:
+    app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
+    app.master_router.clear = AsyncMock()  # type: ignore[method-assign]
+    app.master_router.route = AsyncMock()  # type: ignore[method-assign]
+
+    await app.handle_input("/clear")
+
+    app.master_router.clear.assert_awaited_once_with()
+    app.master_router.route.assert_not_awaited()
+    assert app.notifications.history[-1].message == "master dream cleared"
+
+
+@pytest.mark.asyncio
 async def test_command_c_clears_queued_and_active_tasks(tmp_path: Path) -> None:
     config = MasterConfig.load(config_file(tmp_path))
     app = MasterApplication(config)
