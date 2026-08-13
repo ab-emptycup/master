@@ -82,7 +82,10 @@ async def test_worktree_manager_cleans_branch_without_worktree(tmp_path: Path) -
 
 
 @pytest.mark.asyncio
-async def test_worktree_manager_stashes_dirty_base(tmp_path: Path) -> None:
+@pytest.mark.parametrize("ignore_goals", [False, True])
+async def test_worktree_manager_stashes_dirty_base(
+    tmp_path: Path, ignore_goals: bool
+) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()
     git(repo, "init")
@@ -96,6 +99,8 @@ async def test_worktree_manager_stashes_dirty_base(tmp_path: Path) -> None:
     goal = repo / ".opencode" / "goals" / "active.json"
     goal.parent.mkdir(parents=True)
     goal.write_text("{}\n", encoding="utf-8")
+    if ignore_goals:
+        (repo / ".gitignore").write_text(".opencode/goals/\n", encoding="utf-8")
     manager = WorktreeManager(tmp_path / "worktrees")
 
     stashes = await manager.stash_dirty(repo, "task-1")

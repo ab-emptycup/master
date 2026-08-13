@@ -135,16 +135,19 @@ class WorktreeManager:
             return None
 
         previous = await WorktreeManager._stash_reference(repo)
-        stash = await asyncio.create_subprocess_exec(
+        goals_ignored = await WorktreeManager._goals_ignored(repo)
+        command = [
             "git",
             "stash",
             "push",
             "--include-untracked",
             "-m",
             f"master auto-stash before {task_id}",
-            "--",
-            ".",
-            ":(exclude).opencode/goals/**",
+        ]
+        if not goals_ignored:
+            command.extend(["--", ".", ":(exclude).opencode/goals/**"])
+        stash = await asyncio.create_subprocess_exec(
+            *command,
             cwd=repo,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -156,6 +159,24 @@ class WorktreeManager:
         if not reference or reference == previous:
             raise RuntimeError(f"dirty project base was not stashed: {repo}")
         return reference
+
+    @staticmethod
+    async def _goals_ignored(repo: Path) -> bool:
+        check = await asyncio.create_subprocess_exec(
+            "git",
+            "check-ignore",
+            "--quiet",
+            "--no-index",
+            "--",
+            ".opencode/goals",
+            cwd=repo,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        _, stderr = await check.communicate()
+        if check.returncode not in {0, 1}:
+            raise RuntimeError(f"unable to inspect ignored goal files: {stderr.decode().strip()}")
+        return check.returncode == 0
 
     @staticmethod
     async def _stash_reference(repo: Path) -> str | None:
