@@ -2,7 +2,13 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import errno
+import os
+import signal
 import sys
+import termios
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import replace
 from pathlib import Path
 
@@ -13,6 +19,67 @@ from master.core.models import SessionStatus
 from master.core.state import StateStore
 from master.tracking.backlog import BacklogStore
 from master.tracking.tasks import Task, TaskKind, TaskSource, TaskState
+
+
+@contextmanager
+def preserve_terminal_input() -> Iterator[None]:
+    if not sys.stdin.isatty():
+        yield
+        return
+
+    fd = sys.stdin.fileno()
+    try:
+        original = termios.tcgetattr(fd)
+    except termios.error:
+        yield
+        return
+
+    restored = False
+
+    def restore() -> None:
+        nonlocal restored
+        if restored:
+            return
+        while True:
+            try:
+                termios.tcsetattr(fd, termios.TCSANOW, original)
+                restored = True
+                return
+            except termios.error as exc:
+                if not exc.args or exc.args[0] != errno.EINTR:
+                    raise
+
+    previous_handlers: dict[int, signal.Handlers] = {}
+
+    def restore_before_signal(signum: int, frame: object) -> None:
+        with suppress(termios.error):
+            restore()
+        previous = previous_handlers[signum]
+        signal.signal(signum, previous)
+        if callable(previous):
+            previous(signum, frame)
+        elif previous == signal.SIG_DFL:
+            os.kill(os.getpid(), signum)
+
+    for signum in (signal.SIGHUP, signal.SIGQUIT, signal.SIGTERM):
+        previous = signal.getsignal(signum)
+        if previous == signal.SIG_DFL:
+            previous_handlers[signum] = previous
+            signal.signal(signum, restore_before_signal)
+
+    try:
+        yield
+    finally:
+        active_exception = sys.exception()
+        try:
+            restore()
+        except termios.error:
+            if active_exception is None:
+                raise
+        finally:
+            for signum, previous in previous_handlers.items():
+                if signal.getsignal(signum) is restore_before_signal:
+                    signal.signal(signum, previous)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -66,7 +133,10 @@ def main(argv: list[str] | None = None) -> int:
             if getattr(args, "no_restart", False):
                 config = replace(config, auto_restart=False)
             app = MasterApplication(config)
-            asyncio.run(app.run(interactive=not getattr(args, "no_input", False)))
+            interactive = not getattr(args, "no_input", False)
+            terminal_guard = preserve_terminal_input() if interactive else nullcontext()
+            with terminal_guard:
+                asyncio.run(app.run(interactive=interactive))
             return 0
         if command == "send":
             path = enqueue_input(config, " ".join(args.text))
