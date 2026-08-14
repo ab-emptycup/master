@@ -30,3 +30,9 @@ name = "master"
 path = "."
 aliases = ["master-repo"]
 max_workers = 4
+
+[[projects]]
+name = "podium"
+path = "/Users/ab/work/podium"
+aliases = ["podium-repo"]
+max_workers = 4
