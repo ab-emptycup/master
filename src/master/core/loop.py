@@ -3312,6 +3312,7 @@ class MasterApplication:
                     task,
                     manager.task_phase(task.id),
                     manager.task_planned_workers(task.id),
+                    manager.review_worker_ids(task.id),
                 )
                 for task in (*active, *recent)
             )
@@ -3361,6 +3362,7 @@ class MasterApplication:
         task: Task,
         task_phase: str,
         planned_workers: int,
+        reviewing_worker_ids: tuple[str, ...] = (),
     ) -> TaskQueueView:
         worker_records = tuple(
             record
@@ -3403,9 +3405,10 @@ class MasterApplication:
             WorkerQueueView(
                 record.id,
                 record.assignment or f"worker:{record.id[:6]} → task {task.id}",
-                record.status.value,
+                "reviewing" if record.id in reviewing_worker_ids else record.status.value,
                 record.token_count,
-                _safe_age(now, record.last_activity_at) >= WORKER_STALE_SECONDS,
+                record.id not in reviewing_worker_ids
+                and _safe_age(now, record.last_activity_at) >= WORKER_STALE_SECONDS,
             )
             for record in ordered_workers
         )

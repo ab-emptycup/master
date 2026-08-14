@@ -1691,6 +1691,134 @@ def test_manager_queue_snapshot_tracks_worker_progress_and_staleness(tmp_path: P
     assert [item.id for item in workers] == [worker.id, stopped.id]
 
 
+def test_manager_queue_snapshot_marks_manager_and_reviewed_worker(tmp_path: Path) -> None:
+    config = MasterConfig.load(config_file(tmp_path))
+    app = MasterApplication(config)
+    backlog = app.backlogs.for_project("project-0")
+    task = Task.create("Review worker result")
+    backlog.add(task)
+    backlog.transition(task.id, TaskState.STARTED)
+    worker = SessionRecord(
+        "reviewed-worker",
+        SessionRole.WORKER,
+        "project-0",
+        "http://example.test",
+        1234,
+        SessionStatus.IDLE,
+        task_id=task.id,
+        last_activity_at=(datetime.now(UTC) - timedelta(minutes=1)).isoformat(),
+    )
+    app.state.sessions[worker.id] = worker
+    app.managers.get("project-0")._set_activity(
+        task.id, "reviewing", reviewing_worker_ids=(worker.id,)
+    )
+
+    queue = app.manager_queue_snapshot()[0]
+    worker_view = queue.tasks[0].workers[0]
+
+    assert queue.status == "reviewing"
+    assert worker_view.state == "reviewing"
+    assert worker_view.stale is False
+
+
+def test_manager_queue_snapshot_clears_reviewed_worker_after_review(tmp_path: Path) -> None:
+    config = MasterConfig.load(config_file(tmp_path))
+    app = MasterApplication(config)
+    backlog = app.backlogs.for_project("project-0")
+    task = Task.create("Review worker result")
+    backlog.add(task)
+    backlog.transition(task.id, TaskState.STARTED)
+    worker = SessionRecord(
+        "reviewed-worker",
+        SessionRole.WORKER,
+        "project-0",
+        "http://example.test",
+        1234,
+        SessionStatus.IDLE,
+        task_id=task.id,
+        last_activity_at=(datetime.now(UTC) - timedelta(minutes=1)).isoformat(),
+    )
+    app.state.sessions[worker.id] = worker
+    manager = app.managers.get("project-0")
+    manager._set_activity(task.id, "reviewing", reviewing_worker_ids=(worker.id,))
+    manager._set_activity(task.id, "cleaning")
+
+    queue = app.manager_queue_snapshot()[0]
+    worker_view = queue.tasks[0].workers[0]
+
+    assert queue.status == "cleaning"
+    assert worker_view.state == "idle"
+    assert worker_view.stale is True
+
+
+def test_manager_queue_snapshot_leaves_unrelated_workers_unchanged_during_review(
+    tmp_path: Path,
+) -> None:
+    config = MasterConfig.load(config_file(tmp_path))
+    app = MasterApplication(config)
+    backlog = app.backlogs.for_project("project-0")
+    task = Task.create("Review worker result")
+    backlog.add(task)
+    backlog.transition(task.id, TaskState.STARTED)
+    reviewed = SessionRecord(
+        "reviewed-worker",
+        SessionRole.WORKER,
+        "project-0",
+        "http://example.test",
+        1234,
+        SessionStatus.IDLE,
+        task_id=task.id,
+    )
+    unrelated = SessionRecord(
+        "unrelated-worker",
+        SessionRole.WORKER,
+        "project-0",
+        "http://example.test",
+        1235,
+        SessionStatus.BUSY,
+        task_id=task.id,
+    )
+    app.state.sessions.update({reviewed.id: reviewed, unrelated.id: unrelated})
+    app.managers.get("project-0")._set_activity(
+        task.id, "reviewing", reviewing_worker_ids=(reviewed.id,)
+    )
+
+    workers = {worker.id: worker for worker in app.manager_queue_snapshot()[0].tasks[0].workers}
+
+    assert workers[reviewed.id].state == "reviewing"
+    assert workers[unrelated.id].state == "busy"
+
+
+def test_manager_queue_snapshot_reviewing_state_overrides_worker_session_state(
+    tmp_path: Path,
+) -> None:
+    config = MasterConfig.load(config_file(tmp_path))
+    app = MasterApplication(config)
+    backlog = app.backlogs.for_project("project-0")
+    task = Task.create("Review worker result")
+    backlog.add(task)
+    backlog.transition(task.id, TaskState.STARTED)
+    worker = SessionRecord(
+        "reviewed-worker",
+        SessionRole.WORKER,
+        "project-0",
+        "http://example.test",
+        1234,
+        SessionStatus.BUSY,
+        task_id=task.id,
+        last_activity_at=(datetime.now(UTC) - timedelta(minutes=1)).isoformat(),
+    )
+    app.state.sessions[worker.id] = worker
+    app.managers.get("project-0")._set_activity(
+        task.id, "reviewing", reviewing_worker_ids=(worker.id,)
+    )
+
+    worker_view = app.manager_queue_snapshot()[0].tasks[0].workers[0]
+
+    assert worker_view.state == "reviewing"
+    assert worker_view.stale is False
+
+
 def test_manager_queue_snapshot_excludes_failures_but_keeps_completed(tmp_path: Path) -> None:
     config = MasterConfig.load(config_file(tmp_path))
     app = MasterApplication(config)
