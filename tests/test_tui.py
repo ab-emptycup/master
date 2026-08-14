@@ -30,6 +30,90 @@ def test_safe_display_text_removes_terminal_hyperlinks() -> None:
     assert safe_display_text(linked) == "visible"
 
 
+def queue(project: str, *states: str) -> ManagerQueueView:
+    return ManagerQueueView(
+        project,
+        "idle",
+        tuple(
+            TaskQueueView(f"{project}-{index}", f"{project} task {index}", state, state)
+            for index, state in enumerate(states)
+        ),
+    )
+
+
+def test_prioritized_manager_queues_limits_one_manager_to_twenty_tasks() -> None:
+    managers = (queue("alpha", *("queued" for _ in range(25))),)
+
+    limited = MasterTUI.prioritized_manager_queues(managers)
+
+    assert len(limited[0].tasks) == 20
+    assert [task.id for task in limited[0].tasks] == [f"alpha-{index}" for index in range(20)]
+
+
+def test_prioritized_manager_queues_evenly_allocates_multiple_managers() -> None:
+    managers = (
+        queue("alpha", *("queued" for _ in range(20))),
+        queue("beta", *("queued" for _ in range(20))),
+        queue("gamma", *("queued" for _ in range(20))),
+    )
+
+    limited = MasterTUI.prioritized_manager_queues(managers)
+
+    assert [manager.project for manager in limited] == ["alpha", "beta", "gamma"]
+    assert [len(manager.tasks) for manager in limited] == [7, 7, 6]
+
+
+def test_prioritized_manager_queues_redistributes_unused_capacity() -> None:
+    managers = (
+        queue("alpha", "queued"),
+        queue("beta", *("queued" for _ in range(20))),
+        queue("gamma", *("queued" for _ in range(20))),
+    )
+
+    limited = MasterTUI.prioritized_manager_queues(managers)
+
+    assert [len(manager.tasks) for manager in limited] == [1, 10, 9]
+
+
+def test_prioritized_manager_queues_prefers_active_tasks_when_truncated() -> None:
+    managers = (queue("alpha", *("done" for _ in range(20)), "queued", "started"),)
+
+    limited = MasterTUI.prioritized_manager_queues(managers)
+
+    assert [task.state for task in limited[0].tasks[:2]] == ["started", "queued"]
+    assert len(limited[0].tasks) == 20
+
+
+def test_prioritized_manager_queues_prefers_started_tasks_over_queued() -> None:
+    managers = (queue("alpha", *("queued" for _ in range(20)), "started"),)
+
+    limited = MasterTUI.prioritized_manager_queues(managers)
+
+    assert limited[0].tasks[0].state == "started"
+    assert len(limited[0].tasks) == 20
+
+
+def test_prioritized_manager_queues_keeps_all_tasks_below_capacity() -> None:
+    managers = (queue("alpha", "queued", "done"), queue("beta", "started", "done"))
+
+    limited = MasterTUI.prioritized_manager_queues(managers)
+
+    assert [[task.id for task in manager.tasks] for manager in limited] == [
+        ["alpha-0", "alpha-1"],
+        ["beta-0", "beta-1"],
+    ]
+
+
+def test_prioritized_manager_queues_never_exceeds_twenty_tasks() -> None:
+    managers = tuple(
+        queue(f"project-{index}", *("queued" for _ in range(20))) for index in range(7)
+    )
+
+    limited = MasterTUI.prioritized_manager_queues(managers)
+
+    assert sum(len(manager.tasks) for manager in limited) == 20
+
+
 @pytest.mark.parametrize(
     ("level", "style"),
     [

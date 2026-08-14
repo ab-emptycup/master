@@ -538,8 +538,35 @@ class MasterTUI(App[None]):
             for m in managers
         )
 
+    @staticmethod
+    def prioritized_manager_queues(
+        managers: tuple[ManagerQueueView, ...],
+    ) -> tuple[ManagerQueueView, ...]:
+        limit = 20
+        priority = {"started": 0, "queued": 1, "done": 2, "failed": 3, "cancelled": 3}
+        tasks = [
+            tuple(sorted(manager.tasks, key=lambda task: priority.get(task.state, 2)))
+            for manager in managers
+        ]
+        indices = [index for index, manager_tasks in enumerate(tasks) if manager_tasks]
+        remaining = min(limit, sum(len(manager_tasks) for manager_tasks in tasks))
+        allocations = [0] * len(managers)
+
+        while remaining and indices:
+            share, extra = divmod(remaining, len(indices))
+            for position, index in enumerate(indices):
+                allocation = min(len(tasks[index]) - allocations[index], share + (position < extra))
+                allocations[index] += allocation
+                remaining -= allocation
+            indices = [index for index in indices if allocations[index] < len(tasks[index])]
+
+        return tuple(
+            ManagerQueueView(manager.project, manager.status, tasks[index][: allocations[index]])
+            for index, manager in enumerate(managers)
+        )
+
     def _sync_manager_queues(self) -> None:
-        managers = self.manager_queues()
+        managers = self.prioritized_manager_queues(self.manager_queues())
         selection_changed = self._reconcile_queue_selection(managers)
         structure_changed = self._queue_snapshot is None or managers != self._queue_snapshot
         if structure_changed or selection_changed:
