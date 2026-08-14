@@ -60,6 +60,36 @@ async def stop_task(task: asyncio.Task[None]) -> None:
 
 
 @pytest.mark.asyncio
+async def test_noise_annotation_is_removed_before_voice_draft_display(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class FakeStdout:
+        async def read(self, _: int = -1) -> bytes:
+            return b"(mouse clicking) change the status color\n"
+
+    class FakeProcess:
+        stdout = FakeStdout()
+        returncode = None
+
+        async def wait(self) -> int:
+            return 0
+
+    async def fake_subprocess(*_: object, **__: object) -> FakeProcess:
+        return FakeProcess()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_subprocess)
+    app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
+    events = VoiceCapture(("fake-whisper",)).events()
+    try:
+        await app._handle_voice_event(await anext(events))
+    finally:
+        await events.aclose()
+
+    assert app.voice_draft is not None
+    assert app.voice_draft.text == "change the status color"
+
+
+@pytest.mark.asyncio
 async def test_voice_fragments_route_once_as_one_turn(tmp_path: Path) -> None:
     app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
     app.master_router.route = AsyncMock(  # type: ignore[method-assign]
