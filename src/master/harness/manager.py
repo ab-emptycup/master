@@ -60,6 +60,16 @@ guidance, respond with JSON: {{"status":"needs_manager","question":"specific que
 finish autonomously.
 """
 
+REVIEWER_BASE_PROMPT = """You are an independent code reviewer for project {project}.
+Inspect only the supplied worker branches and worktrees. Do not modify any files, branches, or the
+base checkout. Report concrete findings; approve only work that is ready to integrate.
+"""
+
+INTEGRATOR_BASE_PROMPT = """You are an independent integration agent for project {project}.
+Integrate only approved worker branches into the configured base branch using ancestry-preserving
+merges. Verify the final result. Never bypass review, rewrite history, or modify unrelated work.
+"""
+
 PRIORITY_LABELS = {
     "critical": 99,
     "urgent": 90,
@@ -137,12 +147,16 @@ class ProjectManager:
         manager_model: str | None = None,
         planner_model: str | None = None,
         worker_model: str | None = None,
+        reviewer_model: str | None = None,
+        integrator_model: str | None = None,
     ) -> None:
         self.project = project
         self.registry = registry
         self.manager_model = manager_model
         self.planner_model = planner_model
         self.worker_model = worker_model
+        self.reviewer_model = reviewer_model
+        self.integrator_model = integrator_model
         self.worktrees = worktrees
         self.preferences = preferences
         self.notifications = notifications
@@ -280,6 +294,10 @@ class ProjectManager:
             base = MANAGER_BASE_PROMPT.format(project=self.project.name, path=self.project.path)
         elif role is SessionRole.PLANNER:
             base = PLANNER_BASE_PROMPT.format(project=self.project.name, path=self.project.path)
+        elif role is SessionRole.REVIEWER:
+            base = REVIEWER_BASE_PROMPT.format(project=self.project.name)
+        elif role is SessionRole.INTEGRATOR:
+            base = INTEGRATOR_BASE_PROMPT.format(project=self.project.name)
         else:
             base = WORKER_BASE_PROMPT.format(project=self.project.name)
         return base + self.preferences.prompt(self.project.name, role)
@@ -1448,7 +1466,8 @@ class ProjectManager:
                     artifact.status = WorkerArtifactStatus.AWAITING_REVIEW
                     artifact.updated_at = now_iso()
                     self.registry.persist()
-                    retain_worker = True
+                # Keep the worker available until the independent review gate closes.
+                retain_worker = True
                 return WorkerResult(brief, worktree, output, worker_id=worker.record.id)
             except asyncio.CancelledError:
                 if artifact is not None:
@@ -1551,6 +1570,8 @@ class ProjectManager:
                 continue
             try:
                 await self.worktrees.remove(self.project.path, result.worktree)
+                if result.worker_id:
+                    await self.registry.stop(result.worker_id)
             except RuntimeError as exc:
                 await self.notifications.publish(
                     Notification(
@@ -1695,10 +1716,8 @@ class ProjectManager:
             action.status = RepositoryActionStatus.WAITING_MANAGER
             action.error = str(exc)
             action.updated_at = artifact.updated_at = now_iso()
-            manager = await self.ensure_manager()
-            action.owner_session_record_id = manager.record.id
             self.registry.persist()
-            await self._send_manager(
+            await self._run_rebase_recovery(
                 f"Rebase action {action.id} conflicted in owned worker worktree "
                 f"{worktree.path}. Resolve mechanical conflicts there and continue the rebase. "
                 "If a semantic choice is required, report it without touching the base checkout."
@@ -1742,8 +1761,36 @@ class ProjectManager:
             for artifact in [self._artifact_for_result(result)]
             if artifact is not None
         ]
+        self._set_activity(
+            task.id,
+            "reviewing",
+            reviewing_worker_ids=tuple(
+                result.worker_id for result in results if result.worker_id is not None
+            ),
+        )
+        review = await self._run_reviewer(task, results, review_context)
+        if review.get("review_failure"):
+            return {
+                "completed": False,
+                "needs_input": False,
+                "notification": str(review["notification"]),
+            }
+        if not bool(review.get("approved", review.get("completed", False))):
+            findings = str(
+                review.get("findings") or review.get("notification") or "review rejected"
+            )
+            try:
+                revised = await self._revise_workers(task, results, findings)
+                await self._prepare_worker_artifacts(task, revised)
+            except Exception as exc:
+                return {
+                    "completed": False,
+                    "needs_input": False,
+                    "notification": f"review revision failed: {exc}",
+                }
+            return await self._review_and_integrate(task, revised, review_context)
+
         action = self._repository_action(RepositoryActionKind.INTEGRATE, artifacts)
-        refresh_required = False
         async with self.repositories.lease((self.repository_identity.lock_id,)):
             latest = (
                 await self.worktrees.resolve_ref(self.project.path, artifacts[0].base_ref)
@@ -1753,22 +1800,16 @@ class ProjectManager:
             stale = [artifact for artifact in artifacts if artifact.current_base_sha != latest]
             if stale:
                 action.status = RepositoryActionStatus.CANCELLED
-                action.error = "base advanced immediately before review"
+                action.error = "base advanced before integration; returning to rebase and review"
                 action.updated_at = now_iso()
                 self.registry.persist()
-                refresh_required = True
             else:
-                manager = await self.ensure_manager()
-                action.owner_session_record_id = manager.record.id
-                action.status = RepositoryActionStatus.WAITING_MANAGER
+                self._set_activity(task.id, "integrating")
+                action.status = RepositoryActionStatus.RUNNING
                 action.updated_at = now_iso()
                 self.registry.persist()
-                request = self._review_request(task, results)
-                if review_context:
-                    request = f"{review_context}\n\n{request}"
                 try:
-                    response = await self._send_manager(request)
-                    outcome = self._parse_outcome(response_text(response))
+                    outcome = await self._run_integrator(task, results)
                     if outcome.get("completed"):
                         await self._verify_integrated_artifacts(results)
                         action.status = RepositoryActionStatus.SUCCEEDED
@@ -1779,19 +1820,119 @@ class ProjectManager:
                         action.error = str(
                             outcome.get("notification") or "integration was not completed"
                         )
+                    action.updated_at = now_iso()
+                    self.registry.persist()
+                    return outcome
                 except Exception as exc:
                     action.status = RepositoryActionStatus.FAILED
                     action.error = str(exc)
                     action.updated_at = now_iso()
                     self.registry.persist()
-                    raise
-                action.updated_at = now_iso()
-                self.registry.persist()
-                return outcome
-        if refresh_required:
+                    return {
+                        "completed": False,
+                        "needs_input": False,
+                        "notification": f"integration failed: {exc}",
+                    }
+        if stale:
             await self._prepare_worker_artifacts(task, results)
             return await self._review_and_integrate(task, results, review_context)
         raise RuntimeError("integration preparation failed")
+
+    async def _run_reviewer(
+        self, task: Task, results: list[WorkerResult], review_context: str | None
+    ) -> dict[str, Any]:
+        reviewer: SessionHandle | None = None
+        try:
+            reviewer = await self.registry.start(
+                SessionRole.REVIEWER,
+                self.project.name,
+                self.project.path,
+                self.system_prompt(SessionRole.REVIEWER),
+                task.id,
+                permission_policy="allow",
+            )
+            request = self._review_request(task, results)
+            if review_context:
+                request = f"{review_context}\n\n{request}"
+            response = await self.registry.send(reviewer, request, model=self.reviewer_model)
+            return self._parse_outcome(response_text(response))
+        except Exception as exc:
+            return {
+                "approved": False,
+                "review_failure": True,
+                "notification": f"reviewer failed: {exc}",
+            }
+        finally:
+            if reviewer is not None:
+                await self.registry.stop(reviewer.record.id)
+
+    async def _run_integrator(self, task: Task, results: list[WorkerResult]) -> dict[str, Any]:
+        integrator: SessionHandle | None = None
+        try:
+            integrator = await self.registry.start(
+                SessionRole.INTEGRATOR,
+                self.project.name,
+                self.project.path,
+                self.system_prompt(SessionRole.INTEGRATOR),
+                task.id,
+            )
+            response = await self.registry.send(
+                integrator, self._integration_request(task, results), model=self.integrator_model
+            )
+            return self._parse_outcome(response_text(response))
+        finally:
+            if integrator is not None:
+                await self.registry.stop(integrator.record.id)
+
+    async def _run_rebase_recovery(self, request: str) -> None:
+        integrator: SessionHandle | None = None
+        try:
+            integrator = await self.registry.start(
+                SessionRole.INTEGRATOR,
+                self.project.name,
+                self.project.path,
+                self.system_prompt(SessionRole.INTEGRATOR),
+            )
+            await self.registry.send(integrator, request, model=self.integrator_model)
+        finally:
+            if integrator is not None:
+                await self.registry.stop(integrator.record.id)
+
+    async def _revise_workers(
+        self, task: Task, results: list[WorkerResult], findings: str
+    ) -> list[WorkerResult]:
+        revised: list[WorkerResult] = []
+        for index, result in enumerate(results, 1):
+            artifact = self._artifact_for_result(result)
+            worker_id = artifact.session_record_id if artifact is not None else result.worker_id
+            if not worker_id:
+                raise RuntimeError(
+                    f"no worker session is available to revise {result.worktree.branch}"
+                )
+            worker = self.registry.handles.get(worker_id)
+            if worker is None:
+                raise RuntimeError(f"worker session is unavailable for {result.worktree.branch}")
+            response = await self.registry.send(
+                worker,
+                f"Independent reviewer findings:\n{findings}\n\nRevise the current branch, run "
+                "relevant checks, commit the fix, and return the concise result.",
+                model=self.worker_model,
+            )
+            output = response_text(response)
+            if self._worker_question(output) is not None:
+                raise RuntimeError(
+                    f"worker {index} requested manager guidance during review revision"
+                )
+            if artifact is not None:
+                artifact.head_sha = await self.worktrees.head(result.worktree.path)
+                artifact.status = WorkerArtifactStatus.AWAITING_REVIEW
+                artifact.error = None
+                artifact.updated_at = now_iso()
+            revised.append(
+                WorkerResult(result.brief, result.worktree, output, worker_id=worker.record.id)
+            )
+        self.registry.persist()
+        return revised
 
     async def _verify_integrated_artifacts(self, results: list[WorkerResult]) -> None:
         artifacts = [
@@ -2121,20 +2262,32 @@ Use one worker when parallel branches would overlap or the task is small.
         ]
         return f"""Review the workers for task {task.id}: {task.title}.
 User feedback: {ProjectManager._feedback_prompt(task)}
-Inspect their worktrees and git diffs. Integrate correct changes into the project branch, resolve
-overlap, and run the relevant final checks. Use an ancestry-preserving merge so every worker head
-remains an ancestor of the configured base branch; do not squash or cherry-pick it. If safe, make
-the integration autonomously.
+Inspect their worktrees and git diffs without modifying them or the base checkout.
 
 Worker results:
 {json.dumps(result_data, indent=2)}
 
 Respond with only JSON:
-{{"completed":true,"needs_input":false,"notification":"1-2 sentence compressed outcome",
-"discovered_tasks":[{{"title":"follow-up","description":"why","kind":"investigation",
-"priority":50}}]}}
-Set completed=false when changes are not integrated and verified. Ask for input only for a real user
-decision.
+{{"approved":true,"findings":"","notification":"1-2 sentence compressed outcome"}}
+Set approved=false and include actionable findings when revision is required.
+"""
+
+    @staticmethod
+    def _integration_request(task: Task, results: list[WorkerResult]) -> str:
+        branches = [
+            {"branch": result.worktree.branch, "worktree": str(result.worktree.path)}
+            for result in results
+        ]
+        return f"""Integrate approved worker branches for task {task.id}: {task.title}.
+Use ancestry-preserving merges so every worker head remains an ancestor of the configured base
+branch. Do not squash, cherry-pick, rewrite history, or bypass the review gate. Run final checks.
+
+Approved branches:
+{json.dumps(branches, indent=2)}
+
+Respond with only JSON:
+{{"completed":true,"needs_input":false,"notification":"1-2 sentence compressed outcome"}}
+Set completed=false when integration or verification fails.
 """
 
     @classmethod
@@ -2222,6 +2375,8 @@ class ManagerPool:
         manager_model: str | None = None,
         planner_model: str | None = None,
         worker_model: str | None = None,
+        reviewer_model: str | None = None,
+        integrator_model: str | None = None,
     ) -> None:
         self.registry = registry
         global_workers = asyncio.Semaphore(max_total_workers)
@@ -2239,6 +2394,8 @@ class ManagerPool:
                 manager_model=manager_model,
                 planner_model=planner_model,
                 worker_model=worker_model,
+                reviewer_model=reviewer_model,
+                integrator_model=integrator_model,
             )
             for project in projects
         }
@@ -2250,7 +2407,13 @@ class ManagerPool:
         return {
             (name, role): manager.system_prompt(role)
             for name, manager in self.managers.items()
-            for role in (SessionRole.MANAGER, SessionRole.PLANNER, SessionRole.WORKER)
+            for role in (
+                SessionRole.MANAGER,
+                SessionRole.PLANNER,
+                SessionRole.WORKER,
+                SessionRole.REVIEWER,
+                SessionRole.INTEGRATOR,
+            )
         }
 
     async def bind_restored(self) -> None:

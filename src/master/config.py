@@ -72,6 +72,8 @@ class ModelConfig:
     manager: str | None = None
     planner: str | None = None
     worker: str | None = None
+    reviewer: str | None = None
+    integrator: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,6 +144,8 @@ class MasterConfig:
             manager=model_row.get("manager"),
             planner=model_row.get("planner"),
             worker=model_row.get("worker"),
+            reviewer=model_row.get("reviewer"),
+            integrator=model_row.get("integrator"),
         )
         data_dir = (base / str(settings.get("data_dir", "data"))).resolve()
         return cls(

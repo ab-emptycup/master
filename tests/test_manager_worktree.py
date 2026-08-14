@@ -371,7 +371,7 @@ class PlanningFailureRegistry(FakeRegistry):
 
 class ExecutionFailureRegistry(FakeRegistry):
     async def send(self, handle: SessionHandle, text: str, **_kwargs: object) -> dict[str, Any]:
-        if handle.record.role is SessionRole.MANAGER and "Review the workers" in text:
+        if handle.record.role is SessionRole.INTEGRATOR:
             payload = '{"completed":false,"notification":"verification failed"}'
             return {"parts": [{"type": "text", "text": payload}]}
         return await super().send(handle, text, **_kwargs)
@@ -399,6 +399,29 @@ async def test_project_manager_executes_task_end_to_end(tmp_path: Path) -> None:
     assert registry.state.active_tasks == {}
     assert any(item.message == "integrated and verified" for item in notifications.history)
     assert any(record_id.startswith("worker") for record_id in registry.stopped)
+
+
+@pytest.mark.asyncio
+async def test_project_manager_uses_independent_reviewer_and_integrator(tmp_path: Path) -> None:
+    backlog = Backlog(tmp_path / "backlog.md", "alpha")
+    task = Task.create("Implement feature")
+    backlog.add(task)
+    registry = FakeRegistry()
+    manager = ProjectManager(
+        ProjectConfig("alpha", tmp_path),
+        registry,  # type: ignore[arg-type]
+        WorktreeManager(tmp_path / "worktrees", enabled=False),
+        PreferenceStore(tmp_path / "preferences"),
+        NotificationBus(tmp_path / "notifications.jsonl"),
+        asyncio.Semaphore(2),
+    )
+
+    await manager.execute(task, backlog)
+
+    roles = {record.role for record in registry.state.sessions.values()}
+    assert SessionRole.REVIEWER in roles
+    assert SessionRole.INTEGRATOR in roles
+    assert SessionRole.MANAGER not in roles
 
 
 @pytest.mark.asyncio

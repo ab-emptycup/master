@@ -166,6 +166,8 @@ class MasterApplication:
             manager_model=config.models.manager,
             planner_model=config.models.planner,
             worker_model=config.models.worker,
+            reviewer_model=config.models.reviewer,
+            integrator_model=config.models.integrator,
         )
         self.stop_event = asyncio.Event()
         self.voice: VoiceCapture | None = None
