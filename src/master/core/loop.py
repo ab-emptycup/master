@@ -3274,7 +3274,6 @@ class MasterApplication:
             self.update_voice_draft,
             self.submit_voice_draft,
             self.cancel_voice_draft,
-            self.worker_session_tail,
             self.show_task_updates,
         )
         await tui.run_async()

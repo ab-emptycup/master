@@ -11,7 +11,6 @@ from master.ui.tui import (
     AdaptiveComposer,
     ManagerQueueView,
     MasterTUI,
-    SessionTailView,
     TaskQueueLog,
     TaskQueueView,
     WorkerQueueView,
@@ -288,7 +287,8 @@ async def test_tui_panes_and_prompt_fit_terminal(tmp_path: Path, size: tuple[int
         queue = tui.query_one("#queue-pane").region
         prompt = tui.query_one("#task-input").region
 
-        assert headings == ["STREAM", "QUEUE", "WORKER SESSION TAIL"]
+        assert headings == ["STREAM", "QUEUE"]
+        assert not tui.query("#session-tail")
         assert stream.y == queue.y
         assert stream.bottom == queue.bottom
         assert stream.right == queue.x
@@ -468,117 +468,6 @@ async def test_queue_selection_survives_mutations_and_clears_when_empty(tmp_path
         tasks.clear()
         tui._sync_manager_queues()
         assert tui._selected_task is None
-        assert tui._selected_worker_id is None
-
-
-@pytest.mark.asyncio
-async def test_session_tail_tracks_selected_worker_and_refreshes(tmp_path: Path) -> None:
-    notifications = NotificationBus(tmp_path / "notifications.jsonl")
-
-    async def ignore(_: object) -> None:
-        pass
-
-    workers = {
-        "one": WorkerQueueView("worker-one", "worker one", "busy", 10),
-        "two": WorkerQueueView("worker-two", "worker two", "idle", 20),
-    }
-    output = {"worker-one": SessionTailView("busy", "worker: first update")}
-
-    async def tail(worker_id: str) -> SessionTailView:
-        return output.get(worker_id, SessionTailView("empty"))
-
-    def queues() -> tuple[ManagerQueueView, ...]:
-        tasks = tuple(
-            TaskQueueView(key, f"Task {key}", "started", "workers 1/1", workers=(worker,))
-            for key, worker in workers.items()
-        )
-        return (ManagerQueueView("master", "workers", tasks),)
-
-    tui = MasterTUI(
-        notifications,
-        ignore,
-        ignore,
-        lambda: False,
-        lambda: None,
-        queues,
-        session_tail=tail,
-    )
-
-    async with tui.run_test(size=(100, 30)) as pilot:
-        await pilot.pause()
-        rendered = "\n".join(line.text for line in tui.query_one("#session-tail", RichLog).lines)
-        assert "Task one  busy" in rendered
-        assert "worker: first update" in rendered
-
-        tui.move_queue_selection(1)
-        await pilot.pause()
-        rendered = "\n".join(line.text for line in tui.query_one("#session-tail", RichLog).lines)
-        assert "Task two  empty" in rendered
-        assert "No session output yet." in rendered
-
-        output["worker-two"] = SessionTailView("completed", "worker: finished")
-        tui._session_tail_loaded_at = 0
-        tui._sync_session_tail()
-        await pilot.pause()
-        rendered = "\n".join(line.text for line in tui.query_one("#session-tail", RichLog).lines)
-        assert "Task two  completed" in rendered
-        assert "worker: finished" in rendered
-
-        workers["two"] = WorkerQueueView("worker-three", "retry", "failed", 0)
-        tui._sync_manager_queues()
-        await pilot.pause()
-        assert tui._selected_worker_id == "worker-three"
-        rendered = "\n".join(line.text for line in tui.query_one("#session-tail", RichLog).lines)
-        assert "No session output yet." in rendered
-
-        output["worker-four"] = SessionTailView("busy", "worker: retrying")
-        workers["two"] = WorkerQueueView("worker-four", "retry", "busy", 5)
-        tui._sync_manager_queues()
-        await pilot.pause()
-        assert tui._selected_worker_id == "worker-four"
-        rendered = "\n".join(line.text for line in tui.query_one("#session-tail", RichLog).lines)
-        assert "worker: retrying" in rendered
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("state", "message"),
-    [
-        ("loading", "Loading session output..."),
-        ("unavailable", "Session output is unavailable."),
-        ("failed", "Worker session failed."),
-    ],
-)
-async def test_session_tail_renders_non_content_states(
-    tmp_path: Path, state: str, message: str
-) -> None:
-    notifications = NotificationBus(tmp_path / "notifications.jsonl")
-
-    async def ignore(_: object) -> None:
-        pass
-
-    async def tail(_: str) -> SessionTailView:
-        return SessionTailView(state)
-
-    worker = WorkerQueueView("worker", "assignment", state, 0)
-    task = TaskQueueView("task", "Selected task", "started", state, workers=(worker,))
-    queues = (ManagerQueueView("master", "workers", (task,)),)
-    tui = MasterTUI(
-        notifications,
-        ignore,
-        ignore,
-        lambda: False,
-        lambda: None,
-        lambda: queues,
-        session_tail=tail,
-    )
-
-    async with tui.run_test(size=(100, 30)) as pilot:
-        await pilot.pause()
-        rendered = "\n".join(line.text for line in tui.query_one("#session-tail", RichLog).lines)
-
-        assert f"Selected task  {state}" in rendered
-        assert message in rendered
 
 
 @pytest.mark.asyncio
