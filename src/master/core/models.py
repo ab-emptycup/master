@@ -61,6 +61,8 @@ class SessionRole(StrEnum):
     MANAGER = "manager"
     PLANNER = "planner"
     WORKER = "worker"
+    REVIEWER = "reviewer"
+    INTEGRATOR = "integrator"
 
 
 class SessionStatus(StrEnum):
