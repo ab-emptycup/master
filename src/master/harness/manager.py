@@ -120,6 +120,7 @@ class ScheduleDecision:
 class TaskActivity:
     phase: str = "planning"
     planned_workers: int = 0
+    reviewing_worker_ids: tuple[str, ...] = ()
 
 
 class ProjectManager:
@@ -167,6 +168,9 @@ class ProjectManager:
                 task_id: TaskActivity(
                     phase=str(row.get("phase", "planning")),
                     planned_workers=max(0, int(row.get("planned_workers", 0))),
+                    reviewing_worker_ids=tuple(
+                        str(worker_id) for worker_id in row.get("reviewing_worker_ids", [])
+                    ),
                 )
                 for task_id, row in persisted.task_phases.items()
             }
@@ -183,6 +187,8 @@ class ProjectManager:
             return "idle"
         if len(self._task_activity) == 1:
             return next(iter(self._task_activity.values())).phase
+        if any(activity.phase == "reviewing" for activity in self._task_activity.values()):
+            return "reviewing"
         return f"{len(self._task_activity)} active"
 
     @property
@@ -208,11 +214,24 @@ class ProjectManager:
         record = self.registry.state.planning_record(self.project.name, task_id)
         return len(record.briefs) if record is not None else 0
 
-    def _set_activity(self, task_id: str, phase: str, planned_workers: int | None = None) -> None:
+    def review_worker_ids(self, task_id: str) -> tuple[str, ...]:
+        activity = self._task_activity.get(task_id)
+        if activity is None or activity.phase != "reviewing":
+            return ()
+        return activity.reviewing_worker_ids
+
+    def _set_activity(
+        self,
+        task_id: str,
+        phase: str,
+        planned_workers: int | None = None,
+        reviewing_worker_ids: tuple[str, ...] = (),
+    ) -> None:
         activity = self._task_activity.setdefault(task_id, TaskActivity())
         activity.phase = phase
         if planned_workers is not None:
             activity.planned_workers = planned_workers
+        activity.reviewing_worker_ids = reviewing_worker_ids if phase == "reviewing" else ()
         self._persist_activity()
 
     def _remove_activity(self, task_id: str) -> None:
@@ -245,6 +264,7 @@ class ProjectManager:
                 task_id: {
                     "phase": activity.phase,
                     "planned_workers": activity.planned_workers,
+                    "reviewing_worker_ids": list(activity.reviewing_worker_ids),
                 }
                 for task_id, activity in self._task_activity.items()
             },
@@ -569,7 +589,13 @@ class ProjectManager:
                 results = await self._retained_results(task)
                 if not results:
                     continue
-                self._set_activity(task.id, "reviewing")
+                self._set_activity(
+                    task.id,
+                    "reviewing",
+                    reviewing_worker_ids=tuple(
+                        result.worker_id for result in results if result.worker_id is not None
+                    ),
+                )
                 try:
                     await self._prepare_worker_artifacts(task, results)
                     outcome = await self._review_and_integrate(
@@ -972,7 +998,13 @@ class ProjectManager:
                     }
                 else:
                     await self._prepare_worker_artifacts(task, results)
-                    self._set_activity(task.id, "reviewing")
+                    self._set_activity(
+                        task.id,
+                        "reviewing",
+                        reviewing_worker_ids=tuple(
+                            result.worker_id for result in results if result.worker_id is not None
+                        ),
+                    )
                     outcome = await self._review_and_integrate(task, results)
                 await self._apply_outcome(task, backlog, outcome, results)
             except asyncio.CancelledError:
@@ -1166,7 +1198,13 @@ class ProjectManager:
                     }
                 else:
                     await self._prepare_worker_artifacts(task, results)
-                    self._set_activity(task.id, "reviewing")
+                    self._set_activity(
+                        task.id,
+                        "reviewing",
+                        reviewing_worker_ids=tuple(
+                            result.worker_id for result in results if result.worker_id is not None
+                        ),
+                    )
                     outcome = await self._review_and_integrate(task, results)
                 await self._apply_outcome(task, backlog, outcome, results)
                 return
@@ -1178,7 +1216,13 @@ class ProjectManager:
                 for result in results
             ]
             await self._prepare_worker_artifacts(task, results)
-            self._set_activity(task.id, "reviewing")
+            self._set_activity(
+                task.id,
+                "reviewing",
+                reviewing_worker_ids=tuple(
+                    result.worker_id for result in results if result.worker_id is not None
+                ),
+            )
             outcome = await self._review_and_integrate(
                 task,
                 results,
