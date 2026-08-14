@@ -67,7 +67,8 @@ base_branch = "main"
 If `base_branch` is omitted, Master resolves and pins the base checkout's symbolic branch at startup.
 Configured values must be valid local branch names and must resolve to a commit. Task lifecycle and
 worker progress events are hidden from the main stream by default; `show_task_updates = true` changes
-that initial preference.
+that initial preference. Restart a running Master process after changing `[[projects]]`; project
+managers are created from configuration at startup.
 
 ## Run
 

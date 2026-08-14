@@ -12,6 +12,7 @@ from master.core.status import StatusService
 from master.harness.acp import OpenCodeClient
 from master.harness.router import (
     MASTER_PROMPT_VERSION,
+    MASTER_SYSTEM_PROMPT,
     MASTER_TOOL_POLICY_VERSION,
     MasterIntent,
     MasterLLMRouter,
@@ -151,6 +152,11 @@ def router(tmp_path: Path, registry: FakeRegistry | None = None) -> MasterLLMRou
         registry or FakeRegistry(),  # type: ignore[arg-type]
         data_dir=tmp_path / "data",
     )
+
+
+def test_master_prompt_routes_managed_project_configuration_to_master() -> None:
+    assert "managed projects" in MASTER_SYSTEM_PROMPT
+    assert "task routes for the master project" in MASTER_SYSTEM_PROMPT
 
 
 @pytest.mark.asyncio

@@ -16,7 +16,7 @@ from master.harness.acp import response_text
 from master.harness.session import PermissionPolicy, SessionHandle, SessionRegistry
 
 MASTER_PROJECT = "__master__"
-MASTER_PROMPT_VERSION = 1
+MASTER_PROMPT_VERSION = 2
 MASTER_TOOL_POLICY_VERSION = 2
 MASTER_SYSTEM_PROMPT = """You are the Master intelligence for an agent orchestrator.
 Use the authoritative runtime snapshot and read/search tools when useful. Tools are read-only and
@@ -24,7 +24,8 @@ restricted to configured project/data roots. Never modify files, schedule worker
 action happened. Return one complete decision matching the supplied JSON schema. Use top-level
 answer for orchestration, status, and general questions. Use project_message only for reasoning a
 project manager should handle. Preserve user intent without inventing requirements. Natural-language
-destructive requests become control routes and require Python confirmation.
+destructive requests become control routes and require Python confirmation. Treat requests to add or
+configure managed projects, including master.toml, as task routes for the master project.
 """
 
 
