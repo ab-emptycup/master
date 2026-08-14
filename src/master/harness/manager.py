@@ -1770,6 +1770,10 @@ class ProjectManager:
                     response = await self._send_manager(request)
                     outcome = self._parse_outcome(response_text(response))
                     if outcome.get("completed"):
+                        action.status = RepositoryActionStatus.RUNNING
+                        action.updated_at = now_iso()
+                        self.registry.persist()
+                        await self._fast_forward_artifacts(artifacts)
                         await self._verify_integrated_artifacts(results)
                         action.status = RepositoryActionStatus.SUCCEEDED
                         action.result = {"base_sha": (await self._resolve_base())[1]}
@@ -1780,18 +1784,38 @@ class ProjectManager:
                             outcome.get("notification") or "integration was not completed"
                         )
                 except Exception as exc:
-                    action.status = RepositoryActionStatus.FAILED
-                    action.error = str(exc)
-                    action.updated_at = now_iso()
-                    self.registry.persist()
-                    raise
+                    if str(exc) == "base advanced; rebase and review are required":
+                        action.status = RepositoryActionStatus.CANCELLED
+                        action.error = str(exc)
+                        action.updated_at = now_iso()
+                        self.registry.persist()
+                        refresh_required = True
+                    else:
+                        action.status = RepositoryActionStatus.FAILED
+                        action.error = str(exc)
+                        action.updated_at = now_iso()
+                        self.registry.persist()
+                        raise
                 action.updated_at = now_iso()
                 self.registry.persist()
-                return outcome
+                if not refresh_required:
+                    return outcome
         if refresh_required:
             await self._prepare_worker_artifacts(task, results)
             return await self._review_and_integrate(task, results, review_context)
         raise RuntimeError("integration preparation failed")
+
+    async def _fast_forward_artifacts(self, artifacts: list[WorkerArtifact]) -> None:
+        for artifact in {artifact.id: artifact for artifact in artifacts}.values():
+            head = artifact.head_sha or await self.worktrees.resolve_ref(
+                self.project.path, f"refs/heads/{artifact.branch}"
+            )
+            await self.worktrees.fast_forward(
+                self.project.path,
+                artifact.base_ref,
+                artifact.current_base_sha,
+                head,
+            )
 
     async def _verify_integrated_artifacts(self, results: list[WorkerResult]) -> None:
         artifacts = [
@@ -2121,10 +2145,9 @@ Use one worker when parallel branches would overlap or the task is small.
         ]
         return f"""Review the workers for task {task.id}: {task.title}.
 User feedback: {ProjectManager._feedback_prompt(task)}
-Inspect their worktrees and git diffs. Integrate correct changes into the project branch, resolve
-overlap, and run the relevant final checks. Use an ancestry-preserving merge so every worker head
-remains an ancestor of the configured base branch; do not squash or cherry-pick it. If safe, make
-the integration autonomously.
+Inspect their worktrees and git diffs. Resolve any concerns in the worker worktrees and run the
+relevant final checks. Do not modify the project base checkout or integrate branches; the
+orchestrator fast-forwards approved worker commits after your review.
 
 Worker results:
 {json.dumps(result_data, indent=2)}
@@ -2133,8 +2156,8 @@ Respond with only JSON:
 {{"completed":true,"needs_input":false,"notification":"1-2 sentence compressed outcome",
 "discovered_tasks":[{{"title":"follow-up","description":"why","kind":"investigation",
 "priority":50}}]}}
-Set completed=false when changes are not integrated and verified. Ask for input only for a real user
-decision.
+Set completed=true only when all worker commits are approved for fast-forward integration. Ask for
+input only for a real user decision.
 """
 
     @classmethod

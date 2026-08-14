@@ -80,6 +80,65 @@ async def test_worktree_manager_cleans_branch_without_worktree(tmp_path: Path) -
     assert not branches.stdout.strip()
 
 
+@pytest.mark.asyncio
+async def test_worktree_manager_fast_forwards_reviewed_worker_head(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init")
+    git(repo, "config", "user.email", "test@example.com")
+    git(repo, "config", "user.name", "Test")
+    (repo / "README.md").write_text("base\n", encoding="utf-8")
+    git(repo, "add", "README.md")
+    git(repo, "commit", "-m", "base")
+    manager = WorktreeManager(tmp_path / "worktrees")
+    base_ref, base = await manager.resolve_base(repo)
+    worktree = await manager.create("alpha", repo, "task-1", 1, base)
+    (worktree.path / "worker.txt").write_text("worker\n", encoding="utf-8")
+    git(worktree.path, "add", "worker.txt")
+    git(worktree.path, "commit", "-m", "worker change")
+    worker_head = await manager.head(worktree.path)
+
+    await manager.fast_forward(repo, base_ref, base, worker_head)
+
+    assert await manager.head(repo) == worker_head
+    parents = subprocess.run(
+        ["git", "rev-list", "--parents", "-n", "1", "HEAD"],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.split()
+    assert len(parents) == 2
+
+
+@pytest.mark.asyncio
+async def test_worktree_manager_rejects_fast_forward_after_base_advances(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init")
+    git(repo, "config", "user.email", "test@example.com")
+    git(repo, "config", "user.name", "Test")
+    (repo / "README.md").write_text("base\n", encoding="utf-8")
+    git(repo, "add", "README.md")
+    git(repo, "commit", "-m", "base")
+    manager = WorktreeManager(tmp_path / "worktrees")
+    base_ref, base = await manager.resolve_base(repo)
+    worktree = await manager.create("alpha", repo, "task-1", 1, base)
+    (worktree.path / "worker.txt").write_text("worker\n", encoding="utf-8")
+    git(worktree.path, "add", "worker.txt")
+    git(worktree.path, "commit", "-m", "worker change")
+    worker_head = await manager.head(worktree.path)
+    (repo / "base.txt").write_text("advanced\n", encoding="utf-8")
+    git(repo, "add", "base.txt")
+    git(repo, "commit", "-m", "base advance")
+    advanced_base = await manager.head(repo)
+
+    with pytest.raises(RuntimeError, match="base advanced; rebase and review are required"):
+        await manager.fast_forward(repo, base_ref, base, worker_head)
+
+    assert await manager.head(repo) == advanced_base
+
+
 def test_manager_parses_structured_plan_and_outcome() -> None:
     task = Task.create("Feature", "Details")
     plan = ProjectManager._parse_plan(
@@ -298,11 +357,25 @@ class FakeIsolatedWorktrees:
     async def is_ancestor(self, *_: object) -> bool:
         return True
 
+    async def fast_forward(self, *_: object) -> None:
+        pass
+
     async def safe_remove(self, *_: object) -> None:
         pass
 
     async def remove(self, _: Path, __: Worktree) -> None:
         pass
+
+
+class AdvancingBaseWorktrees(FakeIsolatedWorktrees):
+    def __init__(self, root: Path) -> None:
+        super().__init__(root)
+        self.fast_forward_calls = 0
+
+    async def fast_forward(self, *_: object) -> None:
+        self.fast_forward_calls += 1
+        if self.fast_forward_calls == 1:
+            raise RuntimeError("base advanced; rebase and review are required")
 
 
 class EscalatingRegistry(FakeRegistry):
@@ -461,6 +534,33 @@ async def test_project_manager_runs_independent_tasks_concurrently(tmp_path: Pat
     assert backlog.get(first.id).state is TaskState.DONE
     assert backlog.get(second.id).state is TaskState.DONE
     assert registry.state.active_tasks == {}
+
+
+@pytest.mark.asyncio
+async def test_project_manager_rebases_and_rechecks_after_base_advances(tmp_path: Path) -> None:
+    backlog = Backlog(tmp_path / "backlog.md", "alpha")
+    task = Task.create("Implement feature")
+    backlog.add(task)
+    registry = FakeRegistry()
+    worktrees = AdvancingBaseWorktrees(tmp_path / "worktrees")
+    manager = ProjectManager(
+        ProjectConfig("alpha", tmp_path),
+        registry,  # type: ignore[arg-type]
+        worktrees,  # type: ignore[arg-type]
+        PreferenceStore(tmp_path / "preferences"),
+        NotificationBus(tmp_path / "notifications.jsonl"),
+        asyncio.Semaphore(2),
+    )
+
+    await manager.execute(task, backlog)
+
+    assert backlog.get(task.id).state is TaskState.DONE
+    assert worktrees.fast_forward_calls == 2
+    assert any(
+        action.status.value == "cancelled"
+        and action.error == "base advanced; rebase and review are required"
+        for action in registry.state.repository_actions.values()
+    )
 
 
 @pytest.mark.asyncio
