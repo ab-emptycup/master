@@ -145,7 +145,7 @@ class MasterApplication:
         )
         self._master_context_hooks: list[Callable[[], dict[str, object]]] = []
         self.worktrees = WorktreeManager(
-            config.data_dir / "state" / "worktrees", config.use_worktrees
+            config.root / "projects", config.use_worktrees
         )
         self.repositories = RepositoryCoordinator()
         self.status = StatusService(
