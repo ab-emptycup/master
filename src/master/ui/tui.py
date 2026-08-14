@@ -640,14 +640,6 @@ class MasterTUI(App[None]):
             for task in manager.tasks:
                 status = task.activity
                 state_style = lifecycle_style(status, task.state)
-                if (
-                    task.state not in {"done", "failed"}
-                    and task.workers
-                    and task.workers[0].state in {"starting", "idle", "busy"}
-                ):
-                    worker = task.workers[0]
-                    status = f"{worker.state}{' stale' if worker.stale else ''}"
-                    state_style = "bold #d08770" if worker.stale else lifecycle_style(worker.state)
                 selected = (manager.project, task.id) == self._selected_task
                 if selected:
                     selected_line = len(log.lines)

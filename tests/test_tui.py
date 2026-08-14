@@ -429,7 +429,7 @@ async def test_tui_excludes_acknowledged_and_forwarded_feedback_from_task_queue(
 
 
 @pytest.mark.asyncio
-async def test_tui_shows_active_worker_status_on_task_line_and_refreshes(
+async def test_tui_hides_active_worker_detail_and_preserves_task_activity(
     tmp_path: Path,
 ) -> None:
     notifications = NotificationBus(tmp_path / "notifications.jsonl")
@@ -456,15 +456,15 @@ async def test_tui_shows_active_worker_status_on_task_line_and_refreshes(
 
     async with tui.run_test(size=(100, 30)):
         rendered = "\n".join(line.text for line in tui.query_one("#task-queues", RichLog).lines)
-        assert "Inspect progress  busy" in rendered
-        assert "workers 1/1" not in rendered
+        assert "Inspect progress  workers 1/1" in rendered
+        assert "busy" not in rendered
         assert "worker:1" not in rendered
 
         worker_status.update(state="idle", stale=True)
         tui._sync_manager_queues()
         rendered = "\n".join(line.text for line in tui.query_one("#task-queues", RichLog).lines)
-        assert "Inspect progress  idle stale" in rendered
-        assert "Inspect progress  busy" not in rendered
+        assert "Inspect progress  workers 1/1" in rendered
+        assert "idle stale" not in rendered
 
 
 @pytest.mark.asyncio
