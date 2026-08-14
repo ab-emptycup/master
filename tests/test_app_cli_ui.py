@@ -2236,6 +2236,9 @@ def test_voice_capture_default_silence_timeout() -> None:
         "[Start speaking]",
         "(speaking in a foreign language)",
         "(speaking Spanish)",
+        "mouse clicking",
+        "crowd cheering",
+        "baby crying",
         "umm... uh",
         "你好，这是一个测试",
         "Привет, это тест",
@@ -2257,9 +2260,14 @@ def test_voice_normalizes_spoken_transcript() -> None:
     ("raw", "expected"),
     [
         ("(background noise) fix the TUI", "fix the TUI"),
+        ("(mouse clicking) fix the TUI", "fix the TUI"),
+        ("[crowd cheering] fix the TUI", "fix the TUI"),
+        ("(baby crying) fix the TUI", "fix the TUI"),
         ("[music] please add a status line", "please add a status line"),
         ("[Start speaking] Clear the Master's Stream", "Clear the Master's Stream"),
         ("Please support José's project", "Please support José's project"),
+        ("mouse", "mouse"),
+        ("support (mouse) input", "support (mouse) input"),
     ],
 )
 def test_voice_keeps_actionable_speech_around_noise(raw: str, expected: str) -> None:

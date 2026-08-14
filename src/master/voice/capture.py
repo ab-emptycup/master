@@ -80,6 +80,7 @@ NOISE_WORDS = {
     "water",
     "whistling",
 }
+NOISE_PHRASES = {"baby crying", "crowd cheering", "mouse clicking"}
 NOISE_WORD_FORMS = {
     "chattered": "chatter",
     "chattering": "chatter",
@@ -336,10 +337,13 @@ def _strip_noise_annotation(match: re.Match[str]) -> str:
 
 
 def _is_noise_label(text: str) -> bool:
-    words = {
+    normalized = [
         NOISE_WORD_FORMS.get(word, word)
         for word in re.findall(r"[a-z]+", text.casefold().replace("_", " "))
-    }
+    ]
+    if " ".join(normalized) in NOISE_PHRASES:
+        return True
+    words = set(normalized)
     if words & LANGUAGE_WORDS and words <= LANGUAGE_WORDS | {"in", "speaking", "language", "a"}:
         return True
     return bool(words & NOISE_ANCHORS) and words <= NOISE_WORDS
