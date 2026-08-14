@@ -34,7 +34,7 @@ class PlannerRegistry:
         self.two_planners = asyncio.Event()
         self.release = asyncio.Event()
         self.manager_responded = asyncio.Event()
-        self.planner_allow_tools: list[bool] = []
+        self.planner_policies: list[object] = []
         self.planner_prompts: list[str] = []
         self.planner_failures = 0
         self._count = 0
@@ -51,11 +51,11 @@ class PlannerRegistry:
         task_id: str | None = None,
         branch: str | None = None,
         *,
-        allow_tools: bool = True,
+        permission_policy: object = "allow",
     ) -> SessionHandle:
         self._count += 1
         if role is SessionRole.PLANNER:
-            self.planner_allow_tools.append(allow_tools)
+            self.planner_policies.append(permission_policy)
         identifier = f"{role.value}-{self._count}"
         record = SessionRecord(
             identifier,
@@ -74,7 +74,7 @@ class PlannerRegistry:
         self.state.sessions[identifier] = record
         return handle
 
-    async def send(self, handle: SessionHandle, text: str) -> dict[str, Any]:
+    async def send(self, handle: SessionHandle, text: str, **_kwargs: object) -> dict[str, Any]:
         if handle.record.role is SessionRole.PLANNER:
             self.planner_prompts.append(text)
             self.active_planners += 1
@@ -128,7 +128,7 @@ async def test_task_planners_overlap_without_blocking_project_manager(tmp_path: 
     assert decision.action is ScheduleAction.QUEUE
     assert registry.manager_responded.is_set()
     assert registry.max_active_planners == 2
-    assert registry.planner_allow_tools == [False, False]
+    assert registry.planner_policies == ["deny", "deny"]
     prompts = "\n".join(registry.planner_prompts)
     assert "First task" in prompts
     assert "Second task" in prompts

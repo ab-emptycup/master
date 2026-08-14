@@ -47,6 +47,42 @@ def test_project_worker_limit_defaults_to_four(tmp_path: Path) -> None:
     assert config.project("alpha").max_workers == 4
 
 
+def test_task_update_visibility_defaults_off_and_can_be_configured(tmp_path: Path) -> None:
+    default = MasterConfig.load(write_config(tmp_path / "default.toml", tmp_path))
+    enabled = MasterConfig.load(
+        write_config(tmp_path / "enabled.toml", tmp_path, "show_task_updates = true")
+    )
+
+    assert default.show_task_updates is False
+    assert enabled.show_task_updates is True
+
+
+@pytest.mark.parametrize(
+    ("configured", "expected"),
+    [("main", "refs/heads/main"), ("refs/heads/release/v1", "refs/heads/release/v1")],
+)
+def test_project_base_branch_is_normalized(
+    tmp_path: Path, configured: str, expected: str
+) -> None:
+    path = write_config(tmp_path / "master.toml", tmp_path)
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write(f'base_branch = "{configured}"\n')
+
+    assert MasterConfig.load(path).project("alpha").base_branch == expected
+
+
+@pytest.mark.parametrize(
+    "configured", ["", "HEAD", "refs/tags/v1", "bad..branch", "bad branch"]
+)
+def test_project_base_branch_rejects_invalid_refs(tmp_path: Path, configured: str) -> None:
+    path = write_config(tmp_path / "master.toml", tmp_path)
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write(f'base_branch = "{configured}"\n')
+
+    with pytest.raises(ValueError, match="invalid project base_branch"):
+        MasterConfig.load(path)
+
+
 def test_config_requires_projects(tmp_path: Path) -> None:
     path = tmp_path / "master.toml"
     path.write_text("[master]\ndata_dir = 'data'\n", encoding="utf-8")

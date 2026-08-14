@@ -5,7 +5,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import TextIO
 
-from master.core.models import Notification, NotificationLevel
+from master.core.models import Notification, NotificationCategory, NotificationLevel
 
 TaskTitleLookup = Callable[[str, str], str | None]
 
@@ -36,19 +36,6 @@ TASK_UPDATES = (
     ),
 )
 
-INTERNAL_EVENT = re.compile(
-    r"^(?:"
-    r"orchestrator started|"
-    r"manager (?:started|acknowledged|accepted|queued|requested|parallelized|prioritized|"
-    r"scheduling failed|task discovery|task.+was not persisted)|"
-    r"worker:\d+ (?:started|completed)|"
-    r"reconnected \d+ worker sessions?|"
-    r"recovered \d+ retained worker branches?|"
-    r"forwarded \d+ feedback items? to workers for \S+|"
-    r"worktree (?:isolation unavailable|retained)|"
-    r"stashed dirty base changes"
-    r")"
-)
 INTERNAL_REFERENCE = re.compile(
     r"\b(?P<label>branch|worktree)\s+(?:\S*[/\\]\S*|[0-9a-f]{7,40})",
     re.IGNORECASE,
@@ -64,7 +51,22 @@ def _task_message(message: str, task_id: str) -> str:
 def present_notification(
     notification: Notification,
     task_title_lookup: TaskTitleLookup | None = None,
+    show_task_updates: bool = False,
 ) -> StreamPresentation | None:
+    if notification.category is NotificationCategory.INTERNAL_DIAGNOSTIC:
+        return None
+    if notification.category in {
+        NotificationCategory.REPOSITORY_STATE,
+        NotificationCategory.RECOVERY,
+        NotificationCategory.SYSTEM_LIFECYCLE,
+    }:
+        return None
+    if (
+        notification.category
+        in {NotificationCategory.TASK_LIFECYCLE, NotificationCategory.WORKER_PROGRESS}
+        and not show_task_updates
+    ):
+        return None
     if notification.use_theme_foreground:
         return StreamPresentation(notification.message)
 
@@ -78,9 +80,6 @@ def present_notification(
             title = task_title_lookup(notification.project, task_id)
         return StreamPresentation(status, title or task_id)
 
-    if INTERNAL_EVENT.match(notification.message):
-        return None
-
     if (
         notification.project != "master"
         and notification.context_id is None
@@ -91,6 +90,8 @@ def present_notification(
         if title:
             status = "completed" if notification.level is NotificationLevel.SUCCESS else "failed"
             return StreamPresentation(status, title)
+        if notification.category is NotificationCategory.FAILURE:
+            return StreamPresentation(notification.message)
         return None
 
     if notification.context_id and notification.project != "master":
@@ -111,6 +112,10 @@ def present_notification(
         if notification.context_id in notification.message or INTERNAL_REFERENCE.search(
             notification.message
         ):
+            if notification.category is NotificationCategory.FAILURE:
+                return StreamPresentation(
+                    _task_message(notification.message, notification.context_id)
+                )
             return None
 
     return StreamPresentation(notification.message)
@@ -121,16 +126,19 @@ class StreamRenderer:
         self,
         output: TextIO,
         task_title_lookup: TaskTitleLookup | None = None,
+        show_task_updates: bool | Callable[[], bool] = False,
     ) -> None:
         self.output = output
         self.task_title_lookup = task_title_lookup
+        self.show_task_updates = show_task_updates
 
     @staticmethod
     def format(
         notification: Notification,
         task_title_lookup: TaskTitleLookup | None = None,
+        show_task_updates: bool = False,
     ) -> str | None:
-        presentation = present_notification(notification, task_title_lookup)
+        presentation = present_notification(notification, task_title_lookup, show_task_updates)
         if presentation is None:
             return None
         if notification.use_theme_foreground:
@@ -140,8 +148,13 @@ class StreamRenderer:
         return presentation.message
 
     def render(self, notifications: Iterable[Notification]) -> None:
+        show_task_updates = (
+            self.show_task_updates()
+            if callable(self.show_task_updates)
+            else self.show_task_updates
+        )
         for notification in notifications:
-            rendered = self.format(notification, self.task_title_lookup)
+            rendered = self.format(notification, self.task_title_lookup, show_task_updates)
             if rendered is not None:
                 self.output.write(rendered + "\n")
         self.output.flush()

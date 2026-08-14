@@ -136,8 +136,12 @@ def test_project_learner_selects_scope(tmp_path: Path) -> None:
 
 def test_meta_learner_records_machine_and_human_formats(tmp_path: Path) -> None:
     learner = MetaLearner(tmp_path)
-    learner.record("notify less", "nudge")
+    learner.record("notify less", "nudge", effect_id="effect-1")
+    learner.record("notify less", "nudge", effect_id="effect-1")
 
-    row = json.loads(learner.log_path.read_text(encoding="utf-8"))
+    rows = learner.log_path.read_text(encoding="utf-8").splitlines()
+    row = json.loads(rows[0])
+    assert len(rows) == 1
     assert row["category"] == "nudge"
+    assert row["effect_id"] == "effect-1"
     assert "notify less" in learner.prompt()

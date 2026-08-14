@@ -4,9 +4,10 @@ import asyncio
 import json
 from collections import deque
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 
-from master.core.models import Notification
+from master.core.models import Notification, now_iso
 
 
 class NotificationBus:
@@ -15,12 +16,15 @@ class NotificationBus:
         history_path: Path,
         history_limit: int = 500,
         on_change: Callable[[Notification | None], None] | None = None,
+        hidden_before: str | None = None,
     ) -> None:
         self._queue: asyncio.Queue[Notification] = asyncio.Queue()
         self._history: deque[Notification] = deque(maxlen=history_limit)
         self._ids: set[str] = set()
         self._pending: dict[str, Notification] = {}
+        self._pending_state_authoritative = False
         self._history_revision = 0
+        self._hidden_before = hidden_before
         self.history_path = history_path
         self.on_change = on_change
         self._restore_history()
@@ -56,18 +60,22 @@ class NotificationBus:
     async def publish(self, notification: Notification) -> None:
         if notification.id in self._ids:
             return
-        previous_pending = self._pending.get(notification.id)
         if notification.needs_input:
-            self._pending[notification.id] = notification
+            notification.pending_id = notification.pending_id or notification.id
+            notification.pending_revision = notification.pending_revision or 1
+        pending_key = notification.pending_id or notification.id
+        previous_pending = self._pending.get(pending_key)
+        if notification.needs_input:
+            self._pending[pending_key] = notification
         try:
             if self.on_change is not None:
                 self.on_change(notification)
         except Exception:
             if notification.needs_input:
                 if previous_pending is None:
-                    self._pending.pop(notification.id, None)
+                    self._pending.pop(pending_key, None)
                 else:
-                    self._pending[notification.id] = previous_pending
+                    self._pending[pending_key] = previous_pending
             raise
         self._append_history(notification)
         await self._queue.put(notification)
@@ -85,11 +93,11 @@ class NotificationBus:
             await self.publish(notification)
             return
         for duplicate in matches[:-1]:
-            self._pending.pop(duplicate.id, None)
-        notification.id = existing.id
-        self._pending[existing.id] = notification
-        if self.on_change is not None:
-            self.on_change(notification)
+            self._pending.pop(duplicate.pending_id or duplicate.id, None)
+        notification.pending_id = existing.pending_id or existing.id
+        notification.pending_revision = (existing.pending_revision or 1) + 1
+        notification.supersedes_notification_id = existing.id
+        await self.publish(notification)
 
     async def next_batch(self, window: float) -> list[Notification]:
         first = await self._queue.get()
@@ -109,17 +117,45 @@ class NotificationBus:
 
     def resolve(self, notification_id: str) -> Notification | None:
         notification = self._pending.pop(notification_id, None)
+        if notification is None:
+            key = next(
+                (
+                    pending_id
+                    for pending_id, item in self._pending.items()
+                    if item.id == notification_id
+                ),
+                None,
+            )
+            if key is not None:
+                notification = self._pending.pop(key)
         if notification is not None and self.on_change is not None:
             self.on_change(None)
         return notification
 
-    def clear_history(self) -> None:
-        self.history_path.unlink(missing_ok=True)
-        self._history.clear()
-        self._ids = set(self._pending)
+    def clear_history(self, hidden_before: str | None = None) -> str:
+        self._hidden_before = hidden_before or now_iso()
         while not self._queue.empty():
             self._queue.get_nowait()
         self._history_revision += 1
+        if self.on_change is not None:
+            self.on_change(None)
+        return self._hidden_before
+
+    def set_hidden_before(self, hidden_before: str | None) -> None:
+        if hidden_before == self._hidden_before:
+            return
+        self._hidden_before = hidden_before
+        self._history_revision += 1
+
+    def _visible(self, notification: Notification) -> bool:
+        if self._hidden_before is None:
+            return True
+        try:
+            return datetime.fromisoformat(notification.created_at) > datetime.fromisoformat(
+                self._hidden_before
+            )
+        except ValueError:
+            return True
 
     @property
     def pending(self) -> tuple[Notification, ...]:
@@ -127,7 +163,24 @@ class NotificationBus:
 
     @property
     def history(self) -> tuple[Notification, ...]:
+        return tuple(
+            item
+            for item in self._history
+            if self._visible(item) and self._is_current_pending_presentation(item)
+        )
+
+    @property
+    def event_history(self) -> tuple[Notification, ...]:
         return tuple(self._history)
+
+    def _is_current_pending_presentation(self, notification: Notification) -> bool:
+        if not self._pending_state_authoritative or not notification.needs_input:
+            return True
+        pending_id = notification.pending_id or notification.id
+        current = self._pending.get(pending_id)
+        if current is None:
+            return False
+        return notification.id == current.id
 
     @property
     def history_revision(self) -> int:
@@ -135,6 +188,9 @@ class NotificationBus:
 
     def restore_pending(self, notifications: list[Notification]) -> None:
         for notification in notifications:
+            notification.pending_id = notification.pending_id or notification.id
+            notification.pending_revision = notification.pending_revision or 1
             if notification.id not in self._ids:
                 self._append_history(notification)
-        self._pending = {item.id: item for item in notifications}
+        self._pending = {item.pending_id or item.id: item for item in notifications}
+        self._pending_state_authoritative = True

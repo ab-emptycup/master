@@ -15,7 +15,7 @@ from master.tracking.tasks import (
     TaskState,
 )
 
-HEADER = re.compile(r"^## \[(queued|started|done|failed)] ([^ ]+) - (.+)$")
+HEADER = re.compile(r"^## \[(queued|started|done|failed|cancelled)] ([^ ]+) - (.+)$")
 FIELD = re.compile(r"^- ([a-z_]+):\s*(.*)$")
 
 
@@ -116,11 +116,12 @@ class Backlog:
     def update_feedback(self, task_id: str, feedback_id: str, status: FeedbackStatus) -> None:
         self.replace(self.get(task_id).update_feedback(feedback_id, status))
 
-    def eligible(self) -> list[Task]:
+    def eligible(self, excluded_task_ids: set[str] | None = None) -> list[Task]:
         tasks = self.load()
         by_id = {task.id: task for task in tasks}
+        excluded = excluded_task_ids or set()
         return sorted(
-            (task for task in tasks if task.is_eligible(by_id)),
+            (task for task in tasks if task.id not in excluded and task.is_eligible(by_id)),
             key=lambda task: (-task.priority, task.created_at),
         )
 

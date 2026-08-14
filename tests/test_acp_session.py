@@ -9,7 +9,14 @@ from typing import Any
 import pytest
 
 from master.core.models import RuntimeState, SessionRecord, SessionRole, SessionStatus
-from master.harness.acp import OpenCodeClient, OpenCodeError, response_text
+from master.harness.acp import (
+    OpenCodeCapabilityError,
+    OpenCodeClient,
+    OpenCodeError,
+    OpenCodeStructuredOutputError,
+    response_text,
+    structured_response,
+)
 from master.harness.session import (
     SessionHandle,
     SessionRegistry,
@@ -35,7 +42,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/session":
             self._send(200, {"id": "ses-1", "title": body["title"]})
         elif self.path == "/session/ses-1/message":
-            self._send(200, {"parts": [{"type": "text", "text": "agent result"}]})
+            if "format" in body:
+                self._send(200, {"info": {"structured": {"answer": "ok"}}, "parts": []})
+            else:
+                self._send(200, {"parts": [{"type": "text", "text": "agent result"}]})
         elif self.path.endswith("/abort"):
             self._send(200, True)
         else:
@@ -111,6 +121,35 @@ def test_response_text_ignores_non_text_parts() -> None:
     assert response_text(response) == "one\ntwo"
 
 
+@pytest.mark.asyncio
+async def test_structured_prompt_sends_schema_and_extracts_result(
+    server: tuple[str, type[Handler]],
+) -> None:
+    client = OpenCodeClient(server[0])
+    result = await client.prompt("ses-1", "route", json_schema={"type": "object"})
+
+    assert structured_response(result) == {"answer": "ok"}
+    request = next(row for row in server[1].requests if row[1].endswith("/message"))
+    assert request[2]["format"] == {
+        "type": "json_schema",
+        "schema": {"type": "object"},
+        "retryCount": 2,
+    }
+
+
+def test_structured_response_surfaces_capability_and_model_errors() -> None:
+    with pytest.raises(OpenCodeCapabilityError, match="omitted info.structured"):
+        structured_response({"info": {}, "parts": []})
+    with pytest.raises(OpenCodeStructuredOutputError, match="invalid JSON"):
+        structured_response(
+            {
+                "info": {
+                    "error": {"name": "StructuredOutputError", "message": "invalid JSON"}
+                }
+            }
+        )
+
+
 def test_session_token_count_sums_assistant_usage() -> None:
     messages = [
         {"info": {"role": "user"}},
@@ -159,6 +198,9 @@ def test_registry_progress_updates_worker_tokens_and_activity() -> None:
     )
 
     assert record.token_count == 25
+    assert record.latest_input_tokens == 20
+    assert record.latest_output_tokens == 5
+    assert record.latest_context_tokens == 20
     assert record.session_tail == "assistant: progress"
     assert record.last_activity_at != "2026-08-13T12:00:00+00:00"
     assert persisted == [1]
@@ -175,9 +217,13 @@ def test_autonomous_environment_allows_tools(monkeypatch: pytest.MonkeyPatch) ->
 def test_autonomous_environment_can_deny_tools(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("OPENCODE_CONFIG_CONTENT", raising=False)
 
-    content = json.loads(autonomous_environment(allow_tools=False)["OPENCODE_CONFIG_CONTENT"])
+    content = json.loads(
+        autonomous_environment(permission_policy={"*": "deny"})[
+            "OPENCODE_CONFIG_CONTENT"
+        ]
+    )
 
-    assert content == {"permission": "deny"}
+    assert content == {"permission": {"*": "deny"}}
 
 
 class FakeProcess:
@@ -243,6 +289,8 @@ async def test_send_records_final_token_usage() -> None:
     await registry.send(handle, "hello")
 
     assert record.token_count == 25
+    assert record.latest_input_tokens == 20
+    assert record.latest_output_tokens == 5
 
 
 @pytest.mark.asyncio

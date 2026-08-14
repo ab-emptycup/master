@@ -28,7 +28,10 @@ packages = ["src/master"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
-markers = ["integration: requires external runtime services"]
+markers = [
+  "integration: requires external runtime services",
+  "real_opencode: manual tests that invoke a real OpenCode model",
+]
 
 [tool.ruff]
 line-length = 100

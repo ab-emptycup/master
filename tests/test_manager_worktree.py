@@ -9,7 +9,6 @@ import pytest
 
 from master.config import ProjectConfig
 from master.core.models import (
-    NotificationLevel,
     RuntimeState,
     SessionRecord,
     SessionRole,
@@ -17,9 +16,9 @@ from master.core.models import (
 )
 from master.core.queue import NotificationBus
 from master.harness.acp import OpenCodeClient
-from master.harness.manager import ProjectManager, ScheduleAction, WorkerBrief
+from master.harness.manager import ROUTE_EFFECT_TAG, ProjectManager, ScheduleAction, WorkerBrief
 from master.harness.session import SessionHandle
-from master.harness.worktree import PartialStashError, Worktree, WorktreeManager
+from master.harness.worktree import Worktree, WorktreeManager, WorktreeOwnership
 from master.learning.preferences import PreferenceStore
 from master.tracking.backlog import Backlog
 from master.tracking.tasks import FeedbackStatus, Task, TaskSource, TaskState
@@ -79,68 +78,6 @@ async def test_worktree_manager_cleans_branch_without_worktree(tmp_path: Path) -
         text=True,
     )
     assert not branches.stdout.strip()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("ignore_goals", [False, True])
-async def test_worktree_manager_stashes_dirty_base(tmp_path: Path, ignore_goals: bool) -> None:
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    git(repo, "init")
-    git(repo, "config", "user.email", "test@example.com")
-    git(repo, "config", "user.name", "Test")
-    (repo / "README.md").write_text("base\n", encoding="utf-8")
-    git(repo, "add", "README.md")
-    git(repo, "commit", "-m", "base")
-    (repo / "README.md").write_text("dirty\n", encoding="utf-8")
-    (repo / "untracked.txt").write_text("untracked\n", encoding="utf-8")
-    goal = repo / ".opencode" / "goals" / "active.json"
-    goal.parent.mkdir(parents=True)
-    goal.write_text("{}\n", encoding="utf-8")
-    if ignore_goals:
-        (repo / ".gitignore").write_text(".opencode/goals/\n", encoding="utf-8")
-    manager = WorktreeManager(tmp_path / "worktrees")
-
-    stashes = await manager.stash_dirty(repo, "task-1")
-
-    assert stashes.keys() == {repo}
-    assert (repo / "README.md").read_text(encoding="utf-8") == "base\n"
-    assert not (repo / "untracked.txt").exists()
-    assert goal.exists()
-    assert await manager.can_isolate(repo)
-    stash_list = subprocess.run(
-        ["git", "stash", "list"], cwd=repo, check=True, capture_output=True, text=True
-    )
-    assert "master auto-stash before task-1" in stash_list.stdout
-
-
-@pytest.mark.asyncio
-async def test_worktree_manager_stashes_dirty_submodule(tmp_path: Path) -> None:
-    source = tmp_path / "source"
-    source.mkdir()
-    git(source, "init")
-    git(source, "config", "user.email", "test@example.com")
-    git(source, "config", "user.name", "Test")
-    (source / "module.txt").write_text("base\n", encoding="utf-8")
-    git(source, "add", "module.txt")
-    git(source, "commit", "-m", "base")
-
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    git(repo, "init")
-    git(repo, "config", "user.email", "test@example.com")
-    git(repo, "config", "user.name", "Test")
-    git(repo, "-c", "protocol.file.allow=always", "submodule", "add", str(source), "vendor/sub")
-    git(repo, "commit", "-am", "add submodule")
-    module = repo / "vendor" / "sub"
-    (module / "module.txt").write_text("dirty\n", encoding="utf-8")
-    manager = WorktreeManager(tmp_path / "worktrees")
-
-    stashes = await manager.stash_dirty(repo, "task-1")
-
-    assert stashes.keys() == {module}
-    assert (module / "module.txt").read_text(encoding="utf-8") == "base\n"
-    assert await manager.can_isolate(repo)
 
 
 def test_manager_parses_structured_plan_and_outcome() -> None:
@@ -206,7 +143,10 @@ class FakeRegistry:
         task_id: str | None = None,
         branch: str | None = None,
         *,
-        allow_tools: bool = True,
+        permission_policy: object = "allow",
+        artifact_id: str | None = None,
+        base_ref: str | None = None,
+        base_sha: str | None = None,
     ) -> SessionHandle:
         self.start_calls += 1
         identifier = f"{role.value}-{self.start_calls - 1}"
@@ -221,13 +161,16 @@ class FakeRegistry:
             task_id=task_id,
             cwd=str(cwd),
             branch=branch,
+            artifact_id=artifact_id,
+            base_ref=base_ref,
+            base_sha=base_sha,
         )
         handle = SessionHandle(record, OpenCodeClient(record.url), system_prompt)
         self.handles[identifier] = handle
         self.state.sessions[identifier] = record
         return handle
 
-    async def send(self, handle: SessionHandle, text: str) -> dict[str, Any]:
+    async def send(self, handle: SessionHandle, text: str, **_kwargs: object) -> dict[str, Any]:
         if handle.record.role is SessionRole.WORKER:
             payload = "implemented and tested"
         elif handle.record.role is SessionRole.PLANNER:
@@ -249,7 +192,7 @@ class ConcurrentRegistry(FakeRegistry):
         self.worker_calls = 0
         self.workers_running = asyncio.Event()
 
-    async def send(self, handle: SessionHandle, text: str) -> dict[str, Any]:
+    async def send(self, handle: SessionHandle, text: str, **_kwargs: object) -> dict[str, Any]:
         if handle.record.role is SessionRole.WORKER:
             self.worker_calls += 1
             if self.worker_calls == 2:
@@ -269,7 +212,7 @@ class SerialRegistry(FakeRegistry):
         self.active_workers = 0
         self.max_active_workers = 0
 
-    async def send(self, handle: SessionHandle, text: str) -> dict[str, Any]:
+    async def send(self, handle: SessionHandle, text: str, **_kwargs: object) -> dict[str, Any]:
         if handle.record.role is SessionRole.WORKER:
             self.active_workers += 1
             self.max_active_workers = max(self.max_active_workers, self.active_workers)
@@ -291,7 +234,7 @@ class BoundedWorkerRegistry(FakeRegistry):
         self.four_workers = asyncio.Event()
         self.release = asyncio.Event()
 
-    async def send(self, handle: SessionHandle, text: str) -> dict[str, Any]:
+    async def send(self, handle: SessionHandle, text: str, **_kwargs: object) -> dict[str, Any]:
         self.active_workers += 1
         self.max_active_workers = max(self.max_active_workers, self.active_workers)
         handle.record.status = SessionStatus.BUSY
@@ -323,15 +266,47 @@ class FakeIsolatedWorktrees:
     async def can_isolate(self, _: Path) -> bool:
         return True
 
-    async def create(self, _: str, __: Path, task_id: str, index: int) -> Worktree:
+    async def create(
+        self,
+        _: str,
+        __: Path,
+        task_id: str,
+        index: int,
+        ___: str | None = None,
+        planned: Worktree | None = None,
+    ) -> Worktree:
+        worktree = planned or self.reserve("", task_id, index)
+        path = worktree.path
+        path.mkdir(parents=True, exist_ok=True)
+        return worktree
+
+    def reserve(self, _: str, task_id: str, index: int) -> Worktree:
         return Worktree(self.root / task_id / str(index), f"task/{task_id}/{index}")
+
+    async def head(self, _: Path) -> str:
+        return "0" * 40
+
+    async def validate(self, *_: object) -> WorktreeOwnership:
+        return WorktreeOwnership(True)
+
+    async def status(self, _: Path) -> bytes:
+        return b""
+
+    async def resolve_ref(self, _: Path, __: str) -> str:
+        return "0" * 40
+
+    async def is_ancestor(self, *_: object) -> bool:
+        return True
+
+    async def safe_remove(self, *_: object) -> None:
+        pass
 
     async def remove(self, _: Path, __: Worktree) -> None:
         pass
 
 
 class EscalatingRegistry(FakeRegistry):
-    async def send(self, handle: SessionHandle, text: str) -> dict[str, Any]:
+    async def send(self, handle: SessionHandle, text: str, **_kwargs: object) -> dict[str, Any]:
         if handle.record.role is SessionRole.WORKER:
             payload = (
                 "implemented and tested"
@@ -357,7 +332,7 @@ class MultiEscalatingRegistry(FakeRegistry):
         super().__init__()
         self.review_request = ""
 
-    async def send(self, handle: SessionHandle, text: str) -> dict[str, Any]:
+    async def send(self, handle: SessionHandle, text: str, **_kwargs: object) -> dict[str, Any]:
         if handle.record.role is SessionRole.WORKER:
             if "User answer" in text or handle.record.id == "worker-1":
                 payload = "implemented and tested"
@@ -380,24 +355,26 @@ class DiscoveredTaskRegistry(FakeRegistry):
     def __init__(self, payload: str) -> None:
         super().__init__()
         self.payload = payload
+        self.last_text = ""
 
-    async def send(self, handle: SessionHandle, text: str) -> dict[str, Any]:
+    async def send(self, handle: SessionHandle, text: str, **_kwargs: object) -> dict[str, Any]:
+        self.last_text = text
         return {"parts": [{"type": "text", "text": self.payload}]}
 
 
 class PlanningFailureRegistry(FakeRegistry):
-    async def send(self, handle: SessionHandle, text: str) -> dict[str, Any]:
+    async def send(self, handle: SessionHandle, text: str, **_kwargs: object) -> dict[str, Any]:
         if handle.record.role is SessionRole.PLANNER:
             raise RuntimeError("planning failed")
-        return await super().send(handle, text)
+        return await super().send(handle, text, **_kwargs)
 
 
 class ExecutionFailureRegistry(FakeRegistry):
-    async def send(self, handle: SessionHandle, text: str) -> dict[str, Any]:
+    async def send(self, handle: SessionHandle, text: str, **_kwargs: object) -> dict[str, Any]:
         if handle.record.role is SessionRole.MANAGER and "Review the workers" in text:
             payload = '{"completed":false,"notification":"verification failed"}'
             return {"parts": [{"type": "text", "text": payload}]}
-        return await super().send(handle, text)
+        return await super().send(handle, text, **_kwargs)
 
 
 @pytest.mark.asyncio
@@ -422,6 +399,41 @@ async def test_project_manager_executes_task_end_to_end(tmp_path: Path) -> None:
     assert registry.state.active_tasks == {}
     assert any(item.message == "integrated and verified" for item in notifications.history)
     assert any(record_id.startswith("worker") for record_id in registry.stopped)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("registry_type", "failure_message"),
+    [
+        (PlanningFailureRegistry, "planning failed"),
+        (ExecutionFailureRegistry, "verification failed"),
+    ],
+)
+async def test_project_manager_removes_failed_tasks(
+    tmp_path: Path,
+    registry_type: type[FakeRegistry],
+    failure_message: str,
+) -> None:
+    backlog = Backlog(tmp_path / "backlog.md", "alpha")
+    task = Task.create("Implement feature", source=TaskSource.MANAGER)
+    backlog.add(task)
+    registry = registry_type()
+    notifications = NotificationBus(tmp_path / "notifications.jsonl")
+    manager = ProjectManager(
+        ProjectConfig("alpha", tmp_path),
+        registry,  # type: ignore[arg-type]
+        WorktreeManager(tmp_path / "worktrees", enabled=False),
+        PreferenceStore(tmp_path / "preferences"),
+        notifications,
+        asyncio.Semaphore(2),
+    )
+
+    await manager.execute(task, backlog)
+
+    assert backlog.load() == []
+    assert registry.state.active_tasks == {}
+    assert registry.state.waiting_tasks == {}
+    assert any(failure_message in item.message for item in notifications.history)
 
 
 @pytest.mark.asyncio
@@ -482,10 +494,13 @@ async def test_project_worker_pool_allows_four_and_queues_fifth(tmp_path: Path) 
     assert registry.start_calls == 5
     assert registry.max_active_workers == 4
     assert sum(result.error is not None for result in results) == 1
-    assert len(registry.stopped) == 5
-    assert all(
-        record.status is SessionStatus.STOPPED for record in registry.state.sessions.values()
-    )
+    assert len(registry.stopped) == 1
+    assert len(registry.handles) == 4
+    assert len(registry.state.worker_artifacts) == 5
+    assert sum(
+        artifact.status.value == "awaiting_review"
+        for artifact in registry.state.worker_artifacts.values()
+    ) == 4
 
 
 @pytest.mark.asyncio
@@ -531,165 +546,6 @@ async def test_project_manager_forwards_persisted_feedback_to_worker(tmp_path: P
 
     restored = backlog.get(task.id)
     assert restored.feedback[0].status is FeedbackStatus.WORKER
-
-
-@pytest.mark.asyncio
-async def test_dirty_base_is_stashed_before_isolated_worker(tmp_path: Path) -> None:
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    git(repo, "init")
-    git(repo, "config", "user.email", "test@example.com")
-    git(repo, "config", "user.name", "Test")
-    (repo / "README.md").write_text("base\n", encoding="utf-8")
-    git(repo, "add", "README.md")
-    git(repo, "commit", "-m", "base")
-    (repo / "README.md").write_text("dirty\n", encoding="utf-8")
-    backlog = Backlog(tmp_path / "backlog.md", "alpha")
-    task = Task.create("Implement feature")
-    backlog.add(task)
-    registry = FakeRegistry()
-    notifications = NotificationBus(tmp_path / "notifications.jsonl")
-    manager = ProjectManager(
-        ProjectConfig("alpha", repo),
-        registry,  # type: ignore[arg-type]
-        WorktreeManager(tmp_path / "worktrees"),
-        PreferenceStore(tmp_path / "preferences"),
-        notifications,
-        asyncio.Semaphore(2),
-    )
-
-    await manager.execute(task, backlog)
-
-    assert backlog.get(task.id).state is TaskState.DONE
-    assert any(record.role is SessionRole.WORKER for record in registry.state.sessions.values())
-    warning = next(item for item in notifications.history if "stashed dirty base" in item.message)
-    assert warning.level is NotificationLevel.WARNING
-    assert "git stash apply" in warning.message
-    assert (repo / "README.md").read_text(encoding="utf-8") == "base\n"
-
-
-@pytest.mark.asyncio
-async def test_partial_stash_is_reported_before_task_failure(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    git(repo, "init")
-    git(repo, "config", "user.email", "test@example.com")
-    git(repo, "config", "user.name", "Test")
-    (repo / "README.md").write_text("base\n", encoding="utf-8")
-    git(repo, "add", "README.md")
-    git(repo, "commit", "-m", "base")
-    backlog = Backlog(tmp_path / "backlog.md", "alpha")
-    task = Task.create("Implement feature")
-    backlog.add(task)
-    notifications = NotificationBus(tmp_path / "notifications.jsonl")
-    worktrees = WorktreeManager(tmp_path / "worktrees")
-
-    async def fail_after_stash(_: Path, __: str) -> dict[Path, str]:
-        raise PartialStashError("second repository failed", {repo: "abc1234"})
-
-    monkeypatch.setattr(worktrees, "stash_dirty", fail_after_stash)
-    manager = ProjectManager(
-        ProjectConfig("alpha", repo),
-        FakeRegistry(),  # type: ignore[arg-type]
-        worktrees,
-        PreferenceStore(tmp_path / "preferences"),
-        notifications,
-        asyncio.Semaphore(2),
-    )
-
-    await manager.execute(task, backlog)
-
-    with pytest.raises(KeyError):
-        backlog.get(task.id)
-    warning = next(item for item in notifications.history if "stashed dirty base" in item.message)
-    assert warning.level is NotificationLevel.WARNING
-    assert ".@abc1234" in warning.message
-    assert notifications.history[-1].level is NotificationLevel.ERROR
-
-
-@pytest.mark.asyncio
-async def test_cancelled_stash_is_reported_before_task_returns_to_queue(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    git(repo, "init")
-    git(repo, "config", "user.email", "test@example.com")
-    git(repo, "config", "user.name", "Test")
-    (repo / "README.md").write_text("base\n", encoding="utf-8")
-    git(repo, "add", "README.md")
-    git(repo, "commit", "-m", "base")
-    backlog = Backlog(tmp_path / "backlog.md", "alpha")
-    task = Task.create("Implement feature")
-    backlog.add(task)
-    notifications = NotificationBus(tmp_path / "notifications.jsonl")
-    worktrees = WorktreeManager(tmp_path / "worktrees")
-    stashing = asyncio.Event()
-    finish_stash = asyncio.Event()
-
-    async def delayed_stash(_: Path, __: str) -> dict[Path, str]:
-        stashing.set()
-        await finish_stash.wait()
-        return {repo: "abc1234"}
-
-    monkeypatch.setattr(worktrees, "stash_dirty", delayed_stash)
-    manager = ProjectManager(
-        ProjectConfig("alpha", repo),
-        FakeRegistry(),  # type: ignore[arg-type]
-        worktrees,
-        PreferenceStore(tmp_path / "preferences"),
-        notifications,
-        asyncio.Semaphore(2),
-    )
-    execution = asyncio.create_task(manager.execute(task, backlog))
-    await stashing.wait()
-
-    execution.cancel()
-    finish_stash.set()
-    with pytest.raises(asyncio.CancelledError):
-        await execution
-
-    assert backlog.get(task.id).state is TaskState.QUEUED
-    warning = next(item for item in notifications.history if "stashed dirty base" in item.message)
-    assert warning.level is NotificationLevel.WARNING
-    assert ".@abc1234" in warning.message
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("registry_type", "failure_message"),
-    [
-        (PlanningFailureRegistry, "planning failed"),
-        (ExecutionFailureRegistry, "verification failed"),
-    ],
-)
-async def test_project_manager_removes_failed_tasks(
-    tmp_path: Path,
-    registry_type: type[FakeRegistry],
-    failure_message: str,
-) -> None:
-    backlog = Backlog(tmp_path / "backlog.md", "alpha")
-    task = Task.create("Implement feature", source=TaskSource.MANAGER)
-    backlog.add(task)
-    registry = registry_type()
-    notifications = NotificationBus(tmp_path / "notifications.jsonl")
-    manager = ProjectManager(
-        ProjectConfig("alpha", tmp_path),
-        registry,  # type: ignore[arg-type]
-        WorktreeManager(tmp_path / "worktrees", enabled=False),
-        PreferenceStore(tmp_path / "preferences"),
-        notifications,
-        asyncio.Semaphore(2),
-    )
-
-    await manager.execute(task, backlog)
-
-    assert backlog.load() == []
-    assert registry.state.active_tasks == {}
-    assert registry.state.waiting_tasks == {}
-    assert any(failure_message in item.message for item in notifications.history)
 
 
 def test_worker_prompt_formats_json_schema(tmp_path: Path) -> None:
@@ -925,11 +781,12 @@ async def test_forward_only_confirms_task_after_persistence(tmp_path: Path) -> N
         asyncio.Semaphore(2),
     )
 
-    await manager.forward("did you succeed?", backlog)
+    await manager.forward("did you succeed?", backlog, effect_id="input-1:route:0")
 
     task = backlog.load()[0]
     assert notifications.history[-1].message == f"queued {task.id}: {task.title}"
     assert all("submitting" not in item.message for item in notifications.history)
+    assert f'<{ROUTE_EFFECT_TAG} id="input-1:route:0" />' in manager.registry.last_text
 
 
 @pytest.mark.asyncio

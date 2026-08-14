@@ -14,6 +14,14 @@ class OpenCodeError(RuntimeError):
     pass
 
 
+class OpenCodeCapabilityError(OpenCodeError):
+    pass
+
+
+class OpenCodeStructuredOutputError(OpenCodeError):
+    pass
+
+
 class OpenCodeClient:
     """Async facade over the attachable OpenCode server API.
 
@@ -57,13 +65,37 @@ class OpenCodeClient:
         *,
         system: str | None = None,
         agent: str | None = None,
+        model: str | None = None,
+        json_schema: dict[str, Any] | None = None,
+        schema_retries: int = 2,
     ) -> dict[str, Any]:
         body: dict[str, Any] = {"parts": [{"type": "text", "text": text}]}
         if system:
             body["system"] = system
         if agent:
             body["agent"] = agent
-        result = await self._request("POST", f"/session/{session_id}/message", body)
+        if model:
+            provider, _, model_id = model.partition("/")
+            if model_id:
+                body["model"] = {"providerID": provider, "modelID": model_id}
+            else:
+                body["model"] = {"modelID": model}
+        if json_schema is not None:
+            body["format"] = {
+                "type": "json_schema",
+                "schema": json_schema,
+                "retryCount": schema_retries,
+            }
+        try:
+            result = await self._request("POST", f"/session/{session_id}/message", body)
+        except OpenCodeError as exc:
+            if json_schema is not None and any(
+                token in str(exc).casefold() for token in ("format", "json_schema", "retrycount")
+            ):
+                raise OpenCodeCapabilityError(
+                    "OpenCode does not support the required JSON-schema prompt contract"
+                ) from exc
+            raise
         if not isinstance(result, dict):
             raise OpenCodeError("OpenCode returned an invalid prompt response")
         return result
@@ -201,3 +233,31 @@ def response_text(response: dict[str, Any]) -> str:
         for part in response.get("parts", [])
         if isinstance(part, dict) and part.get("type") == "text"
     ).strip()
+
+
+def structured_response(response: dict[str, Any]) -> dict[str, Any]:
+    info = response.get("info")
+    if not isinstance(info, dict):
+        raise OpenCodeCapabilityError(
+            "OpenCode response does not expose structured-output metadata"
+        )
+    error = info.get("error")
+    if error:
+        name = error.get("name") if isinstance(error, dict) else type(error).__name__
+        data = error.get("data") if isinstance(error, dict) else None
+        message = error.get("message") if isinstance(error, dict) else str(error)
+        if not message and isinstance(data, dict):
+            message = data.get("message")
+        if name == "StructuredOutputError":
+            raise OpenCodeStructuredOutputError(
+                f"OpenCode structured output failed: {message or name}"
+            )
+        raise OpenCodeError(f"OpenCode prompt failed: {message or name}")
+    value = info.get("structured")
+    if value is None:
+        value = info.get("structured_output")
+    if not isinstance(value, dict):
+        raise OpenCodeCapabilityError(
+            "OpenCode response omitted info.structured for a JSON-schema prompt"
+        )
+    return value

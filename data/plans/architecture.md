@@ -1,438 +1,277 @@
-# Master — Agent Orchestrator
+# Master Architecture
 
-## Vision
+## Purpose
 
-A self-running agent orchestrator that drives the conversation with the user — not the other way around. The user monitors a stream of decisions and speaks up only when something needs correction. The system improves itself over time by minimizing the need for human intervention.
+Master is a Python asyncio control plane for multiple OpenCode sessions. It turns user input and
+Markdown backlog entries into isolated project work, preserves enough state to recover from process
+replacement, and keeps routine execution quiet while exposing detail through status and monitoring.
 
-## Core Principles
+## Components
 
-1. **Corrections are costly** — the system got it wrong
-2. **Nudges are costly** — the system didn't try the right thing
-3. **Turns are costly** — the system couldn't resolve autonomously
-4. **Bootstrap its own development** — master manages its own repo alongside others
-5. **Leverage existing effective prompts** — reuse what works from existing agent setups
-6. **Independent project** — does not disturb any existing setup (Firstmate, etc.)
-
-## Stack
-
-| Component | Implementation | Communication |
-|-----------|---------------|---------------|
-| Master | Python asyncio process | — |
-| Manager | Persistent OpenCode session | ACP protocol |
-| Planner | Within manager session | Same ACP session |
-| Worker | OpenCode session (per task) | ACP protocol |
-
-Master is the only non-LLM component. Everything else is an OpenCode session.
-
-## Architecture
-
-```
-Master (Python asyncio process)
-├── Voice Input (whisper-stream subprocess)
-├── Notification Stream (terminal UI — split: notifications + inputs)
-├── ACP Client (manages all OpenCode sessions)
-│
-├── Manager: master (OpenCode session via ACP, on-demand)
-│     ├── Planner (within this session)
-│     ├── Worker 1 (OpenCode session via ACP)
-│     └── Worker 2 (OpenCode session via ACP)
-│
-├── Manager: podium (OpenCode session via ACP, on-demand)
-│     ├── Planner (within this session)
-│     ├── Worker 1 (OpenCode session via ACP)
-│     └── Worker 2 (OpenCode session via ACP)
-│
-├── Backlog Store (data/backlogs/*.md)
-├── Preference Store (data/preferences/*/)
-└── Meta Learning Store (data/meta/)
+```text
+Typed, voice, or inbox input
+        |
+        v
+MasterApplication (Python authority)
+        |
+        +-- MasterLLMRouter (persistent OpenCode session)
+        |     structured decisions, direct answers, read/search tools
+        |
+        +-- ProjectManager: one persistent session per active project
+        |     |
+        |     +-- Planner: task-scoped, tool-disabled OpenCode session
+        |     |
+        |     +-- Worker(s): task-scoped, tool-enabled OpenCode sessions
+        |           isolated branches and Git worktrees
+        |
+        +-- RepositoryCoordinator: identities, locks, gates, action journal
+        +-- StatusService: shared snapshot and deterministic selectors
+        +-- NotificationBus: append-only categorized event stream
+        +-- Textual TUI / read-only external monitor
 ```
 
-## Roles
+OpenCode's attachable `serve` HTTP API is wrapped by `OpenCodeClient`. Every manager and worker server
+can be listed with `master sessions` and inspected with `opencode attach <url>` without transferring
+control away from Master.
 
-### Master (Python process)
+## Authority Boundaries
 
-The orchestrator. Does not hold deep project-level context.
+Python is authoritative for:
 
-**Responsibilities:**
-- Spawn and manage manager OpenCode sessions via ACP
-- Multiplex manager notification queues into a single user-facing stream
-- Capture user voice input (whisper-stream) and route to the appropriate manager
-- Classify user input as meta (system-level) or project-scoped
-- Batch notifications over time — each user turn = set of concise decision snippets
-- Present split terminal UI: notifications panel + pending inputs panel
-- Manage self-restart when own source code changes
-- Maintain meta learning store (how the orchestrator itself should behave)
+- Input journaling and idempotent route effects
+- Backlog and task state transitions
+- Scheduling, worker limits, and pending feedback
+- Typed pending inputs and deterministic slash commands
+- Repository gates, mutation actions, stash ownership, and locks
+- Session processes, runtime persistence, restart coordination, and cleanup
 
-**Does not do:**
-- Make project-level decisions
-- Read or understand code in managed repos
-- Hold worker output in its context
+The Master LLM interprets input, returns a validated structured decision, and can answer questions.
+It cannot directly mutate orchestration state. Its tool policy allows read, glob, and grep across
+configured project roots and the Master data directory while denying edit, shell, network, question,
+subagent, and secret-file access.
 
-### Manager (Persistent OpenCode session via ACP)
+Project managers hold project context, schedule competing tasks, supervise workers, review changes,
+and perform integration or approved dirty-change commits. Planners produce bounded worker briefs in
+separate ephemeral sessions. Workers implement one brief with full tools in an owned worktree.
 
-One per project/repo. On-demand: spins up when work is queued, winds down when idle.
+## Input And Routing
 
-**Responsibilities:**
-- Hold full project context — understands the repo's patterns, conventions, history
-- Decompose work into tasks (planner role within its session)
-- Spawn and supervise workers via ACP
-- Read worker output (walls of text OK — manager is an LLM session)
-- Compress worker output into small notifications for master's queue
-- Make autonomous decisions within its project scope
-- Approve and start self-discovered work without master approval
-- Maintain project-scoped preferences (coding patterns, review preferences, testing approach)
-- Populate the project backlog (alongside user voice input)
+Typed TUI input, voice turns, and `master send` inbox files enter the same durable input journal. The
+Master router receives the input plus a bounded authoritative snapshot containing projects, tasks,
+manager activity, workers, repository state, pending inputs, and recent significant events. OpenCode
+returns JSON-schema structured output containing an answer, routes, or a clarification.
 
-**Queue model:** The manager multiplexes a queue of exchanges with its workers. When workers need input or complete work, the manager processes these, decides action, and enqueues a notification to master.
+A decision can answer the user and route work in the same turn. Python validates the whole decision
+and all live targets before applying any effect. Each effect has a stable ID and is persisted before
+application so restart replay does not duplicate answers, tasks, feedback, or repository actions.
+Transient routing failures retain input for retry and perform no keyword-based mutation.
 
-**Notification contract with master:** Each notification is a small, compressed message:
-- What happened (decision made, task completed, blocker hit)
-- What the manager decided to do about it
-- Whether user input is needed (notification vs input)
+Pending choices can be answered naturally. An exact option such as `stash` resolves the single
+compatible prompt directly. `/answer <pending-id> <response>` selects a prompt deterministically when
+several are open. Destructive controls inferred from natural language become explicit confirmation
+prompts; slash commands remain the direct control path.
 
-### Worker (OpenCode session via ACP, dynamic)
+## Task Lifecycle
 
-Spawned per task, destroyed when done. Configurable max per manager (default 2).
-
-**Responsibilities:**
-- Execute a specific task (implement feature, fix bug, investigate issue)
-- Work in its project's repo with full tool access
-- Produce output (can be verbose — manager handles it)
-
-**Lifecycle:**
-1. Manager creates task → master spawns OpenCode session via ACP
-2. Manager sends task brief to worker session
-3. Worker executes, produces output
-4. Manager reads output, compresses, notifies master
-5. If worker needs input → manager either handles it or escalates to master → user
-6. Task complete → session destroyed
-
-## Information Flow
-
-### Compression at each level
-
-```
-Worker output (verbose, full code diffs, logs, explanations)
-    ↓ Manager compresses
-Manager notification (1-2 sentences: what happened, what was decided)
-    ↓ Master batches
-User stream (timestamped list of compressed notifications)
+```text
+queued backlog task
+  -> repository admission guard
+  -> manager scheduling decision
+  -> task-scoped planner
+  -> persisted plan with base ref and SHA
+  -> worker artifact persisted
+  -> worker session in owned worktree
+  -> freshness/rebase and manager review
+  -> ancestry-verified integration
+  -> journaled cleanup
+  -> done or failed
 ```
 
-### Message types to user
+Admission runs after a task is persisted and again before planning and dispatch. Ready plans are
+invalidated when task content, repository cleanliness, or the base SHA changes. Global and
+per-project semaphores bound workers. Managers may queue, parallelize, or prioritize competing work.
 
-- **Notifications** — passive. "podium: migrated auth to SvelteKit 5 runes pattern"
-- **Inputs** — require response. "master: podium manager needs to know: should auth redirect to /login or /dashboard after signup?"
+Worker artifacts are distinct from OpenCode session records. They preserve project/task ownership,
+worktree, branch, configured base ref, original/current base SHAs, worker head, and recovery status.
+Before review, dirty worker work is committed or retained, stale branches rebase onto the latest base,
+and unresolved semantic conflicts are escalated. Cleanup deletes only a verified merged branch and
+clears the associated session metadata.
 
-### Conversation direction
+## Base Branches
 
-Default: **Master → User** (master prompts, user responds via voice)
-Exception: **User → Master** (voice interrupts for new tasks, changes, corrections)
-Both directions non-blocking — voice input doesn't pause notification stream.
+Each project may configure `base_branch`. A short name such as `main` is normalized to
+`refs/heads/main`; only valid local branch refs are accepted. If omitted, the base checkout's symbolic
+branch is resolved once at startup and retained as the project's base ref.
 
-### Input routing
+`master doctor` blocks a detached base checkout without an explicit branch and reports configured
+branches that do not resolve to commits. Runtime repository initialization enforces the same rule, so
+planning and worker dispatch never guess from detached `HEAD`. Planning records, worker artifacts,
+and session records persist the resolved base ref and SHA.
 
-User voice input → whisper-stream → transcription → master classifies and routes.
+## Dirty Repository Gate
 
-**Classification approach** (master is Python, no direct LLM access):
-- Keyword matching: explicit project names ("podium", "master") → that manager
-- Context-based default: if no project named → route to the manager that last sent a notification (most likely the relevant one)
-- Meta keywords: "system", "notifications", "too much", "stop" → meta learning loop
-- Ambiguous input → master asks user to clarify (rare, since context default handles most cases)
+A task targeting a dirty checkout is first persisted as `queued`, then attached to a durable
+repository gate. It remains queued but is ineligible while the gate is unresolved. Tasks and projects
+sharing one checkout share one gate and one pending prompt; linked worktrees have separate checkout
+gates while sharing the Git common-directory mutation lock.
 
-**Route targets:**
-- **Meta input**: "you're notifying me too much" → master's meta learning loop
-- **Project input**: "use SvelteKit for that, not React" → routed to relevant manager
-- **New task**: "fix the login bug on podium" → master creates backlog entry, routes to podium manager
-- **Correction**: "no, don't do that" → master routes to the manager that last notified
+The prompt offers four actions:
 
-## User Interface
+- `commit`: the project manager reviews all pending changes and creates coherent commits under the
+  repository lock. Existing committed history is not rewritten.
+- `stash`: Master stashes tracked and untracked changes across initialized submodules deepest-first,
+  stores full object IDs behind owned refs, and releases tasks only after verifying all participants
+  are clean.
+- `hold`: the gate remains blocked and is released automatically after external cleanup.
+- `cancel`: the current queued task becomes terminal `cancelled` before planning or dispatch. A
+  targeted `/answer <pending-id> cancel <task-id>` removes another task from the same gate.
 
-### Terminal output (split layout)
+No repository mutation starts before the pending input is claimed and persisted. Every mutation has
+a repository action record with participants, status, payload, result, and error. In-process locks and
+process advisory locks are keyed by canonical Git common directories; multi-repository actions acquire
+them in sorted order. Preconditions and results are verified because external Git commands do not
+honor Master's locks.
 
-```
-┌─────────────────────────────────────────────────────┐
-│ NOTIFICATIONS                                        │
-│ 10:03 [master]  manager:podium started               │
-│ 10:04 [podium]  planning: 3 tasks from backlog       │
-│ 10:05 [podium]  worker:1 spawned → fix-login-bug     │
-│ 10:06 [podium]  worker:2 spawned → update-analytics  │
-│ 10:08 [master]  manager:master started (self-dev)    │
-│ 10:12 [podium]  worker:1 done. fixed null check in   │
-│                 auth.ts, PR ready                     │
-│ 10:15 [podium]  decision: merged fix-login-bug to    │
-│                 main (tests pass, no conflicts)       │
-│                                                      │
-├─────────────────────────────────────────────────────┤
-│ PENDING INPUTS                                       │
-│ → [podium] auth redirect after signup: /login or     │
-│   /dashboard?                                        │
-│ → [master] restart needed — src/master/core changed. │
-│   approve?                                           │
-└─────────────────────────────────────────────────────┘
-```
+Unregistered nested repositories block automatic commit and stash because their contents cannot be
+captured safely.
 
-Start plain (scrolling text), add richness later. Explore herdr integration for tab/pane management.
+## Stash Restoration
 
-### Voice input (always-on)
+Stash ownership is explicit: each set records exact full OIDs, durable refs, repository paths,
+pre-stash fingerprints, tasks, and status. A restore prompt appears only after all covered tasks are
+terminal and no worker, waiting task, review, integration, cleanup, dirty base, or repository action
+can conflict.
 
-- whisper-stream (whisper.cpp 1.9.2, Metal GPU) as subprocess
-- Continuous mic capture with VAD (voice activity detection)
-- Transcribed utterances queued into asyncio queue
-- Master processes queue asynchronously — never blocks notification stream
-- GGML model required (downloaded from HuggingFace)
+Restore applies the exact owned objects under all participant locks, root first and then descendants.
+Entries and durable refs are dropped only after every application verifies. `keep stashed` records a
+terminal choice and suppresses future prompts. Conflicts preserve all unresolved objects and require
+explicit user or manager resolution.
 
-### Session seizability
+## Recovery
 
-Every OpenCode session runs via `opencode serve` on a unique port. The user can:
-1. See all active sessions: `master sessions`
-2. Attach to any session: `opencode attach <url>`
-3. Directly control the worker/manager from their own terminal
-4. Detach and return control to master — no disruption
+Runtime state version 8 is written atomically to `data/state/runtime.json`. Categorized notification
+records are appended separately to `data/state/notifications.jsonl`; pending-input revisions and
+notification IDs make this non-atomic boundary reconcilable.
 
-This is non-destructive: master's ACP connection continues alongside the user's attached TUI.
+Startup performs recovery before normal scheduling:
 
-## Self-Improvement
+- Reconnect live OpenCode sessions and discard stale duplicate manager sessions
+- Replace Master sessions with stale prompt or tool-policy versions
+- Fence any surviving manager session that may still own a repository action
+- Reconcile nonterminal repository actions and stash sets from actual Git state
+- Validate worker branch, worktree registration, common-directory ownership, and merge state
+- Create managed recovery worktrees for genuine retained branches with missing worktrees
+- Resume cleanup for integrated artifacts and mark genuinely missing work as lost
+- Reset interrupted pending claims and planners safely
+- Resume nonterminal input records without repeating applied route effects
 
-### Performance metric
+The base checkout is never substituted for a missing worker worktree. Legacy runtime and notification
+formats are migrated or inferred without rewriting append-only history.
 
-Minimize user interventions over time. Each intervention is categorized:
-- **Correction** — system got it wrong. Strongest negative signal.
-- **Nudge** — system didn't try the right approach. Medium signal.
-- **Extra turn** — system couldn't resolve autonomously. Weak but cumulative signal.
+## Status And Events
 
-### Two learning loops
+`StatusService` reads configuration, runtime state, backlogs, categorized history, and read-only Git
+inspection. The Master context, `/status` selectors, TUI queue pane, and external monitor consume the
+same schema. Snapshot rows and session tails are bounded and every omission is reported.
 
-**Meta loop** — stored in `data/meta/`
-- How the orchestrator itself operates
-- Notification conciseness thresholds
-- Escalation vs autonomous decision boundaries
-- Batching frequency and grouping strategy
-- When to interrupt the user vs queue silently
+Deterministic selectors are:
 
-**Project loop** — stored in `data/preferences/<project>/`
-- Code patterns, conventions, architecture decisions
-- Review preferences (what to check, what to skip)
-- Testing approach (which tests, when to run)
-- Deployment workflow
-- Branch strategy
-
-### Scoped preference storage
-
-Preferences are scoped to `(agent role) × (project)`:
-
-```
-data/preferences/
-├── master/              # Master's global preferences
-├── podium/
-│   ├── manager.md       # Manager preferences for podium
-│   ├── planner.md       # Planner preferences for podium
-│   └── worker.md        # Worker preferences for podium
-└── master-repo/
-    ├── manager.md
-    ├── planner.md
-    └── worker.md
+```text
+/status
+/status <project-or-alias>
+/status task <task-id>
+/status manager <project-or-alias>
+/status worker <worker-id>
 ```
 
-Each scope accumulates independently. Radical changes → notify user. Routine changes → happen silently. Preferences are injected into the relevant OpenCode session's system prompt on session creation.
+Notifications carry stable categories instead of relying on display-text regular expressions. The
+main stream shows user input, Master answers, required inputs, decisions, failures, and concise
+completion summaries. Task lifecycle and worker progress are hidden unless the configured default or
+persisted `/stream tasks on` override enables them. Repository mechanics, recovery, and lifecycle
+events remain available in monitoring. Internal diagnostics never appear in the main stream.
 
-### Learning mechanism
+`/clear-stream` stores a presentation timestamp and hides older TUI replay without deleting durable
+events.
 
-When user provides a correction or nudge:
-1. Master classifies: meta or project-scoped
-2. Routes to appropriate learning store
-3. Updates the relevant preference file
-4. If radical (changes a fundamental approach) → notifies user of the change
-5. If routine (adds a convention) → applies silently
-6. On next session creation for that scope, updated preferences are included
+## External Monitor
 
-## Work Tracking
+`master monitor` constructs neither `MasterApplication` nor OpenCode clients. It uses read-only state
+loading and follows the runtime and notification files across atomic replacement, truncation, and
+process restarts.
 
-### Backlog storage
+- Default: print a snapshot, then follow categorized events and material progress changes.
+- `--project` and `--task`: filter snapshot, event, and progress output.
+- `--json`: emit versioned NDJSON.
+- `--no-follow`: print exactly one snapshot and exit.
+- `--internal`: include internal diagnostics and sensitive session detail.
 
-```
-data/backlogs/
-├── master.md            # Tasks for the master repo itself
-└── podium.md            # Tasks for podium
-```
+Missing state is reported as stale and can be followed until it appears. Corrupt state fails without
+initializing, moving, quarantining, or rewriting it. Malformed complete JSONL rows are diagnosed and
+skipped; partial final records are retried.
 
-Markdown-backed, tasks-axi pattern. Each backlog supports:
-- States: queued, started, done, failed
-- Blocking/holding relationships
-- Task kinds (feature, bug, investigation)
-- Priority (user-initiated always preempts system-discovered)
+## TUI And Voice
 
-### How work enters the system
+The Textual UI has a concise stream and pending-input panel beside manager/task/worker queues. The
+composer is a soft-wrapping `TextArea`: it starts at one row, grows to ten rows, and then scrolls.
+`Enter` submits, `Shift+Enter` inserts a newline, and internal newlines survive routing. Submission,
+clear, and voice cancellation return it to minimum height.
 
-1. **User voice**: "fix the login bug on podium" → master creates backlog entry → routes to podium manager
-2. **Manager discovery**: manager analyzes code, finds issues → creates backlog entries → can start work autonomously (manager approves, no master approval needed)
-3. **Manual backlog edit**: user edits backlog files directly
+Voice transcription builds one editable draft. `vv` toggles capture only when it is the final two
+characters and no draft is active. `Escape` cancels the draft. Voice endpointing can submit complete
+turns or retain incomplete ones for clarification.
 
-### Task execution flow
+## Cancellation And Restart
 
-```
-Backlog entry (queued)
-  → Manager picks up (started)
-    → Manager plans: decomposes into sub-tasks if needed
-      → Master spawns worker session(s)
-        → Manager sends task brief to worker
-          → Worker executes
-            → Manager reads output, compresses, notifies
-              → Backlog entry updated (done)
-```
+Repository-gate cancellation is safe only before planning or worker dispatch. It removes the queued
+task from gate, schedule, planning, feedback, and runtime maps while preserving a cancelled backlog
+record. It never deletes worker artifacts. Cancelling the current task advances the prompt; cancelling
+the last task releases the gate without touching the dirty checkout.
 
-### Branch and worktree management
+`SourceWatcher` tracks added, removed, and modified Python files under `src/master`. If the system is
+idle, it persists state and requests replacement. If an LLM request, worker, review, or repository
+action is active, one coalesced pending input offers:
 
-- Each task gets its own branch
-- Worktrees for parallel work in the same repo
-- Manager tracks branches and their relationship to backlog entries
-- Batches related changes where possible
+- Restart at the next safe repository checkpoint
+- Restart when all active work is idle
+- Cancel this restart request
 
-## Self-Bootstrapping
+Repository mutations are never interrupted. Replacement uses a persisted nonce, leaves independent
+OpenCode servers available, and reconnects them on startup. Failed or interrupted replacement returns
+to a visible recoverable prompt.
 
-Master manages its own development as one of its projects.
+## OpenCode Contract
 
-### Restart mechanism
+The supported baseline is OpenCode `>=1.18.16`. Master depends on:
 
-1. watchdog monitors `src/master/` for file changes
-2. On change: master saves state to disk (active sessions, queues, pending inputs)
-3. `os.execv(sys.executable, [sys.executable] + sys.argv)` — in-place restart
-4. On startup: read saved state, reconnect to existing OpenCode sessions via ACP
-5. Resume notification stream where it left off
+- `opencode serve` session, message, status, abort, and delete endpoints
+- JSON-schema prompt `format` and `info.structured` response metadata
+- Prompt error metadata in `info.error`
+- Inline permission policy through `OPENCODE_CONFIG_CONTENT`
+- Native automatic compaction and pruning
 
-### Bootstrap flow
+`master doctor` starts a short-lived local server and inspects its OpenAPI document for the required
+request, response, error, and compaction schema. It does not make a model request. Runtime structured
+responses are validated again before any route is applied.
 
-The system builds itself:
-1. Master starts with minimal functionality
-2. Master manages its own repo as a project (manager: master-repo)
-3. Workers make changes to master's source code
-4. watchdog detects changes → master restarts with new code
-5. Repeat — each cycle adds capability
+The Master process config enables automatic compaction and pruning, retains up to 12 recent turns and
+16,000 recent tokens verbatim, and reserves a 12,000-token compaction buffer. Current runtime snapshots
+remain authoritative after compaction. A structured response that lacks the required metadata fails
+without applying routes; unrecoverable session failures replace the Master session.
 
-### Restart safety
+## Data Layout
 
-- Manager sessions persist across master restarts (they're independent OpenCode processes)
-- Worker sessions persist too — master reconnects via ACP URLs
-- State serialized to `data/state/` on shutdown, restored on startup
-- Pending user inputs are preserved
-- Notification history is preserved (append-only log)
-
-## Project Layout
-
-```
-master/
-├── src/master/
-│   ├── __init__.py
-│   ├── __main__.py          # Entry point: `python -m master`
-│   ├── config.py            # TOML config loading and validation
-│   ├── core/
-│   │   ├── loop.py          # Main event loop
-│   │   ├── models.py        # Shared data models and enums
-│   │   ├── queue.py         # Notification queue, multiplexing
-│   │   ├── restart.py       # Self-restart via os.execv
-│   │   ├── router.py        # Input classification and routing
-│   │   └── state.py         # State serialization/restoration
-│   ├── harness/
-│   │   ├── acp.py           # OpenCode ACP client
-│   │   ├── manager.py       # Manager session orchestration
-│   │   ├── router.py        # Harness-level message routing
-│   │   ├── session.py       # Session lifecycle management
-│   │   └── worktree.py      # Git worktree isolation for workers
-│   ├── voice/
-│   │   ├── capture.py       # whisper-stream subprocess, VAD, transcript merge
-│   │   ├── queue.py         # Voice input transcription queue
-│   │   └── turns.py         # Draft composition and endpoint detection
-│   ├── tracking/
-│   │   ├── backlog.py       # Markdown backlog read/write
-│   │   └── tasks.py         # Task state machine
-│   ├── learning/
-│   │   ├── meta.py          # Meta learning loop
-│   │   ├── project.py       # Project learning loop
-│   │   └── preferences.py   # Scoped preference management
-│   └── ui/
-│       ├── layout.py        # Split layout (notifications + inputs)
-│       ├── stream.py        # Notification stream renderer
-│       └── tui.py           # Textual TUI application
-├── data/
-│   ├── backlogs/            # Per-project backlog markdown files
-│   ├── preferences/         # Per-scope preference files
-│   ├── meta/                # System-level learning data
-│   └── state/               # Serialized state for restart recovery
-├── master.toml
-├── pyproject.toml
-└── README.md
+```text
+data/
+  backlogs/<project>.md
+  preferences/<project>/<role>.md
+  meta/
+  state/runtime.json
+  state/notifications.jsonl
+  state/inbox/
+  state/worktrees/
 ```
 
-## OpenCode ACP Integration
-
-### Session lifecycle
-
-1. **Spawn manager**: `opencode serve --port <port>` → returns ACP endpoint URL
-2. **Connect**: master's ACP client connects to the endpoint
-3. **Initialize**: send system prompt with role definition + project preferences
-4. **Communicate**: send messages (task briefs, worker output), receive responses (notifications, decisions)
-5. **Teardown**: when manager idles → graceful shutdown of OpenCode session
-
-### Worker management
-
-Workers are spawned by master. Master is the message bus — all manager ↔ worker communication flows through master's ACP client. Managers cannot directly talk to workers.
-
-1. Manager requests worker: "I need a worker for task X" (via ACP message to master)
-2. Master spawns `opencode serve --port <port>` for the worker
-3. Manager sends task brief → master relays to worker via ACP
-4. Worker produces output → master relays to manager via ACP
-5. Manager compresses output → sends notification to master's queue
-6. Task complete → master tears down worker session
-
-This relay model keeps master as the single control plane. It can track all messages, manage session lifecycle, and maintain the notification stream without managers needing to know about ACP infrastructure.
-
-### Session seizability
-
-```
-$ master sessions
-PORT    ROLE      PROJECT   TASK              STATUS
-4001    manager   podium    —                 idle
-4002    worker    podium    fix-login-bug     busy
-4003    worker    podium    update-analytics  busy
-4004    manager   master    —                 planning
-
-$ opencode attach http://localhost:4002
-# User now has direct TUI control of worker:podium:fix-login-bug
-# Master's ACP connection is unaffected
-# Ctrl-C to detach, return control to master
-```
-
-## MVP: First Projects
-
-### Phase 1: Core loop
-- Master process with basic event loop
-- Single manager session (OpenCode via ACP)
-- Single worker session
-- Text input (keyboard), plain text notification output
-- No voice, no learning, no backlog
-
-### Phase 2: Full single-project
-- Manager for podium project
-- Planner within manager
-- Dynamic workers (up to 2)
-- Backlog management
-- Split layout UI
-- Session seizability
-
-### Phase 3: Self-bootstrap
-- Add manager for master repo
-- Self-restart via watchdog
-- State serialization/restoration
-- Preference learning (start with project loop)
-
-### Phase 4: Voice + multi-project
-- whisper-stream voice input
-- Meta learning loop
-- Multiple managers running in parallel
-- Input routing (meta vs project)
-
-### Phase 5: Maturity
-- Herdr integration for UI
-- Notification format refinement
-- Cross-project coordination
-- Additional harness support (Claude Code, Codex)
+Backlogs are human-editable and support queued, started, done, failed, and cancelled tasks,
+dependencies, priorities, kinds, and feedback. Runtime state contains the input journal, typed pending
+inputs, repository gates/actions, stash sets, planning records, worker artifacts, manager activity,
+session records, restart state, and presentation preferences.

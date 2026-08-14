@@ -12,3 +12,5 @@ data/state/
 data/backlogs/*.md
 data/preferences/
 data/meta/
+data/.opencode/
+.lavish/

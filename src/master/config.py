@@ -6,6 +6,45 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+MIN_OPENCODE_VERSION = (1, 18, 16)
+MASTER_COMPACTION_CONFIG: dict[str, object] = {
+    "auto": True,
+    "prune": True,
+    "tail_turns": 12,
+    "preserve_recent_tokens": 16_000,
+    "reserved": 12_000,
+}
+
+
+def normalize_base_branch(value: object) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"invalid project base_branch: {value!r}")
+    raw = str(value).strip()
+    prefix = "refs/heads/"
+    branch = raw[len(prefix) :] if raw.startswith(prefix) else raw
+    invalid_character = any(
+        ord(character) < 32 or ord(character) == 127 or character in " ~^:?*[\\"
+        for character in branch
+    )
+    invalid_component = any(
+        not component or component.startswith(".") or component.endswith(".lock")
+        for component in branch.split("/")
+    )
+    if (
+        not branch
+        or raw.startswith("refs/") and not raw.startswith(prefix)
+        or branch.startswith("-")
+        or branch == "HEAD"
+        or branch.endswith(".")
+        or ".." in branch
+        or "@{" in branch
+        or branch == "@"
+        or invalid_character
+        or invalid_component
+    ):
+        raise ValueError(f"invalid project base_branch: {raw!r}")
+    return f"{prefix}{branch}"
+
 
 @dataclass(frozen=True, slots=True)
 class ProjectConfig:
@@ -13,6 +52,7 @@ class ProjectConfig:
     path: Path
     aliases: tuple[str, ...] = ()
     max_workers: int = 4
+    base_branch: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,6 +63,15 @@ class VoiceConfig:
     incomplete_silence_seconds: float = 12.0
     clarification_timeout: float = 60.0
     vad_threshold: float = 0.6
+    explicit_send: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ModelConfig:
+    router: str | None = None
+    manager: str | None = None
+    planner: str | None = None
+    worker: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,6 +80,7 @@ class MasterConfig:
     data_dir: Path
     projects: tuple[ProjectConfig, ...]
     voice: VoiceConfig = field(default_factory=VoiceConfig)
+    models: ModelConfig = field(default_factory=ModelConfig)
     batch_window: float = 0.25
     backlog_poll_interval: float = 2.0
     idle_timeout: float = 900.0
@@ -41,6 +91,7 @@ class MasterConfig:
     opencode_command: str = "opencode"
     routing_timeout: float = 15.0
     routing_confidence: float = 0.5
+    show_task_updates: bool = False
 
     @classmethod
     def load(cls, path: Path) -> MasterConfig:
@@ -58,6 +109,11 @@ class MasterConfig:
                 path=(base / str(row["path"])).resolve(),
                 aliases=tuple(str(alias) for alias in row.get("aliases", [])),
                 max_workers=max(1, int(row.get("max_workers", 4))),
+                base_branch=(
+                    normalize_base_branch(row["base_branch"])
+                    if row.get("base_branch") is not None
+                    else None
+                ),
             )
             for row in project_rows
         )
@@ -78,6 +134,14 @@ class MasterConfig:
             ),
             clarification_timeout=max(0.01, float(voice_row.get("clarification_timeout", 60.0))),
             vad_threshold=min(1.0, max(0.0, float(voice_row.get("vad_threshold", 0.6)))),
+            explicit_send=bool(voice_row.get("explicit_send", False)),
+        )
+        model_row = raw.get("models", {})
+        models = ModelConfig(
+            router=model_row.get("router"),
+            manager=model_row.get("manager"),
+            planner=model_row.get("planner"),
+            worker=model_row.get("worker"),
         )
         data_dir = (base / str(settings.get("data_dir", "data"))).resolve()
         return cls(
@@ -85,6 +149,7 @@ class MasterConfig:
             data_dir=data_dir,
             projects=projects,
             voice=voice,
+            models=models,
             batch_window=max(0.0, float(settings.get("batch_window", 0.25))),
             backlog_poll_interval=max(0.1, float(settings.get("backlog_poll_interval", 2.0))),
             idle_timeout=max(1.0, float(settings.get("idle_timeout", 900.0))),
@@ -95,6 +160,7 @@ class MasterConfig:
             opencode_command=str(settings.get("opencode_command", "opencode")),
             routing_timeout=max(1.0, float(settings.get("routing_timeout", 15.0))),
             routing_confidence=min(1.0, max(0.0, float(settings.get("routing_confidence", 0.5)))),
+            show_task_updates=bool(settings.get("show_task_updates", False)),
         )
 
     def project(self, name: str) -> ProjectConfig:

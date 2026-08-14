@@ -13,6 +13,7 @@ class TaskState(StrEnum):
     STARTED = "started"
     DONE = "done"
     FAILED = "failed"
+    CANCELLED = "cancelled"
 
 
 class TaskKind(StrEnum):
@@ -43,10 +44,11 @@ class TaskFeedback:
 
 
 VALID_TRANSITIONS = {
-    TaskState.QUEUED: {TaskState.STARTED},
+    TaskState.QUEUED: {TaskState.STARTED, TaskState.CANCELLED},
     TaskState.STARTED: {TaskState.DONE, TaskState.FAILED, TaskState.QUEUED},
     TaskState.FAILED: {TaskState.QUEUED},
     TaskState.DONE: set(),
+    TaskState.CANCELLED: set(),
 }
 
 

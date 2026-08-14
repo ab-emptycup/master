@@ -5,8 +5,10 @@ backlog_poll_interval = 2.0
 idle_timeout = 900.0
 max_total_workers = 6
 notification_history = 500
+show_task_updates = false
 auto_restart = true
 use_worktrees = true
+routing_timeout = 30.0
 
 [voice]
 enabled = false
@@ -15,6 +17,13 @@ silence_seconds = 3
 incomplete_silence_seconds = 12
 clarification_timeout = 60
 vad_threshold = 0.6
+explicit_send = true
+
+[models]
+router = "azure-cognitive-services/gpt-5.6-sol"
+manager = "azure-cognitive-services/gpt-5.6-sol"
+planner = "azure-cognitive-services/gpt-5.6-sol"
+worker = "azure-cognitive-services/gpt-5.6-terra"
 
 [[projects]]
 name = "master"

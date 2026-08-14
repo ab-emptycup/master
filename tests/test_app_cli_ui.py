@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,13 +10,19 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from master.__main__ import main
+from master.__main__ import _opencode_document_errors, main
 from master.config import MasterConfig
 from master.core.loop import MasterApplication, enqueue_input
 from master.core.models import (
+    InputRecord,
     InputSource,
+    InputStatus,
     Notification,
+    NotificationCategory,
     NotificationLevel,
+    PendingInput,
+    PendingInputKind,
+    PendingInputStatus,
     RuntimeState,
     SessionRecord,
     SessionRole,
@@ -23,8 +30,14 @@ from master.core.models import (
     VoiceDraftStatus,
 )
 from master.core.state import StateStore
-from master.harness.manager import ScheduleAction, ScheduleDecision
-from master.harness.router import MasterDecision, MasterIntent, MasterRoute, RoutingError
+from master.harness.manager import ROUTE_EFFECT_TAG, ScheduleAction, ScheduleDecision
+from master.harness.router import (
+    MasterClarification,
+    MasterDecision,
+    MasterIntent,
+    MasterRoute,
+    RoutingError,
+)
 from master.tracking.backlog import BacklogStore
 from master.tracking.tasks import FeedbackStatus, Task, TaskSource, TaskState
 from master.ui.layout import SplitLayout
@@ -58,16 +71,44 @@ async def wait_for_background_dispatch(app: MasterApplication) -> None:
         await asyncio.gather(*tasks)
 
 
+class MutableClock:
+    def __init__(self, current: datetime) -> None:
+        self.current = current
+
+    def __call__(self) -> datetime:
+        return self.current
+
+    def advance(self, seconds: float) -> None:
+        self.current += timedelta(seconds=seconds)
+
+
+def route_task(app: MasterApplication, title: str) -> None:
+    app.master_router.route = AsyncMock(  # type: ignore[method-assign]
+        return_value=MasterDecision(
+            (
+                MasterRoute(
+                    MasterIntent.TASK,
+                    "project-0",
+                    title=title,
+                    description=title,
+                    acceptance_criteria=("Implementation is verified",),
+                ),
+            ),
+            confidence=0.9,
+        )
+    )
+
+
 @pytest.mark.asyncio
-async def test_application_queues_user_task_without_agent(tmp_path: Path) -> None:
+async def test_router_failure_does_not_queue_from_keywords(tmp_path: Path) -> None:
     config = MasterConfig.load(config_file(tmp_path))
     app = MasterApplication(config)
 
     await app.handle_input("implement audit logging")
 
     tasks = BacklogStore(config.data_dir / "backlogs").for_project("project-0").load()
-    assert len(tasks) == 1
-    assert tasks[0].title == "implement audit logging"
+    assert tasks == []
+    assert any(item.category is NotificationCategory.FAILURE for item in app.notifications.history)
 
 
 @pytest.mark.asyncio
@@ -122,15 +163,235 @@ async def test_master_llm_answers_status_without_project_manager(tmp_path: Path)
     config = MasterConfig.load(config_file(tmp_path))
     app = MasterApplication(config)
     app.master_router.route = AsyncMock(  # type: ignore[method-assign]
-        return_value=MasterDecision(
-            (MasterRoute(MasterIntent.STATUS, response="No tasks are active."),),
-            confidence=0.9,
-        )
+        return_value=MasterDecision(answer="No tasks are active.", confidence=0.9)
     )
 
     await app.handle_input("what is currently running?")
 
     assert app.notifications.history[-1].message == "No tasks are active."
+
+
+@pytest.mark.asyncio
+async def test_master_answer_and_task_are_replayed_exactly_once(tmp_path: Path) -> None:
+    app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
+    app.master_router.route = AsyncMock(  # type: ignore[method-assign]
+        return_value=MasterDecision(
+            (
+                MasterRoute(
+                    MasterIntent.TASK,
+                    "project-0",
+                    title="Add audit logging",
+                    description="Persist changes",
+                    acceptance_criteria=("Changes include actors",),
+                ),
+            ),
+            answer="I will queue this.",
+            confidence=0.9,
+        )
+    )
+
+    await app.handle_input("add auditing", "input-1", InputSource.INBOX)
+    await app.handle_input("add auditing", "input-1", InputSource.INBOX)
+
+    assert len(app.backlogs.for_project("project-0").load()) == 1
+    answers = [
+        item for item in app.notifications.history if item.message == "I will queue this."
+    ]
+    assert len(answers) == 1
+    record = app.state.input_records["input-1"]
+    assert record.answer_notification_id == answers[0].id
+    assert record.route_effects[0]["status"] == "applied"
+
+
+class SimulatedRouteCrash(BaseException):
+    pass
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", [InputSource.TYPED, InputSource.VOICE])
+async def test_interactive_task_crash_reconciles_from_envelope_identity(
+    tmp_path: Path, source: InputSource
+) -> None:
+    config = MasterConfig.load(config_file(tmp_path))
+    app = MasterApplication(config)
+    route_task(app, "Persist route identity")
+    await app.inputs.put("persist route identity", source)
+    envelope = await app.inputs.get_envelope()
+    assert envelope.id.startswith(f"interactive-{source.value}-")
+
+    dispatch = app._dispatch_master_route
+
+    async def crash_after_task(*args: object, **kwargs: object) -> object:
+        await dispatch(*args, **kwargs)  # type: ignore[arg-type]
+        raise SimulatedRouteCrash
+
+    app._dispatch_master_route = crash_after_task  # type: ignore[method-assign]
+    with pytest.raises(SimulatedRouteCrash):
+        await app.handle_input(envelope.text, envelope.id, envelope.source)
+
+    effect_id = f"{envelope.id}:route:0"
+    expected_task_id = app._route_task_id(envelope.id, 0, effect_id)
+    assert app.store.load().input_records[envelope.id].route_effects[0]["status"] == (
+        "applying"
+    )
+
+    restored = MasterApplication(config)
+    await restored._reconcile_route_effects()
+    await restored.handle_input(envelope.text, envelope.id, envelope.source)
+
+    tasks = restored.backlogs.for_project("project-0").load()
+    assert [task.id for task in tasks] == [expected_task_id]
+    record = restored.state.input_records[envelope.id]
+    assert record.status is InputStatus.ROUTED
+    assert record.route_effects[0]["status"] == "applied"
+
+
+@pytest.mark.asyncio
+async def test_pending_answer_crash_reconciles_by_effect_id(tmp_path: Path) -> None:
+    config = MasterConfig.load(config_file(tmp_path))
+    app = MasterApplication(config)
+    pending = PendingInput(
+        id="pending-control",
+        kind=PendingInputKind.CONTROL_CONFIRMATION,
+        status=PendingInputStatus.OPEN,
+        prompt="Confirm?",
+        options=(
+            {"key": "confirm", "label": "Confirm"},
+            {"key": "cancel", "label": "Cancel"},
+        ),
+        allows_free_text=False,
+    )
+    app.state.pending_inputs[pending.id] = pending
+    await app.notifications.publish(pending.to_notification())
+    app.master_router.route = AsyncMock(  # type: ignore[method-assign]
+        return_value=MasterDecision(
+            routes=(
+                MasterRoute(
+                    MasterIntent.PENDING_INPUT_ANSWER,
+                    pending_id=pending.id,
+                    message="cancel",
+                ),
+            )
+        )
+    )
+    answer = app._answer_pending_input
+
+    async def crash_after_answer(*args: object, **kwargs: object) -> None:
+        await answer(*args, **kwargs)  # type: ignore[arg-type]
+        raise SimulatedRouteCrash
+
+    app._answer_pending_input = crash_after_answer  # type: ignore[method-assign]
+    with pytest.raises(SimulatedRouteCrash):
+        await app.handle_input("cancel it", "pending-answer-input", InputSource.TYPED)
+
+    effect_id = "pending-answer-input:route:0"
+    persisted = app.store.load()
+    assert persisted.pending_inputs[pending.id].resolution_effect_id == effect_id
+    assert persisted.input_records["pending-answer-input"].route_effects[0]["status"] == (
+        "applying"
+    )
+
+    restored = MasterApplication(config)
+    await restored._reconcile_route_effects()
+    await restored.handle_input("cancel it", "pending-answer-input", InputSource.TYPED)
+
+    record = restored.state.input_records["pending-answer-input"]
+    assert record.status is InputStatus.ROUTED
+    assert record.route_effects[0]["status"] == "applied"
+    assert restored.state.pending_inputs[pending.id].status is PendingInputStatus.RESOLVED
+
+
+async def leave_project_message_applying(app: MasterApplication) -> None:
+    app.master_router.route = AsyncMock(  # type: ignore[method-assign]
+        return_value=MasterDecision(
+            (
+                MasterRoute(
+                    MasterIntent.PROJECT_MESSAGE,
+                    "project-0",
+                    message="Inspect the current design",
+                ),
+            ),
+            confidence=0.9,
+        )
+    )
+    manager = app.managers.get("project-0")
+    manager.forward = AsyncMock(return_value={})  # type: ignore[method-assign]
+    dispatch = app._dispatch_master_route
+
+    async def crash_after_delivery(*args: object, **kwargs: object) -> object:
+        await dispatch(*args, **kwargs)  # type: ignore[arg-type]
+        raise SimulatedRouteCrash
+
+    app._dispatch_master_route = crash_after_delivery  # type: ignore[method-assign]
+    with pytest.raises(SimulatedRouteCrash):
+        await app.handle_input("Inspect the current design", "input-1", InputSource.INBOX)
+    persisted = app.store.load().input_records["input-1"].route_effects[0]
+    assert persisted["id"] == "input-1:route:0"
+    assert persisted["status"] == "applying"
+
+
+@pytest.mark.asyncio
+async def test_project_message_crash_reconciles_from_session_without_duplicate(
+    tmp_path: Path,
+) -> None:
+    config = MasterConfig.load(config_file(tmp_path))
+    await leave_project_message_applying(MasterApplication(config))
+    app = MasterApplication(config)
+    effect_id = "input-1:route:0"
+    session = SessionRecord(
+        "manager-record",
+        SessionRole.MANAGER,
+        "project-0",
+        "http://example.test",
+        1234,
+        SessionStatus.IDLE,
+        session_id="manager-session",
+    )
+    marker = f'<{ROUTE_EFFECT_TAG} id="{effect_id}" />'
+    client = SimpleNamespace(
+        messages=AsyncMock(
+            return_value=[
+                {
+                    "info": {"role": "user", "id": "request-message"},
+                    "parts": [{"type": "text", "text": marker}],
+                },
+                {
+                    "info": {"role": "assistant", "id": "response-message"},
+                    "parts": [{"type": "text", "text": '{"notification":"done"}'}],
+                },
+            ]
+        )
+    )
+    manager = app.managers.get("project-0")
+    manager.manager = SimpleNamespace(record=session, client=client)  # type: ignore[assignment]
+    manager.forward = AsyncMock()  # type: ignore[method-assign]
+
+    await app._reconcile_route_effects()
+    await app.handle_input("Inspect the current design", "input-1", InputSource.INBOX)
+
+    effect = app.state.input_records["input-1"].route_effects[0]
+    assert effect["status"] == "applied"
+    assert effect["result_reference"]["message_id"] == "response-message"
+    manager.forward.assert_not_awaited()  # type: ignore[union-attr]
+
+
+@pytest.mark.asyncio
+async def test_project_message_startup_replay_is_uncertain_without_delivery_proof(
+    tmp_path: Path,
+) -> None:
+    config = MasterConfig.load(config_file(tmp_path))
+    await leave_project_message_applying(MasterApplication(config))
+    app = MasterApplication(config)
+    manager = app.managers.get("project-0")
+    manager.forward = AsyncMock()  # type: ignore[method-assign]
+
+    await app._reconcile_route_effects()
+    await app.handle_input("Inspect the current design", "input-1", InputSource.INBOX)
+
+    record = app.state.input_records["input-1"]
+    assert record.route_effects[0]["status"] == "uncertain"
+    assert record.status.value == "failed"
+    manager.forward.assert_not_awaited()  # type: ignore[union-attr]
 
 
 @pytest.mark.asyncio
@@ -148,7 +409,7 @@ async def test_very_low_confidence_voice_is_silently_ignored(tmp_path: Path) -> 
 
 
 @pytest.mark.asyncio
-async def test_low_confidence_typed_prompt_is_replaced_without_stream_spam(
+async def test_low_confidence_typed_input_does_not_create_pending_or_mutate(
     tmp_path: Path,
 ) -> None:
     app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
@@ -159,15 +420,16 @@ async def test_low_confidence_typed_prompt_is_replaced_without_stream_spam(
     await app.handle_input("first incomplete request")
     await app.handle_input("second incomplete request")
 
-    assert len(app.notifications.pending) == 1
-    assert len(app.notifications.history) == 1
-    assert "0.3" not in app.notifications.history[0].message
-    assert app.state.pending_route is not None
-    assert app.state.pending_route.request == "second incomplete request"
+    assert app.notifications.pending == ()
+    assert app.state.pending_route is None
+    assert app.backlogs.for_project("project-0").load() == []
+    assert sum(
+        item.category is NotificationCategory.FAILURE for item in app.notifications.history
+    ) == 2
 
 
 @pytest.mark.asyncio
-async def test_ambiguous_voice_replaces_one_prompt_without_numeric_noise(
+async def test_ambiguous_voice_failure_does_not_create_pending_input(
     tmp_path: Path,
 ) -> None:
     app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
@@ -178,9 +440,8 @@ async def test_ambiguous_voice_replaces_one_prompt_without_numeric_noise(
     await app.handle_input("maybe change that", source=InputSource.VOICE)
     await app.handle_input("change the other thing", source=InputSource.VOICE)
 
-    assert len(app.notifications.pending) == 1
-    assert len(app.notifications.history) == 1
-    assert "0.49" not in app.notifications.history[0].message
+    assert app.notifications.pending == ()
+    assert app.state.pending_route is None
 
 
 @pytest.mark.asyncio
@@ -255,8 +516,15 @@ async def test_voice_feedback_fragments_are_coalesced_before_replanning(
     backlog.transition(task.id, TaskState.STARTED)
     app.state.add_active_task("project-0", task.id)
     app.master_router.route = AsyncMock(  # type: ignore[method-assign]
-        return_value=MasterDecision(
-            (MasterRoute(MasterIntent.FEEDBACK, "project-0", task_id=task.id),),
+        side_effect=lambda text, *_args, **_kwargs: MasterDecision(
+            (
+                MasterRoute(
+                    MasterIntent.FEEDBACK,
+                    "project-0",
+                    task_id=task.id,
+                    message=text,
+                ),
+            ),
             confidence=0.9,
         )
     )
@@ -372,9 +640,47 @@ async def test_bare_quit_requires_explicit_command(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_control_confirmation_uses_exact_pending_id_and_slash_handler(
+    tmp_path: Path,
+) -> None:
+    app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
+    app.master_router.route = AsyncMock(  # type: ignore[method-assign]
+        return_value=MasterDecision(
+            (MasterRoute(MasterIntent.CONTROL, control="clear_tasks"),), confidence=0.9
+        )
+    )
+    app.clear_manager_tasks = AsyncMock()  # type: ignore[method-assign]
+
+    await app.handle_input("clear all tasks")
+    pending = next(iter(app.state.pending_inputs.values()))
+    assert pending.context_id == "/clear-tasks"
+
+    await app.handle_input(f"/answer {pending.id} confirm")
+
+    app.clear_manager_tasks.assert_awaited_once()
+    assert app.state.pending_inputs[pending.id].status.value == "resolved"
+
+
+def test_master_context_hooks_extend_authoritative_snapshot(tmp_path: Path) -> None:
+    app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
+    app.register_master_context(lambda: {"deployment": {"state": "healthy"}})
+
+    snapshot = app._routing_snapshot()
+
+    assert snapshot["extensions"] == {"deployment": {"state": "healthy"}}
+    assert snapshot["schema_version"] == 1
+
+
+@pytest.mark.asyncio
 async def test_application_records_meta_feedback(tmp_path: Path) -> None:
     config = MasterConfig.load(config_file(tmp_path, projects=2))
     app = MasterApplication(config)
+    app.master_router.route = AsyncMock(  # type: ignore[method-assign]
+        return_value=MasterDecision(
+            (MasterRoute(MasterIntent.META, message="the system sends too many notifications"),),
+            confidence=0.9,
+        )
+    )
 
     await app.handle_input("the system sends too many notifications")
 
@@ -385,6 +691,15 @@ async def test_application_records_meta_feedback(tmp_path: Path) -> None:
 async def test_application_requests_project_for_ambiguous_input(tmp_path: Path) -> None:
     config = MasterConfig.load(config_file(tmp_path, projects=2))
     app = MasterApplication(config)
+    app.master_router.route = AsyncMock(  # type: ignore[method-assign]
+        return_value=MasterDecision(
+            clarification=MasterClarification(
+                "Which project should receive this input?",
+                candidate_projects=("project-0", "project-1"),
+            ),
+            confidence=0.4,
+        )
+    )
 
     await app.handle_input("looks fine")
 
@@ -395,11 +710,21 @@ async def test_application_requests_project_for_ambiguous_input(tmp_path: Path) 
 async def test_application_persists_ambiguous_and_pending_input(tmp_path: Path) -> None:
     config = MasterConfig.load(config_file(tmp_path, projects=2))
     app = MasterApplication(config)
+    app.master_router.route = AsyncMock(  # type: ignore[method-assign]
+        return_value=MasterDecision(
+            clarification=MasterClarification(
+                "Which project should receive this input?",
+                candidate_projects=("project-0", "project-1"),
+            ),
+            confidence=0.4,
+        )
+    )
 
     await app.handle_input("looks fine")
     restored = MasterApplication(config)
 
-    assert restored.state.ambiguous_inputs == ["looks fine"]
+    assert restored.state.pending_route is not None
+    assert restored.state.pending_route.request == "looks fine"
     assert restored.notifications.pending[0].message == "Which project should receive this input?"
 
 
@@ -413,8 +738,21 @@ async def test_application_routes_answer_to_waiting_task(tmp_path: Path) -> None
     backlog.transition(task.id, TaskState.STARTED)
     app.state.add_active_task("project-0", task.id)
     app.state.add_waiting_task("project-0", task.id)
-    await app.notifications.publish(
-        Notification("project-0", "Which database?", NotificationLevel.INPUT, True)
+    pending = Notification(
+        "project-0", "Which database?", NotificationLevel.INPUT, True, context_id=task.id
+    )
+    await app.notifications.publish(pending)
+    app.master_router.route = AsyncMock(  # type: ignore[method-assign]
+        return_value=MasterDecision(
+            (
+                MasterRoute(
+                    MasterIntent.PENDING_INPUT_ANSWER,
+                    pending_id=pending.pending_id,
+                    message="use SQLite",
+                ),
+            ),
+            confidence=0.9,
+        )
     )
     manager = app.managers.get("project-0")
     manager.resume_waiting = AsyncMock()  # type: ignore[method-assign]
@@ -425,7 +763,7 @@ async def test_application_routes_answer_to_waiting_task(tmp_path: Path) -> None
     await app.handle_input("project-0 use SQLite")
 
     manager.resume_waiting.assert_awaited_once()
-    assert manager.resume_waiting.await_args.args[0] == "project-0 use SQLite"
+    assert manager.resume_waiting.await_args.args[0] == "use SQLite"
     assert app.notifications.pending == ()
 
 
@@ -448,7 +786,13 @@ async def test_waiting_answer_keeps_a_new_follow_up_question(tmp_path: Path) -> 
     await app.notifications.publish(original)
     app.master_router.route = AsyncMock(  # type: ignore[method-assign]
         return_value=MasterDecision(
-            (MasterRoute(MasterIntent.ANSWER, "project-0", task_id=task.id),),
+            (
+                MasterRoute(
+                    MasterIntent.PENDING_INPUT_ANSWER,
+                    pending_id=original.pending_id,
+                    message="use SQLite",
+                ),
+            ),
             confidence=0.9,
         )
     )
@@ -482,15 +826,28 @@ async def test_failed_waiting_answer_keeps_pending_question(tmp_path: Path) -> N
     backlog.transition(task.id, TaskState.STARTED)
     app.state.add_active_task("project-0", task.id)
     app.state.add_waiting_task("project-0", task.id)
-    pending = Notification("project-0", "Which database?", NotificationLevel.INPUT, True)
+    pending = Notification(
+        "project-0", "Which database?", NotificationLevel.INPUT, True, context_id=task.id
+    )
     await app.notifications.publish(pending)
+    app.master_router.route = AsyncMock(  # type: ignore[method-assign]
+        return_value=MasterDecision(
+            (
+                MasterRoute(
+                    MasterIntent.PENDING_INPUT_ANSWER,
+                    pending_id=pending.pending_id,
+                    message="use SQLite",
+                ),
+            ),
+            confidence=0.9,
+        )
+    )
     manager = app.managers.get("project-0")
     manager.resume_waiting = AsyncMock(  # type: ignore[method-assign]
         side_effect=RuntimeError("manager unavailable")
     )
 
-    with pytest.raises(RuntimeError, match="manager unavailable"):
-        await app.handle_input("project-0 use SQLite")
+    await app.handle_input("project-0 use SQLite")
 
     assert app.notifications.pending == (pending,)
 
@@ -514,7 +871,14 @@ async def test_feedback_preempting_waiting_task_resolves_its_question(tmp_path: 
     await app.notifications.publish(pending)
     app.master_router.route = AsyncMock(  # type: ignore[method-assign]
         return_value=MasterDecision(
-            (MasterRoute(MasterIntent.FEEDBACK, "project-0", task_id=waiting.id),),
+            (
+                MasterRoute(
+                    MasterIntent.FEEDBACK,
+                    "project-0",
+                    task_id=waiting.id,
+                    message="use the local database",
+                ),
+            ),
             confidence=0.9,
         )
     )
@@ -539,10 +903,24 @@ async def test_waiting_answer_resolves_project_prompt_not_newer_master_prompt(
     backlog.transition(task.id, TaskState.STARTED)
     app.state.add_active_task("project-0", task.id)
     app.state.add_waiting_task("project-0", task.id)
-    project_pending = Notification("project-0", "Which database?", NotificationLevel.INPUT, True)
+    project_pending = Notification(
+        "project-0", "Which database?", NotificationLevel.INPUT, True, context_id=task.id
+    )
     master_pending = Notification("master", "Restart now?", NotificationLevel.INPUT, True)
     await app.notifications.publish(project_pending)
     await app.notifications.publish(master_pending)
+    app.master_router.route = AsyncMock(  # type: ignore[method-assign]
+        return_value=MasterDecision(
+            (
+                MasterRoute(
+                    MasterIntent.PENDING_INPUT_ANSWER,
+                    pending_id=project_pending.pending_id,
+                    message="use SQLite",
+                ),
+            ),
+            confidence=0.9,
+        )
+    )
     manager = app.managers.get("project-0")
     manager.resume_waiting = AsyncMock()  # type: ignore[method-assign]
 
@@ -566,6 +944,7 @@ async def test_explicit_new_task_is_queued_while_another_waits(tmp_path: Path) -
     manager.schedule = AsyncMock(  # type: ignore[method-assign]
         return_value=ScheduleDecision(ScheduleAction.QUEUE)
     )
+    route_task(app, "implement audit logging")
 
     await app.handle_input("project-0 implement audit logging")
     await wait_for_background_dispatch(app)
@@ -678,6 +1057,7 @@ async def test_manager_can_queue_new_task_without_preempting_active_work(tmp_pat
     manager.schedule = AsyncMock(  # type: ignore[method-assign]
         return_value=ScheduleDecision(ScheduleAction.QUEUE, reason="finish current work")
     )
+    route_task(app, "implement audit logging")
     await started.wait()
 
     try:
@@ -697,6 +1077,7 @@ async def test_manager_can_queue_new_task_without_preempting_active_work(tmp_pat
 @pytest.mark.asyncio
 async def test_slow_manager_scheduling_does_not_block_task_ingress(tmp_path: Path) -> None:
     app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
+    route_task(app, "implement audit logging")
     backlog = app.backlogs.for_project("project-0")
     active = Task.create("Existing task")
     backlog.add(active)
@@ -734,6 +1115,7 @@ async def test_failed_background_scheduling_retries_without_restart(tmp_path: Pa
     manager.schedule = AsyncMock(  # type: ignore[method-assign]
         side_effect=[RuntimeError("temporary outage"), ScheduleDecision(ScheduleAction.QUEUE)]
     )
+    route_task(app, "implement audit logging")
 
     await app.handle_input("implement audit logging")
     await wait_for_background_dispatch(app)
@@ -765,6 +1147,7 @@ async def test_manager_can_interrupt_selected_task_for_new_work(tmp_path: Path) 
         )
     )
     app._preempt_task = AsyncMock()  # type: ignore[method-assign]
+    route_task(app, "implement replacement")
 
     await app.handle_input("implement replacement")
     await wait_for_background_dispatch(app)
@@ -787,6 +1170,7 @@ async def test_manager_can_authorize_parallel_task(tmp_path: Path) -> None:
     manager.schedule = AsyncMock(  # type: ignore[method-assign]
         return_value=ScheduleDecision(ScheduleAction.PARALLEL, reason="independent")
     )
+    route_task(app, "implement audit logging")
 
     await app.handle_input("implement audit logging")
     await wait_for_background_dispatch(app)
@@ -933,15 +1317,24 @@ async def test_interrupted_task_does_not_restart_before_prioritized_replacement(
 
 
 @pytest.mark.asyncio
-async def test_feedback_attaches_to_inferred_task_and_reaches_manager(tmp_path: Path) -> None:
+async def test_feedback_attaches_to_exact_router_target(tmp_path: Path) -> None:
     config = MasterConfig.load(config_file(tmp_path))
     app = MasterApplication(config)
     backlog = app.backlogs.for_project("project-0")
     task = Task.create("Improve the task queue panel")
     backlog.add(task)
-    manager = app.managers.get("project-0")
-    manager.forward = AsyncMock(  # type: ignore[method-assign]
-        return_value={"target_task_id": task.id, "notification": "feedback applied"}
+    app.master_router.route = AsyncMock(  # type: ignore[method-assign]
+        return_value=MasterDecision(
+            (
+                MasterRoute(
+                    MasterIntent.FEEDBACK,
+                    "project-0",
+                    task_id=task.id,
+                    message="instead show worker status inline",
+                ),
+            ),
+            confidence=0.9,
+        )
     )
 
     await app.handle_input("instead show worker status inline")
@@ -951,7 +1344,7 @@ async def test_feedback_attaches_to_inferred_task_and_reaches_manager(tmp_path: 
     assert feedback[0].text == "instead show worker status inline"
     assert feedback[0].status is FeedbackStatus.MANAGER
     assert any(
-        "manager acknowledged feedback" in item.message for item in app.notifications.history
+        "manager accepted feedback" in item.message for item in app.notifications.history
     )
 
 
@@ -977,34 +1370,82 @@ async def test_clear_tasks_cancels_work_and_empties_all_manager_queues(tmp_path:
 
 
 @pytest.mark.asyncio
-async def test_clear_stream_preserves_conversation_and_pending_input(tmp_path: Path) -> None:
+async def test_clear_clears_stream_and_preserves_pending_input(tmp_path: Path) -> None:
     app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
     pending = Notification("master", "Which project?", needs_input=True)
     await app.notifications.publish(Notification("master", "Previous response"))
     await app.notifications.publish(pending)
-    conversation = object()
-    app.master_router.handle = conversation  # type: ignore[assignment]
+    app.master_router.clear = AsyncMock()  # type: ignore[method-assign]
+    app.master_router.route = AsyncMock()  # type: ignore[method-assign]
+
+    await app.handle_input("/clear")
+
+    assert app.notifications.history == ()
+    assert app.notifications.pending == (pending,)
+    app.master_router.clear.assert_awaited_once_with()
+    app.master_router.route.assert_not_awaited()
+    assert app.state.stream_hidden_before is not None
+
+    restored = MasterApplication(MasterConfig.load(config_file(tmp_path)))
+    assert restored.notifications.history == ()
+    assert len(restored.notifications.pending) == 1
+
+
+@pytest.mark.asyncio
+async def test_clear_stream_is_presentation_only(tmp_path: Path) -> None:
+    app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
+    pending = Notification("master", "Which project?", needs_input=True)
+    await app.notifications.publish(Notification("master", "Previous response"))
+    await app.notifications.publish(pending)
+    app.master_router.clear = AsyncMock()  # type: ignore[method-assign]
     app.master_router.route = AsyncMock()  # type: ignore[method-assign]
 
     await app.handle_input("/clear-stream")
 
     assert app.notifications.history == ()
     assert app.notifications.pending == (pending,)
-    assert app.master_router.handle is conversation
+    app.master_router.clear.assert_not_awaited()
     app.master_router.route.assert_not_awaited()
+    assert app.state.stream_hidden_before is not None
+    assert len(app.notifications.history_path.read_text(encoding="utf-8").splitlines()) == 2
 
 
 @pytest.mark.asyncio
-async def test_clear_resets_master_dream_and_reports_outcome(tmp_path: Path) -> None:
+async def test_status_and_stream_task_controls_are_deterministic_and_persisted(
+    tmp_path: Path,
+) -> None:
+    config = MasterConfig.load(config_file(tmp_path))
+    app = MasterApplication(config)
+    app.master_router.route = AsyncMock()  # type: ignore[method-assign]
+    task = Task.create("Visible status task")
+    app.backlogs.for_project("project-0").add(task)
+
+    await app.handle_input("/status project-0")
+    await app.handle_input("/stream tasks on")
+
+    assert "project-0: manager" in app.notifications.history[-2].message
+    assert app.notifications.history[-2].category is NotificationCategory.MASTER_ANSWER
+    assert app.show_task_updates() is True
+    assert StateStore(config.data_dir / "state").load().stream_show_task_updates is True
+    app.master_router.route.assert_not_awaited()
+
+    restored = MasterApplication(config)
+    assert restored.show_task_updates() is True
+
+
+@pytest.mark.asyncio
+async def test_clear_resets_router_and_clears_stream(tmp_path: Path) -> None:
     app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
     app.master_router.clear = AsyncMock()  # type: ignore[method-assign]
     app.master_router.route = AsyncMock()  # type: ignore[method-assign]
+    await app.notifications.publish(Notification("master", "old message"))
 
     await app.handle_input("/clear")
 
     app.master_router.clear.assert_awaited_once_with()
     app.master_router.route.assert_not_awaited()
-    assert app.notifications.history[-1].message == "master dream cleared"
+    assert app.notifications.history == ()
+    assert app.state.stream_hidden_before is not None
 
 
 @pytest.mark.asyncio
@@ -1017,6 +1458,7 @@ async def test_voice_clear_invokes_clear_without_routing(tmp_path: Path) -> None
 
     app.master_router.clear.assert_awaited_once_with()
     app.master_router.route.assert_not_awaited()
+    assert app.state.stream_hidden_before is not None
 
 
 @pytest.mark.asyncio
@@ -1126,7 +1568,7 @@ async def test_clear_waits_for_execution_cleanup_and_blocks_new_planners(tmp_pat
 
 
 @pytest.mark.asyncio
-async def test_ambiguous_feedback_is_attached_after_task_selection(tmp_path: Path) -> None:
+async def test_feedback_router_selects_one_of_multiple_tasks(tmp_path: Path) -> None:
     config = MasterConfig.load(config_file(tmp_path))
     app = MasterApplication(config)
     backlog = app.backlogs.for_project("project-0")
@@ -1134,23 +1576,28 @@ async def test_ambiguous_feedback_is_attached_after_task_selection(tmp_path: Pat
     voice_task = Task.create("Tune voice filtering")
     backlog.add(queue_task)
     backlog.add(voice_task)
-    manager = app.managers.get("project-0")
-    manager.forward = AsyncMock(  # type: ignore[method-assign]
-        side_effect=[
-            {"needs_input": True, "notification": "Which task?"},
-            {"target_task_id": queue_task.id, "notification": "feedback applied"},
-        ]
+    app.master_router.route = AsyncMock(  # type: ignore[method-assign]
+        return_value=MasterDecision(
+            (
+                MasterRoute(
+                    MasterIntent.FEEDBACK,
+                    "project-0",
+                    task_id=queue_task.id,
+                    message="instead make it more compact",
+                ),
+            ),
+            confidence=0.9,
+        )
     )
 
     await app.handle_input("instead make it more compact")
-    await app.handle_input("the task queue panel")
 
     assert backlog.get(queue_task.id).feedback[0].text == "instead make it more compact"
     assert backlog.get(voice_task.id).feedback == ()
 
 
 @pytest.mark.asyncio
-async def test_ambiguous_feedback_context_survives_restart(tmp_path: Path) -> None:
+async def test_exact_feedback_target_works_after_restart(tmp_path: Path) -> None:
     config = MasterConfig.load(config_file(tmp_path))
     app = MasterApplication(config)
     backlog = app.backlogs.for_project("project-0")
@@ -1158,17 +1605,21 @@ async def test_ambiguous_feedback_context_survives_restart(tmp_path: Path) -> No
     voice_task = Task.create("Tune voice filtering")
     backlog.add(queue_task)
     backlog.add(voice_task)
-    app.managers.get("project-0").forward = AsyncMock(  # type: ignore[method-assign]
-        return_value={"needs_input": True, "notification": "Which task?"}
-    )
-
-    await app.handle_input("instead make it more compact")
-
     restored = MasterApplication(config)
-    restored.managers.get("project-0").forward = AsyncMock(  # type: ignore[method-assign]
-        return_value={"target_task_id": queue_task.id, "notification": "feedback applied"}
+    restored.master_router.route = AsyncMock(  # type: ignore[method-assign]
+        return_value=MasterDecision(
+            (
+                MasterRoute(
+                    MasterIntent.FEEDBACK,
+                    "project-0",
+                    task_id=queue_task.id,
+                    message="instead make it more compact",
+                ),
+            ),
+            confidence=0.9,
+        )
     )
-    await restored.handle_input("the task queue panel")
+    await restored.handle_input("instead make it more compact")
 
     restored_backlog = restored.backlogs.for_project("project-0")
     assert restored_backlog.get(queue_task.id).feedback[0].text == ("instead make it more compact")
@@ -1238,6 +1689,24 @@ def test_manager_queue_snapshot_tracks_worker_progress_and_staleness(tmp_path: P
 
     workers = app.manager_queue_snapshot()[0].tasks[0].workers
     assert [item.id for item in workers] == [worker.id, stopped.id]
+
+
+def test_manager_queue_snapshot_excludes_failures_but_keeps_completed(tmp_path: Path) -> None:
+    config = MasterConfig.load(config_file(tmp_path))
+    app = MasterApplication(config)
+    backlog = app.backlogs.for_project("project-0")
+    completed = Task.create("Completed")
+    failed = Task.create("Failed")
+    backlog.save(
+        [
+            completed.transition(TaskState.STARTED).transition(TaskState.DONE),
+            failed.transition(TaskState.STARTED).transition(TaskState.FAILED),
+        ]
+    )
+
+    tasks = app.manager_queue_snapshot()[0].tasks
+
+    assert [task.title for task in tasks] == ["Completed"]
 
 
 @pytest.mark.asyncio
@@ -1310,28 +1779,11 @@ async def test_worker_session_tail_uses_selected_workers_live_messages(tmp_path:
     assert failed_tail.text == "assistant: failure details"
 
 
-def test_manager_queue_snapshot_excludes_failures_but_keeps_completed(tmp_path: Path) -> None:
-    config = MasterConfig.load(config_file(tmp_path))
-    app = MasterApplication(config)
-    backlog = app.backlogs.for_project("project-0")
-    completed = Task.create("Completed")
-    failed = Task.create("Failed")
-    backlog.save(
-        [
-            completed.transition(TaskState.STARTED).transition(TaskState.DONE),
-            failed.transition(TaskState.STARTED).transition(TaskState.FAILED),
-        ]
-    )
-
-    tasks = app.manager_queue_snapshot()[0].tasks
-
-    assert [task.title for task in tasks] == ["Completed"]
-
-
 @pytest.mark.asyncio
 async def test_inbox_records_input_before_deleting_file(tmp_path: Path) -> None:
     config = MasterConfig.load(config_file(tmp_path))
     app = MasterApplication(config)
+    route_task(app, "implement inbox durability")
     path = enqueue_input(config, "implement inbox durability")
     runner = asyncio.create_task(app._inbox_loop())
     try:
@@ -1349,9 +1801,189 @@ async def test_inbox_records_input_before_deleting_file(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_inbox_file_is_retained_when_router_is_unavailable(tmp_path: Path) -> None:
+    config = MasterConfig.load(config_file(tmp_path))
+    app = MasterApplication(config)
+    app.master_router.route = AsyncMock(  # type: ignore[method-assign]
+        side_effect=RuntimeError("unavailable")
+    )
+    path = enqueue_input(config, "implement inbox durability")
+    runner = asyncio.create_task(app._inbox_loop())
+    try:
+        async with asyncio.timeout(1):
+            while not app.notifications.history:
+                await asyncio.sleep(0.01)
+    finally:
+        runner.cancel()
+        await asyncio.gather(runner, return_exceptions=True)
+
+    assert path.exists()
+    assert path.stem not in app.state.processed_inputs
+
+
+@pytest.mark.asyncio
+async def test_routing_retry_uses_capped_attempt_backoff_and_fails_after_three(
+    tmp_path: Path,
+) -> None:
+    clock = MutableClock(datetime(2026, 8, 14, 12, tzinfo=UTC))
+    app = MasterApplication(MasterConfig.load(config_file(tmp_path)), clock=clock)
+    app.master_router.route = AsyncMock(  # type: ignore[method-assign]
+        side_effect=TimeoutError("router timeout")
+    )
+
+    await app.handle_input("retry me", "retry-input", InputSource.INBOX)
+    record = app.state.input_records["retry-input"]
+    assert record.status is InputStatus.WAITING_RETRY
+    assert record.attempts == 1
+    assert record.retry_at == "2026-08-14T12:00:01+00:00"
+
+    await app.handle_input("retry me", "retry-input", InputSource.INBOX)
+    assert app.master_router.route.await_count == 1  # type: ignore[union-attr]
+
+    clock.advance(1)
+    await app.handle_input("retry me", "retry-input", InputSource.INBOX)
+    assert record.status is InputStatus.WAITING_RETRY
+    assert record.attempts == 2
+    assert record.retry_at == "2026-08-14T12:00:03+00:00"
+
+    clock.advance(2)
+    await app.handle_input("retry me", "retry-input", InputSource.INBOX)
+    assert record.status is InputStatus.FAILED
+    assert record.attempts == 3
+    assert record.retry_at is None
+    assert record.error_kind == "router_unavailable"
+    assert record.error
+    assert app.master_router.route.await_count == 3  # type: ignore[union-attr]
+
+
+@pytest.mark.asyncio
+async def test_inbox_retry_resumes_from_persisted_retry_at_after_restart(
+    tmp_path: Path,
+) -> None:
+    config = MasterConfig.load(config_file(tmp_path))
+    clock = MutableClock(datetime(2026, 8, 14, 12, tzinfo=UTC))
+    path = enqueue_input(config, "persist retry")
+    app = MasterApplication(config, clock=clock)
+    app.master_router.route = AsyncMock(  # type: ignore[method-assign]
+        side_effect=RuntimeError("unavailable")
+    )
+    await app.handle_input("persist retry", path.stem, InputSource.INBOX)
+
+    replacement = MasterApplication(config, clock=clock)
+    route_task(replacement, "persist retry")
+    runner = asyncio.create_task(replacement._inbox_loop())
+    try:
+        await asyncio.sleep(0.3)
+        replacement.master_router.route.assert_not_awaited()  # type: ignore[union-attr]
+        assert path.exists()
+        clock.advance(1)
+        async with asyncio.timeout(2):
+            while path.exists():
+                await asyncio.sleep(0.01)
+    finally:
+        runner.cancel()
+        await asyncio.gather(runner, return_exceptions=True)
+
+    record = replacement.state.input_records[path.stem]
+    assert record.status is InputStatus.ROUTED
+    assert record.attempts == 2
+    assert record.retry_at is None
+    replacement.master_router.route.assert_awaited_once()  # type: ignore[union-attr]
+
+
+@pytest.mark.asyncio
+async def test_typed_retry_resumes_from_journal_after_restart(tmp_path: Path) -> None:
+    config = MasterConfig.load(config_file(tmp_path))
+    clock = MutableClock(datetime(2026, 8, 14, 12, tzinfo=UTC))
+    app = MasterApplication(config, clock=clock)
+    app.master_router.route = AsyncMock(  # type: ignore[method-assign]
+        side_effect=RuntimeError("unavailable")
+    )
+    await app.handle_input("persist typed retry", "typed-retry", InputSource.TYPED)
+
+    replacement = MasterApplication(config, clock=clock)
+    route_task(replacement, "persist typed retry")
+    runner = asyncio.create_task(replacement._input_retry_loop())
+    try:
+        await asyncio.sleep(0.3)
+        replacement.master_router.route.assert_not_awaited()  # type: ignore[union-attr]
+        clock.advance(1)
+        async with asyncio.timeout(2):
+            while replacement.state.input_records["typed-retry"].status is not InputStatus.ROUTED:
+                await asyncio.sleep(0.01)
+    finally:
+        runner.cancel()
+        await asyncio.gather(runner, return_exceptions=True)
+
+    record = replacement.state.input_records["typed-retry"]
+    assert record.attempts == 2
+    replacement.master_router.route.assert_awaited_once()  # type: ignore[union-attr]
+
+
+@pytest.mark.asyncio
+async def test_terminal_failed_inbox_record_is_not_retried(tmp_path: Path) -> None:
+    config = MasterConfig.load(config_file(tmp_path))
+    path = enqueue_input(config, "do not retry")
+    app = MasterApplication(config)
+    app.state.input_records[path.stem] = InputRecord(
+        path.stem,
+        InputSource.INBOX.value,
+        "do not retry",
+        InputStatus.FAILED,
+        attempts=3,
+        error_kind="router_unavailable",
+        error="retry limit reached",
+    )
+    app.save_state()
+    app.master_router.route = AsyncMock()  # type: ignore[method-assign]
+
+    runner = asyncio.create_task(app._inbox_loop())
+    try:
+        async with asyncio.timeout(2):
+            while path.exists():
+                await asyncio.sleep(0.01)
+    finally:
+        runner.cancel()
+        await asyncio.gather(runner, return_exceptions=True)
+
+    app.master_router.route.assert_not_awaited()  # type: ignore[union-attr]
+    failed = app.state.input_records[path.stem]
+    assert failed.status is InputStatus.FAILED
+    assert failed.text == "do not retry"
+
+
+def test_input_retention_never_prunes_nonterminal_records(tmp_path: Path) -> None:
+    app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
+    app.state.input_records = {
+        f"terminal-{index}": InputRecord(
+            f"terminal-{index}",
+            InputSource.INBOX.value,
+            "done",
+            InputStatus.ROUTED,
+            updated_at=f"2026-08-14T12:{index // 60:02d}:{index % 60:02d}+00:00",
+        )
+        for index in range(1001)
+    }
+    app.state.input_records["waiting"] = InputRecord(
+        "waiting",
+        InputSource.INBOX.value,
+        "retry later",
+        InputStatus.WAITING_RETRY,
+        retry_at="2026-08-15T00:00:00+00:00",
+        updated_at="2020-01-01T00:00:00+00:00",
+    )
+
+    app._prune_terminal_input_records()
+
+    assert "waiting" in app.state.input_records
+    assert len(app.state.input_records) == 1001
+
+
+@pytest.mark.asyncio
 async def test_replayed_inbox_task_is_idempotent(tmp_path: Path) -> None:
     config = MasterConfig.load(config_file(tmp_path))
     app = MasterApplication(config)
+    route_task(app, "implement inbox durability")
 
     await app.handle_input("implement inbox durability", "message-1")
     await app.handle_input("implement inbox durability", "message-1")
@@ -1359,6 +1991,79 @@ async def test_replayed_inbox_task_is_idempotent(tmp_path: Path) -> None:
     tasks = app.backlogs.for_project("project-0").load()
     assert len(tasks) == 1
     assert tasks[0].id == "inbox-message-1"
+
+
+@pytest.mark.asyncio
+async def test_inbox_replay_after_answer_publication_does_not_duplicate_answer(
+    tmp_path: Path,
+) -> None:
+    config = MasterConfig.load(config_file(tmp_path))
+    app = MasterApplication(config)
+    app.master_router.route = AsyncMock(  # type: ignore[method-assign]
+        return_value=MasterDecision(
+            (
+                MasterRoute(
+                    MasterIntent.TASK,
+                    "project-0",
+                    title="implement inbox durability",
+                    description="Persist inbox effects",
+                    acceptance_criteria=("The inbox effect is durable",),
+                ),
+            ),
+            answer="I will queue this.",
+            confidence=0.9,
+        )
+    )
+    path = enqueue_input(config, "implement inbox durability")
+    original_publish = app.notifications.publish
+
+    async def crash_after_answer(notification: Notification) -> None:
+        await original_publish(notification)
+        if notification.category is NotificationCategory.MASTER_ANSWER:
+            raise RuntimeError("simulated crash after answer publication")
+
+    app.notifications.publish = crash_after_answer  # type: ignore[method-assign]
+    runner = asyncio.create_task(app._inbox_loop())
+    try:
+        async with asyncio.timeout(2):
+            while not any(
+                "retained after processing error" in item.message
+                for item in app.notifications.history
+            ):
+                await asyncio.sleep(0.01)
+    finally:
+        runner.cancel()
+        await asyncio.gather(runner, return_exceptions=True)
+
+    assert path.exists()
+    persisted = StateStore(config.data_dir / "state").load()
+    notification_id = persisted.input_records[path.stem].answer_notification_id
+    assert notification_id is not None
+    answers = [
+        item for item in app.notifications.event_history if item.message == "I will queue this."
+    ]
+    assert [item.id for item in answers] == [notification_id]
+
+    replacement = MasterApplication(config)
+    replacement.master_router.route = AsyncMock()  # type: ignore[method-assign]
+    replay = asyncio.create_task(replacement._inbox_loop())
+    try:
+        async with asyncio.timeout(2):
+            while path.exists():
+                await asyncio.sleep(0.01)
+    finally:
+        replay.cancel()
+        await asyncio.gather(replay, return_exceptions=True)
+
+    replacement.master_router.route.assert_not_awaited()  # type: ignore[union-attr]
+    answers = [
+        item
+        for item in replacement.notifications.event_history
+        if item.message == "I will queue this."
+    ]
+    assert [item.id for item in answers] == [notification_id]
+    tasks = replacement.backlogs.for_project("project-0").load()
+    assert [task.id for task in tasks] == [f"inbox-{path.stem}"]
 
 
 def test_enqueue_input_is_atomic_json(tmp_path: Path) -> None:
@@ -1371,8 +2076,12 @@ def test_enqueue_input_is_atomic_json(tmp_path: Path) -> None:
     assert not list(destination.parent.glob("*.tmp"))
 
 
-def test_cli_doctor_and_backlog(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_cli_doctor_and_backlog(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
     config = config_file(tmp_path)
+    monkeypatch.setattr("master.__main__._opencode_version", lambda _: (1, 18, 16))
+    monkeypatch.setattr("master.__main__._opencode_capability_errors", lambda *_: [])
 
     assert main(["--config", str(config), "doctor"]) == 0
     assert main(["--config", str(config), "backlog", "add", "project-0", "Manual task"]) == 0
@@ -1381,10 +2090,119 @@ def test_cli_doctor_and_backlog(tmp_path: Path, capsys: pytest.CaptureFixture[st
     assert task_id in capsys.readouterr().out
 
 
+def test_cli_doctor_rejects_old_opencode(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = config_file(tmp_path)
+    monkeypatch.setattr("master.__main__._opencode_version", lambda _: (1, 18, 15))
+
+    assert main(["--config", str(config), "doctor"]) == 1
+    assert "OpenCode >=1.18.16" in capsys.readouterr().out
+
+
+def test_doctor_validates_advertised_opencode_capabilities() -> None:
+    document = {
+        "paths": {
+            "/session/{sessionID}/message": {
+                "post": {
+                    "requestBody": {
+                        "content": {
+                            "application/json": {"schema": {"properties": {"format": {}}}}
+                        }
+                    },
+                    "responses": {
+                        "200": {
+                            "content": {
+                                "application/json": {"schema": {"properties": {"info": {}}}}
+                            }
+                        }
+                    },
+                }
+            }
+        },
+        "components": {
+            "schemas": {
+                "OutputFormatJsonSchema": {"properties": {"type": {"const": "json_schema"}}},
+                "AssistantMessage": {
+                    "properties": {
+                        "structured": {},
+                        "error": {"$ref": "#/components/schemas/StructuredOutputError"},
+                    }
+                },
+                "Config": {
+                    "properties": {
+                        "compaction": {
+                            "properties": {
+                                "auto": {},
+                                "prune": {},
+                                "tail_turns": {},
+                                "preserve_recent_tokens": {},
+                                "reserved": {},
+                            }
+                        }
+                    }
+                },
+            }
+        },
+    }
+
+    assert _opencode_document_errors(document) == []
+    del document["components"]["schemas"]["AssistantMessage"]["properties"]["structured"]
+    assert _opencode_document_errors(document) == [
+        "OpenCode server API does not advertise structured response metadata"
+    ]
+
+
+def test_cli_doctor_rejects_detached_base_without_configured_branch(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(
+        ["git", "-C", str(tmp_path), "config", "user.email", "test@example.com"], check=True
+    )
+    subprocess.run(["git", "-C", str(tmp_path), "config", "user.name", "Test"], check=True)
+    (tmp_path / "tracked.txt").write_text("tracked\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "tracked.txt"], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "commit", "-qm", "initial"], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "checkout", "--detach", "-q"], check=True)
+    config = config_file(tmp_path)
+    monkeypatch.setattr("master.__main__._opencode_version", lambda _: (1, 18, 16))
+
+    assert main(["--config", str(config), "doctor"]) == 1
+    assert "base checkout is detached; configure base_branch" in capsys.readouterr().out
+
+
+def test_cli_doctor_accepts_configured_branch_from_detached_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(
+        ["git", "-C", str(tmp_path), "config", "user.email", "test@example.com"], check=True
+    )
+    subprocess.run(["git", "-C", str(tmp_path), "config", "user.name", "Test"], check=True)
+    (tmp_path / "tracked.txt").write_text("tracked\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "tracked.txt"], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "commit", "-qm", "initial"], check=True)
+    branch = subprocess.run(
+        ["git", "-C", str(tmp_path), "symbolic-ref", "--short", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    subprocess.run(["git", "-C", str(tmp_path), "checkout", "--detach", "-q"], check=True)
+    config = config_file(tmp_path)
+    with config.open("a", encoding="utf-8") as stream:
+        stream.write(f'base_branch = "{branch}"\n')
+    monkeypatch.setattr("master.__main__._opencode_version", lambda _: (1, 18, 16))
+    monkeypatch.setattr("master.__main__._opencode_capability_errors", lambda *_: [])
+
+    assert main(["--config", str(config), "doctor"]) == 0
+
+
 def test_stream_and_split_layout_render_inputs() -> None:
     output = io.StringIO()
     renderer = StreamRenderer(output)
-    notice = Notification("alpha", "finished")
+    notice = Notification("alpha", "finished", category=NotificationCategory.DECISION)
     pending = Notification("alpha", "choose a target", NotificationLevel.INPUT, True)
 
     renderer.render([notice])

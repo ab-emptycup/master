@@ -7,10 +7,12 @@ from dataclasses import dataclass
 from time import monotonic
 
 from rich.text import Text
+from textual import events
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
-from textual.widgets import Footer, Input, RichLog, Static
+from textual.message import Message
+from textual.widgets import Footer, RichLog, Static, TextArea
 
 from master.core.models import InputSource, Notification, NotificationLevel, VoiceDraft
 from master.core.queue import NotificationBus
@@ -95,6 +97,40 @@ class SessionTailView:
 
 
 SessionTailGetter = Callable[[str], Awaitable[SessionTailView]]
+
+
+class AdaptiveComposer(TextArea):
+    @dataclass
+    class Submitted(Message):
+        text_area: AdaptiveComposer
+        value: str
+
+        @property
+        def control(self) -> AdaptiveComposer:
+            return self.text_area
+
+    def __init__(self, *, placeholder: str, id: str) -> None:
+        super().__init__(
+            id=id,
+            placeholder=placeholder,
+            soft_wrap=True,
+            compact=True,
+            show_line_numbers=False,
+            highlight_cursor_line=False,
+        )
+
+    async def _on_key(self, event: events.Key) -> None:
+        if event.key == "enter":
+            event.stop()
+            event.prevent_default()
+            self.post_message(self.Submitted(self, self.text))
+            return
+        if event.key == "shift+enter":
+            event.stop()
+            event.prevent_default()
+            self.replace("\n", *self.selection, maintain_selection_offset=False)
+            return
+        await super()._on_key(event)
 
 
 class TaskQueueLog(RichLog):
@@ -202,13 +238,17 @@ class MasterTUI(App[None]):
     }
 
     #task-input {
-        height: 3;
+        height: auto;
+        min-height: 2;
+        max-height: 10;
         margin: 0;
         padding: 0 1;
         background: $background;
         color: $text;
         border: none;
         border-top: solid $primary-muted;
+        overflow-y: auto;
+        scrollbar-size-vertical: 1;
     }
 
     #task-input:focus {
@@ -246,6 +286,7 @@ class MasterTUI(App[None]):
         submit_voice_draft: SubmitVoiceDraft | None = None,
         cancel_voice_draft: CancelVoiceDraft | None = None,
         session_tail: SessionTailGetter | None = None,
+        show_task_updates: Callable[[], bool] | None = None,
     ) -> None:
         super().__init__()
         self.notifications = notifications
@@ -262,6 +303,7 @@ class MasterTUI(App[None]):
         self.submit_voice_draft = submit_voice_draft
         self.cancel_voice_draft = cancel_voice_draft
         self.session_tail = session_tail
+        self.show_task_updates = show_task_updates or (lambda: False)
         self._notification_task: asyncio.Task[None] | None = None
         self._queue_snapshot: tuple[ManagerQueueView, ...] | None = None
         self._rendered_ids: set[str] = set()
@@ -282,14 +324,14 @@ class MasterTUI(App[None]):
         yield Static(title, id="titlebar")
         with Horizontal(id="workspace"):
             with Vertical(id="stream-pane"):
-                yield Static("MASTER STREAM", classes="section-heading")
+                yield Static("STREAM", classes="section-heading")
                 yield RichLog(id="stream", wrap=True, highlight=False, markup=False)
                 yield Static(id="pending")
-                yield Input(
+                yield AdaptiveComposer(
                     placeholder="Give master a task, feedback, or answer...", id="task-input"
                 )
             with Vertical(id="queue-pane"):
-                yield Static("MANAGER TASK QUEUES", classes="section-heading")
+                yield Static("QUEUE", classes="section-heading")
                 yield TaskQueueLog(id="task-queues", wrap=True, highlight=False, markup=False)
                 yield Static("WORKER SESSION TAIL", classes="section-heading")
                 yield RichLog(id="session-tail", wrap=True, highlight=False, markup=False)
@@ -305,7 +347,7 @@ class MasterTUI(App[None]):
         self.set_interval(0.5, self._sync_status)
         self._sync_status()
         self.call_after_refresh(self._restore_stream_position)
-        self.query_one("#task-input", Input).focus()
+        self.query_one("#task-input", AdaptiveComposer).focus()
 
     def on_unmount(self) -> None:
         self._persist_stream_position(detaching=True)
@@ -314,11 +356,13 @@ class MasterTUI(App[None]):
         if self._session_tail_task is not None:
             self._session_tail_task.cancel()
 
-    async def on_input_submitted(self, event: Input.Submitted) -> None:
+    async def on_adaptive_composer_submitted(
+        self, event: AdaptiveComposer.Submitted
+    ) -> None:
         text = event.value.strip()
         if not text:
             return
-        event.input.clear()
+        event.text_area.clear()
         if self.voice_draft() is not None and self.submit_voice_draft is not None:
             await self.submit_voice_draft(text)
             self._displayed_voice_draft = None
@@ -330,21 +374,25 @@ class MasterTUI(App[None]):
         await self.submit_input(text)
         self._sync_stream_history()
 
-    async def on_input_changed(self, event: Input.Changed) -> None:
-        if event.input.id != "task-input":
+    async def on_text_area_changed(self, event: TextArea.Changed) -> None:
+        if event.text_area.id != "task-input":
             return
+        value = event.text_area.text
         if self.voice_draft() is not None:
-            self.update_voice_draft(event.value)
-            self._displayed_voice_draft = event.value
+            self.update_voice_draft(value)
+            self._displayed_voice_draft = value
             return
-        if not event.value.endswith("vv"):
+        if not value.endswith("vv"):
             return
-        event.input.value = event.value[:-2]
+        end = event.text_area.document.end
+        event.text_area.replace(
+            "", (end[0], end[1] - 2), end, maintain_selection_offset=False
+        )
         await self.action_toggle_voice()
 
     def action_request_quit(self) -> None:
         self._persist_stream_position()
-        self.query_one("#task-input", Input).disabled = True
+        self.query_one("#task-input", AdaptiveComposer).disabled = True
         self.query_one("#titlebar", Static).update("MASTER  /  SHUTTING DOWN")
         self.request_stop()
 
@@ -357,7 +405,7 @@ class MasterTUI(App[None]):
 
     async def action_clear_all_tasks(self) -> None:
         focused = self.focused
-        if isinstance(focused, Input) and focused.selected_text:
+        if isinstance(focused, AdaptiveComposer) and focused.selected_text:
             focused.action_copy()
             return
         await self.submit_input("/clear-tasks")
@@ -366,7 +414,7 @@ class MasterTUI(App[None]):
         if self.voice_draft() is None or self.cancel_voice_draft is None:
             return
         await self.cancel_voice_draft()
-        self.query_one("#task-input", Input).clear()
+        self.query_one("#task-input", AdaptiveComposer).clear()
         self._displayed_voice_draft = None
 
     async def _notification_loop(self) -> None:
@@ -383,7 +431,9 @@ class MasterTUI(App[None]):
         if notification.id in self._rendered_ids:
             return
         self._rendered_ids.add(notification.id)
-        rendered = self.format_notification(notification, self._task_title)
+        rendered = self.format_notification(
+            notification, self._task_title, self.show_task_updates()
+        )
         if rendered is not None:
             stream.write(rendered)
 
@@ -434,11 +484,11 @@ class MasterTUI(App[None]):
 
     def _sync_voice_composer(self) -> None:
         draft = self.voice_draft()
-        widget = self.query_one("#task-input", Input)
+        widget = self.query_one("#task-input", AdaptiveComposer)
         if draft is None:
             if (
                 self._displayed_voice_draft is not None
-                and widget.value == self._displayed_voice_draft
+                and widget.text == self._displayed_voice_draft
             ):
                 widget.clear()
             self._displayed_voice_draft = None
@@ -448,10 +498,10 @@ class MasterTUI(App[None]):
                 f"MASTER  /  ORCHESTRATOR CONSOLE                  MIC {state}  vv toggle"
             )
             return
-        if widget.value in {"", self._displayed_voice_draft or ""} and widget.value != draft.text:
-            widget.value = draft.text
-            widget.cursor_position = len(draft.text)
-        self._displayed_voice_draft = widget.value
+        if widget.text in {"", self._displayed_voice_draft or ""} and widget.text != draft.text:
+            widget.load_text(draft.text)
+            widget.cursor_location = widget.document.end
+        self._displayed_voice_draft = widget.text
         widget.placeholder = "Voice draft — Enter send · Esc cancel"
         self.query_one("#titlebar", Static).update(
             f"MASTER  /  MIC {draft.status.value.upper()}"
@@ -491,12 +541,32 @@ class MasterTUI(App[None]):
                     return task.title
         return None
 
+    @staticmethod
+    def _queue_structure_key(managers: tuple[ManagerQueueView, ...]) -> tuple:
+        return tuple(
+            (
+                m.project,
+                m.status,
+                tuple(
+                    (
+                        t.id, t.title, t.state, t.activity, t.feedback,
+                        tuple((w.id, w.state, w.stale) for w in t.workers),
+                    )
+                    for t in m.tasks
+                ),
+            )
+            for m in managers
+        )
+
     def _sync_manager_queues(self) -> None:
         managers = self.manager_queues()
         selection_changed = self._reconcile_queue_selection(managers)
-        if managers != self._queue_snapshot or selection_changed:
+        structure_changed = self._queue_snapshot is None or managers != self._queue_snapshot
+        if structure_changed or selection_changed:
             self._queue_snapshot = managers
             self.render_manager_queues()
+        else:
+            self._queue_snapshot = managers
         self._sync_session_tail()
 
     def _reconcile_queue_selection(self, managers: tuple[ManagerQueueView, ...]) -> bool:
@@ -697,8 +767,11 @@ class MasterTUI(App[None]):
     def format_notification(
         notification: Notification,
         task_title_lookup: Callable[[str, str], str | None] | None = None,
+        show_task_updates: bool = False,
     ) -> Text | None:
-        presentation = present_notification(notification, task_title_lookup)
+        presentation = present_notification(
+            notification, task_title_lookup, show_task_updates
+        )
         if presentation is None:
             return None
         message = safe_display_text(presentation.message)

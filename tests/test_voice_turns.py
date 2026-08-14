@@ -10,7 +10,12 @@ import pytest
 from master.config import MasterConfig
 from master.core.loop import MasterApplication
 from master.core.models import InputSource, VoiceDraftStatus
-from master.harness.router import MasterDecision, MasterIntent, MasterRoute
+from master.harness.router import (
+    MasterClarification,
+    MasterDecision,
+    MasterIntent,
+    MasterRoute,
+)
 from master.voice.capture import VoiceCapture, VoiceEvent, VoiceEventKind
 from master.voice.turns import is_cancel_command, is_incomplete_utterance
 
@@ -58,9 +63,7 @@ async def stop_task(task: asyncio.Task[None]) -> None:
 async def test_voice_fragments_route_once_as_one_turn(tmp_path: Path) -> None:
     app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
     app.master_router.route = AsyncMock(  # type: ignore[method-assign]
-        return_value=MasterDecision(
-            (MasterRoute(MasterIntent.STATUS, response="updated"),), confidence=0.9
-        )
+        return_value=MasterDecision(answer="updated", confidence=0.9)
     )
     runner = await run_input_loop(app)
     try:
@@ -126,9 +129,7 @@ async def test_capture_pauses_still_produce_one_routed_turn(
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_subprocess)
     app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
     app.master_router.route = AsyncMock(  # type: ignore[method-assign]
-        return_value=MasterDecision(
-            (MasterRoute(MasterIntent.STATUS, response="updated"),), confidence=0.9
-        )
+        return_value=MasterDecision(answer="updated", confidence=0.9)
     )
     runner = await run_input_loop(app)
     events = VoiceCapture(("fake-whisper",), silence_seconds=0.01).events()
@@ -150,9 +151,7 @@ async def test_capture_pauses_still_produce_one_routed_turn(
 async def test_complete_voice_turn_submits_at_first_pause(tmp_path: Path) -> None:
     app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
     app.master_router.route = AsyncMock(  # type: ignore[method-assign]
-        return_value=MasterDecision(
-            (MasterRoute(MasterIntent.STATUS, response="ok"),), confidence=0.9
-        )
+        return_value=MasterDecision(answer="ok", confidence=0.9)
     )
     runner = await run_input_loop(app)
     try:
@@ -173,12 +172,7 @@ async def test_voice_conversation_delivers_visible_response(tmp_path: Path) -> N
     app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
     app.master_router.route = AsyncMock(  # type: ignore[method-assign]
         return_value=MasterDecision(
-            (
-                MasterRoute(
-                    MasterIntent.CONVERSATION,
-                    response="Why did the chicken cross the road? To get to the other side.",
-                ),
-            ),
+            answer="Why did the chicken cross the road? To get to the other side.",
             confidence=0.9,
         )
     )
@@ -196,9 +190,9 @@ async def test_project_conversation_is_forwarded_even_with_response(tmp_path: Pa
         return_value=MasterDecision(
             (
                 MasterRoute(
-                    MasterIntent.CONVERSATION,
+                    MasterIntent.PROJECT_MESSAGE,
                     project="alpha",
-                    response="Unused direct response",
+                    message="How does this project work?",
                 ),
             ),
             confidence=0.9,
@@ -285,11 +279,20 @@ async def test_scoped_voice_answer_and_expiry(tmp_path: Path) -> None:
     app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
     app.master_router.route = AsyncMock(  # type: ignore[method-assign]
         side_effect=[
-            MasterDecision((), clarification="Which color?", confidence=0.8),
             MasterDecision(
-                (MasterRoute(MasterIntent.CONVERSATION, project="alpha"),), confidence=0.9
+                clarification=MasterClarification("Which color?"), confidence=0.8
             ),
-            MasterDecision((MasterRoute(MasterIntent.STATUS, response="new"),), confidence=0.9),
+            MasterDecision(
+                (
+                    MasterRoute(
+                        MasterIntent.PROJECT_MESSAGE,
+                        project="alpha",
+                        message="yellow",
+                    ),
+                ),
+                confidence=0.9,
+            ),
+            MasterDecision(answer="new", confidence=0.9),
         ]
     )
     manager = app.managers.get("alpha")
@@ -301,7 +304,7 @@ async def test_scoped_voice_answer_and_expiry(tmp_path: Path) -> None:
     second = app.master_router.route.await_args_list[1].args[0]  # type: ignore[union-attr]
     assert "Pending question: Which color?" in second
     assert second.endswith("User reply: yellow")
-    assert manager.forward.await_args.args[0] == second  # type: ignore[union-attr]
+    assert manager.forward.await_args.args[0] == "yellow"  # type: ignore[union-attr]
 
     app._set_pending_route("old request", "Old question?", InputSource.VOICE)
     assert app.state.pending_route is not None
@@ -317,15 +320,14 @@ async def test_clarification_retry_retains_context_and_resolves_rephrased_intent
     app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
     app.master_router.route = AsyncMock(  # type: ignore[method-assign]
         side_effect=[
-            MasterDecision((), clarification="What would you like?", confidence=0.8),
-            MasterDecision((), clarification="Could you rephrase that?", confidence=0.8),
             MasterDecision(
-                (
-                    MasterRoute(
-                        MasterIntent.CONVERSATION,
-                        response="Here is a joke.",
-                    ),
-                ),
+                clarification=MasterClarification("What would you like?"), confidence=0.8
+            ),
+            MasterDecision(
+                clarification=MasterClarification("Could you rephrase that?"), confidence=0.8
+            ),
+            MasterDecision(
+                answer="Here is a joke.",
                 confidence=0.9,
             ),
         ]
@@ -347,7 +349,9 @@ async def test_clarification_retry_retains_context_and_resolves_rephrased_intent
 async def test_pending_voice_question_expires_without_more_input(tmp_path: Path) -> None:
     app = MasterApplication(MasterConfig.load(config_file(tmp_path, clarification=0.02)))
     app.master_router.route = AsyncMock(  # type: ignore[method-assign]
-        return_value=MasterDecision((), clarification="Which color?", confidence=0.8)
+        return_value=MasterDecision(
+            clarification=MasterClarification("Which color?"), confidence=0.8
+        )
     )
 
     await app.handle_input("change the color", source=InputSource.VOICE)
@@ -363,9 +367,7 @@ async def test_new_request_clears_scoped_question(tmp_path: Path) -> None:
     app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
     app._set_pending_route("change the color", "Which color?", InputSource.VOICE)
     app.master_router.route = AsyncMock(  # type: ignore[method-assign]
-        return_value=MasterDecision(
-            (MasterRoute(MasterIntent.STATUS, response="workers"),), confidence=0.9
-        )
+        return_value=MasterDecision(answer="workers", confidence=0.9)
     )
 
     await app.handle_input("new request show worker status", source=InputSource.VOICE)

@@ -4,12 +4,18 @@ import io
 from pathlib import Path
 
 import pytest
-from textual.widgets import Input, RichLog, Static
+from textual.widgets import RichLog, Static
 
-from master.core.models import InputSource, Notification, NotificationLevel
+from master.core.models import (
+    InputSource,
+    Notification,
+    NotificationCategory,
+    NotificationLevel,
+)
 from master.core.queue import NotificationBus
 from master.ui.stream import StreamRenderer
 from master.ui.tui import (
+    AdaptiveComposer,
     ManagerQueueView,
     MasterTUI,
     TaskQueueView,
@@ -40,6 +46,11 @@ def test_tui_notifications_show_only_the_styled_message_body(
         needs_input=level is NotificationLevel.INPUT,
         context_id="task-1",
         created_at="2026-08-13T12:34:56+00:00",
+        category=(
+            NotificationCategory.REQUIRED_INPUT
+            if level is NotificationLevel.INPUT
+            else NotificationCategory.DECISION
+        ),
     )
 
     rendered = MasterTUI.format_notification(notification)
@@ -68,7 +79,9 @@ def test_direct_chat_response_is_indented_yellow() -> None:
 
 
 def test_status_update_stays_unindented_and_gray() -> None:
-    rendered = MasterTUI.format_notification(Notification("alpha", "Status unchanged"))
+    rendered = MasterTUI.format_notification(
+        Notification("alpha", "Status unchanged", category=NotificationCategory.DECISION)
+    )
 
     assert rendered is not None
     assert rendered.plain == "Status unchanged"
@@ -91,7 +104,7 @@ def test_tui_hides_internal_manager_worker_and_worktree_events(message: str) -> 
     assert MasterTUI.format_notification(Notification("alpha", message)) is None
 
 
-def test_tui_formats_task_update_with_title_indent_icon_and_muted_status() -> None:
+def test_tui_hides_task_update_by_default() -> None:
     notification = Notification("alpha", "planned 2 worker tasks for task-123")
 
     rendered = MasterTUI.format_notification(
@@ -101,11 +114,51 @@ def test_tui_formats_task_update_with_title_indent_icon_and_muted_status() -> No
         ),
     )
 
-    assert rendered is not None
-    assert rendered.plain == "  ⚙: Hide internal stream events  planning complete"
-    assert "task-123" not in rendered.plain
-    assert "master/task-123" not in rendered.plain
-    assert str(rendered.spans[-1].style) == "#7b8794"
+    assert rendered is None
+
+
+def test_headless_stream_can_show_task_updates() -> None:
+    output = io.StringIO()
+    notification = Notification("alpha", "planned 2 worker tasks for task-123")
+    renderer = StreamRenderer(
+        output,
+        lambda _project, task_id: "Readable task" if task_id == "task-123" else None,
+        show_task_updates=True,
+    )
+
+    renderer.render([notification])
+
+    assert output.getvalue() == "  ⚙: Readable task  planning complete\n"
+
+
+@pytest.mark.parametrize(
+    ("category", "default_visible", "tasks_visible"),
+    [
+        (NotificationCategory.USER_INPUT, True, True),
+        (NotificationCategory.MASTER_ANSWER, True, True),
+        (NotificationCategory.REQUIRED_INPUT, True, True),
+        (NotificationCategory.DECISION, True, True),
+        (NotificationCategory.COMPLETION, True, True),
+        (NotificationCategory.FAILURE, True, True),
+        (NotificationCategory.TASK_LIFECYCLE, False, True),
+        (NotificationCategory.WORKER_PROGRESS, False, True),
+        (NotificationCategory.REPOSITORY_STATE, False, False),
+        (NotificationCategory.RECOVERY, False, False),
+        (NotificationCategory.SYSTEM_LIFECYCLE, False, False),
+        (NotificationCategory.INTERNAL_DIAGNOSTIC, False, False),
+    ],
+)
+def test_stream_category_visibility_matrix(
+    category: NotificationCategory,
+    default_visible: bool,
+    tasks_visible: bool,
+) -> None:
+    notification = Notification("alpha", "categorized event", category=category)
+
+    assert (StreamRenderer.format(notification) is not None) is default_visible
+    assert (
+        StreamRenderer.format(notification, show_task_updates=True) is not None
+    ) is tasks_visible
 
 
 @pytest.mark.parametrize(
@@ -145,6 +198,36 @@ def test_tui_hides_arbitrary_manager_outcome_when_task_title_is_ambiguous() -> N
     rendered = MasterTUI.format_notification(notification, lambda _project, _task_id: None)
 
     assert rendered is None
+
+
+def test_tui_keeps_uncategorized_task_failure_visible_without_a_title() -> None:
+    notification = Notification(
+        "alpha",
+        "Repository stash failed; tasks remain held.",
+        NotificationLevel.ERROR,
+        category=NotificationCategory.FAILURE,
+    )
+
+    rendered = MasterTUI.format_notification(notification, lambda _project, _task_id: None)
+
+    assert rendered is not None
+    assert rendered.plain == notification.message
+
+
+def test_tui_sanitizes_categorized_failure_when_task_title_is_unknown() -> None:
+    notification = Notification(
+        "alpha",
+        "task task-123 failed in worktree master/task-123/1-secret",
+        NotificationLevel.ERROR,
+        context_id="task-123",
+        category=NotificationCategory.FAILURE,
+    )
+
+    rendered = MasterTUI.format_notification(notification, lambda _project, _task_id: None)
+
+    assert rendered is not None
+    assert "this task failed in the worktree" in rendered.plain
+    assert "task-123" not in rendered.plain
 
 
 def test_tui_preserves_task_question_while_removing_internal_references() -> None:
@@ -187,7 +270,12 @@ def test_headless_stream_shows_only_message_bodies() -> None:
     output = io.StringIO()
     renderer = StreamRenderer(output)
     notifications = [
-        Notification("alpha", "Started", created_at="2026-08-13T12:34:56+00:00"),
+        Notification(
+            "alpha",
+            "Started",
+            created_at="2026-08-13T12:34:56+00:00",
+            category=NotificationCategory.DECISION,
+        ),
         Notification("beta", "Needs input", NotificationLevel.INPUT, True),
     ]
 
@@ -217,7 +305,11 @@ def test_headless_stream_hides_internal_events_and_relabels_task_updates() -> No
     notifications = [
         Notification("alpha", "manager started"),
         Notification("alpha", "worker:1 completed → implementation"),
-        Notification("alpha", "task task-123 failed: worktree master/task-123/1-secret broke"),
+        Notification(
+            "alpha",
+            "task task-123 failed: worktree master/task-123/1-secret broke",
+            category=NotificationCategory.FAILURE,
+        ),
         Notification(
             "alpha",
             "Integrated master/task-123/1-secret from /tmp/internal-worktree",
@@ -262,7 +354,7 @@ async def test_tui_labels_typed_input_with_keyboard_prefix(tmp_path: Path) -> No
     tui = MasterTUI(notifications, submit, ignore_voice, lambda: False, lambda: None)
 
     async with tui.run_test(size=(100, 30)) as pilot:
-        tui.query_one("#task-input", Input).value = "Ship this"
+        tui.query_one("#task-input", AdaptiveComposer).load_text("Ship this")
         await pilot.press("enter")
         await pilot.pause()
         lines = tui.query_one("#stream", RichLog).lines
@@ -281,7 +373,7 @@ async def test_tui_clears_rendered_stream_when_history_is_cleared(tmp_path: Path
     await notifications.publish(Notification("master", "Existing message"))
 
     async def submit(message: str) -> None:
-        if message == "/clear-stream":
+        if message == "/clear":
             notifications.clear_history()
 
     async def ignore_voice(_: bool) -> None:
@@ -290,12 +382,15 @@ async def test_tui_clears_rendered_stream_when_history_is_cleared(tmp_path: Path
     tui = MasterTUI(notifications, submit, ignore_voice, lambda: False, lambda: None)
 
     async with tui.run_test(size=(100, 30)) as pilot:
-        task_input = tui.query_one("#task-input", Input)
-        task_input.value = "/clear-stream"
+        task_input = tui.query_one("#task-input", AdaptiveComposer)
+        task_input.load_text("/clear")
         await pilot.press("enter")
         await pilot.pause()
 
         assert tui.query_one("#stream", RichLog).lines == []
+
+    assert notifications.history_path.exists()
+    assert len(notifications.history_path.read_text(encoding="utf-8").splitlines()) == 2
 
 
 @pytest.mark.asyncio

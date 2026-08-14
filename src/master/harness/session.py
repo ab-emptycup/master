@@ -22,6 +22,8 @@ from master.core.models import (
 )
 from master.harness.acp import OpenCodeClient, OpenCodeError
 
+PermissionPolicy = str | dict[str, object]
+
 
 def available_port() -> int:
     with socket.socket() as sock:
@@ -50,7 +52,11 @@ def process_exists(pid: int) -> bool:
     return True
 
 
-def autonomous_environment(*, allow_tools: bool = True) -> dict[str, str]:
+def autonomous_environment(
+    *,
+    permission_policy: PermissionPolicy = "allow",
+    config: dict[str, object] | None = None,
+) -> dict[str, str]:
     environment = os.environ.copy()
     content: dict[str, object] = {}
     configured = environment.get("OPENCODE_CONFIG_CONTENT")
@@ -59,7 +65,9 @@ def autonomous_environment(*, allow_tools: bool = True) -> dict[str, str]:
             parsed = json.loads(configured)
             if isinstance(parsed, dict):
                 content.update(parsed)
-    content["permission"] = "allow" if allow_tools else "deny"
+    if config:
+        content.update(config)
+    content["permission"] = permission_policy
     environment["OPENCODE_CONFIG_CONTENT"] = json.dumps(content)
     return environment
 
@@ -87,6 +95,7 @@ class SessionRegistry:
         self.handles: dict[str, SessionHandle] = {}
         self._username = os.environ.get("OPENCODE_SERVER_USERNAME")
         self._password = os.environ.get("OPENCODE_SERVER_PASSWORD")
+        self.preserve_sessions = False
 
     async def start(
         self,
@@ -97,7 +106,13 @@ class SessionRegistry:
         task_id: str | None = None,
         branch: str | None = None,
         *,
-        allow_tools: bool = True,
+        permission_policy: PermissionPolicy = "allow",
+        process_config: dict[str, object] | None = None,
+        system_prompt_version: int = 0,
+        tool_policy_version: int = 0,
+        artifact_id: str | None = None,
+        base_ref: str | None = None,
+        base_sha: str | None = None,
     ) -> SessionHandle:
         port = available_port()
         url = f"http://127.0.0.1:{port}"
@@ -111,6 +126,11 @@ class SessionRegistry:
             task_id=task_id,
             cwd=str(cwd),
             branch=branch,
+            artifact_id=artifact_id,
+            base_ref=base_ref,
+            base_sha=base_sha,
+            system_prompt_version=system_prompt_version,
+            tool_policy_version=tool_policy_version,
         )
         process = await asyncio.create_subprocess_exec(
             self.command,
@@ -123,7 +143,10 @@ class SessionRegistry:
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.DEVNULL,
-            env=autonomous_environment(allow_tools=allow_tools),
+            env=autonomous_environment(
+                permission_policy=permission_policy,
+                config=process_config,
+            ),
         )
         record.pid = process.pid
         record.process_identity = await asyncio.to_thread(process_identity, process.pid)
@@ -173,7 +196,15 @@ class SessionRegistry:
             )
         self.persist()
 
-    async def send(self, handle: SessionHandle, text: str) -> dict[str, object]:
+    async def send(
+        self,
+        handle: SessionHandle,
+        text: str,
+        *,
+        model: str | None = None,
+        json_schema: dict[str, object] | None = None,
+        schema_retries: int = 2,
+    ) -> dict[str, object]:
         async with handle.prompt_lock:
             session_id = handle.record.session_id
             if session_id is None:
@@ -190,6 +221,9 @@ class SessionRegistry:
                     session_id,
                     text,
                     system=handle.system_prompt,
+                    model=model,
+                    json_schema=json_schema,
+                    schema_retries=schema_retries,
                 )
             except asyncio.CancelledError:
                 progress.cancel()
@@ -210,6 +244,7 @@ class SessionRegistry:
             else:
                 progress.cancel()
                 await asyncio.gather(progress, return_exceptions=True)
+                self._update_progress(handle, [response])
                 with suppress(OpenCodeError):
                     self._update_progress(handle, await handle.client.messages(session_id))
                 handle.record.status = SessionStatus.IDLE
@@ -229,12 +264,42 @@ class SessionRegistry:
     def _update_progress(self, handle: SessionHandle, messages: list[dict[str, object]]) -> None:
         token_count = session_token_count(messages)
         tail = session_tail_text(messages)
-        if token_count <= handle.record.token_count and tail == handle.record.session_tail:
+        current_values = (
+            handle.record.latest_input_tokens,
+            handle.record.latest_output_tokens,
+            handle.record.latest_cache_read_tokens,
+            handle.record.latest_cache_write_tokens,
+            handle.record.latest_context_tokens,
+        )
+        usage = latest_token_usage(messages)
+        usage_values = (
+            (
+                usage["input"],
+                usage["output"],
+                usage["cache_read"],
+                usage["cache_write"],
+                usage["context"],
+            )
+            if usage is not None
+            else current_values
+        )
+        if (
+            token_count <= handle.record.token_count
+            and tail == handle.record.session_tail
+            and usage_values == current_values
+        ):
             return
         if token_count > handle.record.token_count:
             handle.record.token_count = token_count
             handle.record.last_activity_at = now_iso()
         handle.record.session_tail = tail
+        (
+            handle.record.latest_input_tokens,
+            handle.record.latest_output_tokens,
+            handle.record.latest_cache_read_tokens,
+            handle.record.latest_cache_write_tokens,
+            handle.record.latest_context_tokens,
+        ) = usage_values
         handle.last_used = monotonic()
         self.persist()
 
@@ -255,8 +320,11 @@ class SessionRegistry:
         raise TimeoutError(f"OpenCode session {session_id} remained busy")
 
     async def stop(self, record_id: str) -> None:
-        handle = self.handles.pop(record_id, None)
         record = self.state.sessions.get(record_id)
+        if self.preserve_sessions and record is not None and record.role is not SessionRole.PLANNER:
+            self.persist()
+            return
+        handle = self.handles.pop(record_id, None)
         if handle is not None and record is not None and record.session_id:
             with suppress(TimeoutError, OpenCodeError):
                 messages = await asyncio.wait_for(
@@ -340,6 +408,26 @@ def session_token_count(messages: list[dict[str, object]]) -> int:
             elif isinstance(value, int):
                 total += value
     return total
+
+
+def latest_token_usage(messages: list[dict[str, object]]) -> dict[str, int] | None:
+    result = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "context": 0}
+    for message in reversed(messages):
+        info = message.get("info", message)
+        if not isinstance(info, dict) or info.get("role") not in {None, "assistant"}:
+            continue
+        tokens = info.get("tokens")
+        if not isinstance(tokens, dict):
+            continue
+        cache = tokens.get("cache")
+        result["input"] = max(0, int(tokens.get("input", 0) or 0))
+        result["output"] = max(0, int(tokens.get("output", 0) or 0))
+        if isinstance(cache, dict):
+            result["cache_read"] = max(0, int(cache.get("read", 0) or 0))
+            result["cache_write"] = max(0, int(cache.get("write", 0) or 0))
+        result["context"] = result["input"] + result["cache_read"]
+        return result
+    return None
 
 
 def session_tail_text(messages: list[dict[str, object]], max_lines: int = 12) -> str:

@@ -4,29 +4,40 @@ import asyncio
 import hashlib
 import json
 import re
-import subprocess
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from master.config import ProjectConfig
 from master.core.models import (
+    ManagerActivity,
+    ManagerPhase,
     Notification,
+    NotificationCategory,
     NotificationLevel,
     PlanningRecord,
     PlanningStatus,
+    RepositoryAction,
+    RepositoryActionKind,
+    RepositoryActionStatus,
     SessionRole,
+    SessionStatus,
+    TaskRef,
+    WorkerArtifact,
+    WorkerArtifactStatus,
     now_iso,
 )
 from master.core.queue import NotificationBus
-from master.harness.acp import response_text
+from master.harness.acp import OpenCodeError, response_text
+from master.harness.repository import RepositoryCoordinator
 from master.harness.session import SessionHandle, SessionRegistry
-from master.harness.worktree import PartialStashError, Worktree, WorktreeManager
+from master.harness.worktree import Worktree, WorktreeManager
 from master.learning.preferences import PreferenceStore
-from master.tracking.backlog import Backlog
+from master.tracking.backlog import Backlog, BacklogStore
 from master.tracking.tasks import FeedbackStatus, Task, TaskKind, TaskSource, TaskState
 
 MANAGER_BASE_PROMPT = """You are the persistent manager for project {project} at {path}.
@@ -73,6 +84,7 @@ PERSISTENCE_CLAIM = re.compile(
     r"created (?:a )?task)\b",
     re.IGNORECASE,
 )
+ROUTE_EFFECT_TAG = "master-route-effect"
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,16 +132,28 @@ class ProjectManager:
         notifications: NotificationBus,
         global_workers: asyncio.Semaphore,
         repository_lock: asyncio.Lock | None = None,
+        repositories: RepositoryCoordinator | None = None,
+        manager_model: str | None = None,
+        planner_model: str | None = None,
+        worker_model: str | None = None,
     ) -> None:
         self.project = project
         self.registry = registry
+        self.manager_model = manager_model
+        self.planner_model = planner_model
+        self.worker_model = worker_model
         self.worktrees = worktrees
         self.preferences = preferences
         self.notifications = notifications
         self.global_workers = global_workers
         self.local_workers = asyncio.Semaphore(project.max_workers)
         self.local_planners = asyncio.Semaphore(project.max_workers)
-        self.repository_lock = repository_lock or asyncio.Lock()
+        self.repositories = repositories or RepositoryCoordinator()
+        self.repository_identity = self.repositories.identity(project.path)
+        self.repository_lock = repository_lock or self.repositories.local_lock(
+            self.repository_identity.lock_id
+        )
+        self._base_ref: str | None = None
         self.manager: SessionHandle | None = None
         self._task_locks: dict[str, asyncio.Lock] = {}
         self._manager_start_lock = asyncio.Lock()
@@ -137,6 +161,15 @@ class ProjectManager:
         self._planning_tasks: dict[str, asyncio.Task[None]] = {}
         self._task_activity: dict[str, TaskActivity] = {}
         self._processing_input = False
+        persisted = self.registry.state.manager_activity.get(self.project.name)
+        if persisted is not None:
+            self._task_activity = {
+                task_id: TaskActivity(
+                    phase=str(row.get("phase", "planning")),
+                    planned_workers=max(0, int(row.get("planned_workers", 0))),
+                )
+                for task_id, row in persisted.task_phases.items()
+            }
 
     @property
     def current_task_id(self) -> str | None:
@@ -180,6 +213,44 @@ class ProjectManager:
         activity.phase = phase
         if planned_workers is not None:
             activity.planned_workers = planned_workers
+        self._persist_activity()
+
+    def _remove_activity(self, task_id: str) -> None:
+        self._task_activity.pop(task_id, None)
+        self._persist_activity()
+
+    def _persist_activity(self) -> None:
+        phase = ManagerPhase.IDLE
+        if self._processing_input:
+            phase = ManagerPhase.PROCESSING_INPUT
+        elif self._task_activity:
+            current_phases = {activity.phase for activity in self._task_activity.values()}
+            if "waiting" in current_phases:
+                phase = ManagerPhase.WAITING_INPUT
+            elif "reviewing" in current_phases:
+                phase = ManagerPhase.REVIEWING
+            elif "integrating" in current_phases:
+                phase = ManagerPhase.INTEGRATING
+            elif "cleaning" in current_phases:
+                phase = ManagerPhase.CLEANING
+            elif current_phases <= {"planning"}:
+                phase = ManagerPhase.PLANNING
+            else:
+                phase = ManagerPhase.WORKING
+        self.registry.state.manager_activity[self.project.name] = ManagerActivity(
+            phase=phase,
+            current_task_id=self.current_task_id,
+            planned_workers=self.planned_workers,
+            task_phases={
+                task_id: {
+                    "phase": activity.phase,
+                    "planned_workers": activity.planned_workers,
+                }
+                for task_id, activity in self._task_activity.items()
+            },
+            active_session_record_id=self.manager.record.id if self.manager is not None else None,
+        )
+        self.registry.persist()
 
     def _task_lock(self, task_id: str) -> asyncio.Lock:
         return self._task_locks.setdefault(task_id, asyncio.Lock())
@@ -202,7 +273,14 @@ class ProjectManager:
                     self.project.path,
                     self.system_prompt(SessionRole.MANAGER),
                 )
-                await self.notifications.publish(Notification(self.project.name, "manager started"))
+                self._persist_activity()
+                await self.notifications.publish(
+                    Notification(
+                        self.project.name,
+                        "manager started",
+                        category=NotificationCategory.SYSTEM_LIFECYCLE,
+                    )
+                )
         return self.manager
 
     def plan_ready(self, task: Task) -> bool:
@@ -212,13 +290,44 @@ class ProjectManager:
             and record.revision == self._plan_revision(task)
             and record.status is PlanningStatus.READY
             and record.briefs
+            and record.base_ref
+            and record.base_sha
         )
+
+    async def initialize_repository(self) -> None:
+        await self._resolve_base()
+
+    async def refresh_plan_base(self, task: Task) -> bool:
+        record = self.registry.state.planning_record(self.project.name, task.id)
+        if record is None:
+            return False
+        base_ref, base_sha = await self._resolve_base()
+        if record.base_ref == base_ref and record.base_sha == base_sha:
+            return False
+        running = self._planning_tasks.pop(task.id, None)
+        if running is not None and not running.done():
+            running.cancel()
+            await asyncio.gather(running, return_exceptions=True)
+        record.status = PlanningStatus.PENDING
+        record.briefs = ()
+        record.error = "base branch advanced; plan requires refresh"
+        record.base_ref = base_ref
+        record.base_sha = base_sha
+        record.updated_at = now_iso()
+        self.registry.persist()
+        return True
 
     async def start_planning(self, task: Task, backlog: Backlog) -> None:
         revision = self._plan_revision(task)
+        base_ref, base_sha = await self._resolve_base()
         record = self.registry.state.planning_record(self.project.name, task.id)
         running = self._planning_tasks.get(task.id)
-        if record is not None and record.revision == revision:
+        if (
+            record is not None
+            and record.revision == revision
+            and record.base_ref == base_ref
+            and record.base_sha == base_sha
+        ):
             if record.status is PlanningStatus.READY:
                 return
             if running is not None and not running.done():
@@ -242,6 +351,8 @@ class ProjectManager:
                 revision=revision,
                 status=PlanningStatus.PLANNING,
                 attempts=attempts,
+                base_ref=base_ref,
+                base_sha=base_sha,
             )
         )
         self.registry.persist()
@@ -251,6 +362,8 @@ class ProjectManager:
                 self.project.name,
                 f"planning {task.id}: {task.title}",
                 NotificationLevel.ACTIVE,
+                category=NotificationCategory.TASK_LIFECYCLE,
+                task_id=task.id,
             )
         )
         planning = asyncio.create_task(self._run_planner(task, backlog, revision))
@@ -263,6 +376,7 @@ class ProjectManager:
         planning.add_done_callback(finished)
 
     async def ensure_plan(self, task: Task, backlog: Backlog) -> list[WorkerBrief]:
+        await self.refresh_plan_base(task)
         await self.start_planning(task, backlog)
         planning = self._planning_tasks.get(task.id)
         if planning is not None:
@@ -302,6 +416,359 @@ class ProjectManager:
         if changed:
             self.registry.persist()
 
+    async def reconcile_worker_artifacts(self) -> None:
+        base_ref, base_sha = await self._resolve_base()
+        await self._import_legacy_worker_records(base_ref, base_sha)
+        artifacts = [
+            artifact
+            for artifact in self.registry.state.worker_artifacts.values()
+            if artifact.project == self.project.name
+            and artifact.status not in {WorkerArtifactStatus.CLEANED, WorkerArtifactStatus.LOST}
+        ]
+        for artifact in artifacts:
+            branch_exists = await self.worktrees.branch_exists(
+                self.project.path, artifact.branch
+            )
+            if not branch_exists:
+                worktree = Worktree(Path(artifact.worktree_path), artifact.branch)
+                ownership = await self.worktrees.validate(
+                    self.project.path, worktree, artifact.lock_id
+                )
+                if ownership.valid:
+                    head_sha = artifact.head_sha
+                    with suppress(RuntimeError):
+                        head_sha = await self.worktrees.head(worktree.path)
+                    if head_sha:
+                        async with self.repositories.lease((artifact.lock_id,)):
+                            await self.repositories.git(
+                                self.project.path,
+                                "rev-parse",
+                                "--verify",
+                                f"{head_sha}^{{commit}}",
+                            )
+                            await self.repositories.git(
+                                self.project.path,
+                                "update-ref",
+                                f"refs/heads/{artifact.branch}",
+                                head_sha,
+                            )
+                        artifact.head_sha = head_sha
+                        branch_exists = True
+                    artifact.status = WorkerArtifactStatus.RETAINED
+                    artifact.error = (
+                        "worker branch reference recovered from owned worktree"
+                        if branch_exists
+                        else "owned worktree retained but its branch head could not be resolved"
+                    )
+                    artifact.updated_at = now_iso()
+                    if not branch_exists:
+                        artifact.session_record_id = None
+                        continue
+            if not branch_exists:
+                if artifact.head_sha and await self.worktrees.is_ancestor(
+                    self.project.path, artifact.head_sha, base_sha
+                ):
+                    artifact.status = WorkerArtifactStatus.CLEANED
+                    artifact.error = None
+                else:
+                    artifact.status = WorkerArtifactStatus.LOST
+                    artifact.error = "worker branch and owned worktree are missing"
+                await self._remove_terminal_worker_record(artifact)
+                artifact.updated_at = now_iso()
+                continue
+
+            artifact.head_sha = await self.worktrees.resolve_ref(
+                self.project.path, f"refs/heads/{artifact.branch}"
+            )
+            worktree = Worktree(Path(artifact.worktree_path), artifact.branch)
+            ownership = await self.worktrees.validate(
+                self.project.path, worktree, artifact.lock_id
+            )
+            handle = (
+                self.registry.handles.get(artifact.session_record_id)
+                if artifact.session_record_id
+                else None
+            )
+            if ownership.valid:
+                if handle is not None and artifact.status is WorkerArtifactStatus.ACTIVE:
+                    artifact.error = None
+                    artifact.updated_at = now_iso()
+                    continue
+                if await self.worktrees.status(worktree.path):
+                    artifact.status = WorkerArtifactStatus.RETAINED
+                    artifact.error = "retained worker worktree has uncommitted changes"
+                    artifact.updated_at = now_iso()
+                    continue
+                if await self.worktrees.is_ancestor(
+                    self.project.path, artifact.head_sha, base_sha
+                ):
+                    artifact.status = WorkerArtifactStatus.INTEGRATED
+                    artifact.current_base_sha = base_sha
+                    artifact.updated_at = now_iso()
+                    await self._cleanup_artifact(artifact)
+                    continue
+                artifact.status = WorkerArtifactStatus.RETAINED
+                artifact.error = None
+                artifact.updated_at = now_iso()
+                continue
+
+            if handle is not None:
+                await self.registry.stop(handle.record.id)
+            if await self.worktrees.is_ancestor(
+                self.project.path, artifact.head_sha, base_sha
+            ):
+                artifact.status = WorkerArtifactStatus.INTEGRATED
+                artifact.current_base_sha = base_sha
+                artifact.error = ownership.reason
+                artifact.updated_at = now_iso()
+                await self._cleanup_artifact(artifact)
+                continue
+            try:
+                async with self.repositories.lease((artifact.lock_id,)):
+                    recovered = await self.worktrees.managed_for_branch(
+                        self.project.path, artifact.branch, artifact.lock_id
+                    )
+                    if recovered is None:
+                        recovered = await self.worktrees.create_recovery(
+                            self.project.path, artifact.id, artifact.branch
+                        )
+            except RuntimeError as exc:
+                artifact.status = WorkerArtifactStatus.RETAINED
+                artifact.error = f"owned recovery worktree could not be created: {exc}"
+            else:
+                artifact.worktree_path = str(recovered.path)
+                artifact.status = WorkerArtifactStatus.RETAINED
+                artifact.error = None
+            artifact.session_record_id = None
+            artifact.updated_at = now_iso()
+        self.registry.persist()
+        await self._prune_unrecoverable_worker_records()
+
+    async def review_terminal_retained_artifacts(self, backlog: Backlog) -> None:
+        task_ids = {
+            artifact.task_id
+            for artifact in self.registry.state.worker_artifacts.values()
+            if artifact.project == self.project.name
+            and artifact.status is WorkerArtifactStatus.RETAINED
+        }
+        for task_id in sorted(task_ids):
+            try:
+                task = backlog.get(task_id)
+            except KeyError:
+                task = Task(
+                    id=task_id,
+                    title=f"Recover retained worker work ({task_id})",
+                    description="Historical retained branch with no surviving backlog task.",
+                    kind=TaskKind.INVESTIGATION,
+                    state=TaskState.FAILED,
+                    source=TaskSource.MANAGER,
+                )
+            if task.state in {TaskState.QUEUED, TaskState.STARTED}:
+                continue
+            async with self._task_lock(task.id):
+                results = await self._retained_results(task)
+                if not results:
+                    continue
+                self._set_activity(task.id, "reviewing")
+                try:
+                    await self._prepare_worker_artifacts(task, results)
+                    outcome = await self._review_and_integrate(
+                        task,
+                        results,
+                        "Startup recovery: review and integrate this genuine retained branch "
+                        "independently of the terminal historical task state.",
+                    )
+                    if bool(outcome.get("completed", False)):
+                        self._set_activity(task.id, "cleaning")
+                        await self._clean_worktrees(results)
+                        await self.notifications.publish(
+                            Notification(
+                                self.project.name,
+                                f"integrated retained work for {task.id}",
+                                NotificationLevel.SUCCESS,
+                                category=NotificationCategory.COMPLETION,
+                                task_id=task.id,
+                            )
+                        )
+                    else:
+                        await self.notifications.publish(
+                            Notification(
+                                self.project.name,
+                                str(
+                                    outcome.get("notification")
+                                    or f"retained work for {task.id} still requires review"
+                                ),
+                                NotificationLevel.ERROR,
+                                category=NotificationCategory.FAILURE,
+                                task_id=task.id,
+                            )
+                        )
+                except Exception as exc:
+                    await self.notifications.publish(
+                        Notification(
+                            self.project.name,
+                            f"retained work review failed for {task.id}: {exc}",
+                            NotificationLevel.ERROR,
+                            category=NotificationCategory.FAILURE,
+                            task_id=task.id,
+                        )
+                    )
+                finally:
+                    self._remove_activity(task.id)
+
+    async def _import_legacy_worker_records(self, base_ref: str, base_sha: str) -> None:
+        for record in list(self.registry.state.sessions.values()):
+            if (
+                record.role is not SessionRole.WORKER
+                or record.project != self.project.name
+                or record.artifact_id
+            ):
+                continue
+            if not record.branch or record.branch == "current":
+                if record.id in self.registry.handles:
+                    await self.registry.stop(record.id)
+                self.registry.state.sessions.pop(record.id, None)
+                continue
+            if not await self.worktrees.branch_exists(self.project.path, record.branch):
+                if record.id in self.registry.handles:
+                    await self.registry.stop(record.id)
+                self.registry.state.sessions.pop(record.id, None)
+                continue
+            branch_ref = f"refs/heads/{record.branch}"
+            head = await self.worktrees.resolve_ref(self.project.path, branch_ref)
+            try:
+                original_base = await self.worktrees.merge_base(
+                    self.project.path, head, base_sha
+                )
+            except RuntimeError:
+                original_base = base_sha
+            timestamp = now_iso()
+            artifact = WorkerArtifact(
+                id=f"artifact-{uuid4().hex}",
+                project=self.project.name,
+                task_id=record.task_id or "unknown",
+                session_record_id=record.id,
+                checkout_id=self.repository_identity.checkout_id,
+                lock_id=self.repository_identity.lock_id,
+                worktree_path=record.cwd or "",
+                branch=record.branch,
+                base_ref=record.base_ref or base_ref,
+                original_base_sha=record.base_sha or original_base,
+                current_base_sha=record.base_sha or original_base,
+                head_sha=head,
+                status=WorkerArtifactStatus.ACTIVE
+                if record.id in self.registry.handles
+                else WorkerArtifactStatus.RETAINED,
+                assignment=record.assignment or "recovered legacy worker",
+                error=None,
+                created_at=record.started_at,
+                updated_at=timestamp,
+            )
+            record.artifact_id = artifact.id
+            record.base_ref = artifact.base_ref
+            record.base_sha = artifact.original_base_sha
+            self.registry.state.worker_artifacts[artifact.id] = artifact
+        self.registry.persist()
+
+    async def _remove_terminal_worker_record(self, artifact: WorkerArtifact) -> None:
+        if not artifact.session_record_id:
+            return
+        if artifact.session_record_id in self.registry.handles:
+            await self.registry.stop(artifact.session_record_id)
+        self.registry.state.sessions.pop(artifact.session_record_id, None)
+        artifact.session_record_id = None
+
+    async def _prune_unrecoverable_worker_records(self) -> None:
+        for artifact in self.registry.state.worker_artifacts.values():
+            if not artifact.session_record_id:
+                continue
+            record = self.registry.state.sessions.get(artifact.session_record_id)
+            if record is None:
+                artifact.session_record_id = None
+            elif (
+                artifact.session_record_id not in self.registry.handles
+                and record.status in {SessionStatus.STOPPED, SessionStatus.FAILED}
+            ):
+                self.registry.state.sessions.pop(record.id, None)
+                artifact.session_record_id = None
+        artifact_sessions = {
+            artifact.session_record_id
+            for artifact in self.registry.state.worker_artifacts.values()
+            if artifact.session_record_id
+            and artifact.status not in {WorkerArtifactStatus.CLEANED, WorkerArtifactStatus.LOST}
+        }
+        for record in list(self.registry.state.sessions.values()):
+            if (
+                record.role is SessionRole.WORKER
+                and record.project == self.project.name
+                and record.id not in artifact_sessions
+                and record.status in {SessionStatus.STOPPED, SessionStatus.FAILED}
+            ):
+                self.registry.state.sessions.pop(record.id, None)
+        self.registry.persist()
+
+    async def reconcile_repository_actions(self) -> None:
+        nonterminal = {
+            RepositoryActionStatus.QUEUED,
+            RepositoryActionStatus.RUNNING,
+            RepositoryActionStatus.WAITING_MANAGER,
+            RepositoryActionStatus.INTERRUPTED,
+        }
+        for action in self.registry.state.repository_actions.values():
+            if (
+                action.status not in nonterminal
+                or action.checkout_id != self.repository_identity.checkout_id
+            ):
+                continue
+            if action.kind not in {
+                RepositoryActionKind.REBASE,
+                RepositoryActionKind.INTEGRATE,
+                RepositoryActionKind.CLEANUP,
+            }:
+                continue
+            artifacts = [
+                self.registry.state.worker_artifacts[artifact_id]
+                for artifact_id in action.payload.get("artifact_ids", [])
+                if isinstance(artifact_id, str)
+                and artifact_id in self.registry.state.worker_artifacts
+            ]
+            succeeded = (
+                action.kind is RepositoryActionKind.CLEANUP
+                and all(
+                    artifact.status is WorkerArtifactStatus.CLEANED
+                    for artifact in artifacts
+                )
+            ) or (
+                action.kind is RepositoryActionKind.INTEGRATE
+                and all(
+                    artifact.status
+                    in {WorkerArtifactStatus.INTEGRATED, WorkerArtifactStatus.CLEANED}
+                    for artifact in artifacts
+                )
+            ) or (
+                action.kind is RepositoryActionKind.REBASE
+                and all(
+                    artifact.status
+                    in {
+                        WorkerArtifactStatus.AWAITING_REVIEW,
+                        WorkerArtifactStatus.INTEGRATED,
+                        WorkerArtifactStatus.CLEANED,
+                    }
+                    for artifact in artifacts
+                )
+            )
+            if not artifacts:
+                action.status = RepositoryActionStatus.FAILED
+                action.error = "worker artifacts no longer exist"
+            elif succeeded:
+                action.status = RepositoryActionStatus.SUCCEEDED
+                action.error = None
+            else:
+                action.status = RepositoryActionStatus.FAILED
+                action.error = "interrupted worker action requires manager review"
+            action.updated_at = now_iso()
+        self.registry.persist()
+
     async def clear_planning(self) -> None:
         tasks = list(self._planning_tasks.values())
         for task in tasks:
@@ -311,6 +778,15 @@ class ProjectManager:
         self._planning_tasks.clear()
         self._task_activity.clear()
         self.registry.state.planning.pop(self.project.name, None)
+        self._persist_activity()
+
+    async def cancel_planning(self, task_id: str) -> None:
+        planning = self._planning_tasks.pop(task_id, None)
+        if planning is not None and not planning.done():
+            planning.cancel()
+            await asyncio.gather(planning, return_exceptions=True)
+        self.registry.state.remove_planning_record(self.project.name, task_id)
+        self._remove_activity(task_id)
         self.registry.persist()
 
     async def _run_planner(self, task: Task, backlog: Backlog, revision: str) -> None:
@@ -323,15 +799,27 @@ class ProjectManager:
                     self.project.path,
                     self.system_prompt(SessionRole.PLANNER),
                     task.id,
-                    allow_tools=False,
+                    permission_policy="deny",
                 )
                 response = await self.registry.send(
                     planner,
                     await self._planning_request(task, backlog),
+                    model=self.planner_model,
                 )
                 briefs = self._parse_plan(response_text(response), task, self.project.max_workers)
             current = self.registry.state.planning_record(self.project.name, task.id)
             if current is None or current.revision != revision:
+                return
+            base_ref, base_sha = await self._resolve_base()
+            if current.base_ref != base_ref or current.base_sha != base_sha:
+                current.status = PlanningStatus.PENDING
+                current.briefs = ()
+                current.error = "base branch advanced while planning"
+                current.base_ref = base_ref
+                current.base_sha = base_sha
+                current.updated_at = now_iso()
+                self.registry.persist()
+                self._remove_activity(task.id)
                 return
             current.status = PlanningStatus.READY
             current.briefs = tuple({"title": brief.title, "brief": brief.brief} for brief in briefs)
@@ -342,13 +830,15 @@ class ProjectManager:
             if task.id in self.registry.state.active_tasks.get(self.project.name, []):
                 self._set_activity(task.id, "preparing", len(briefs))
             else:
-                self._task_activity.pop(task.id, None)
+                self._remove_activity(task.id)
             await self.notifications.publish(
                 Notification(
                     self.project.name,
                     f"planned {len(briefs)} worker task{'s' if len(briefs) != 1 else ''} "
                     f"for {task.id}",
                     NotificationLevel.SUCCESS,
+                    category=NotificationCategory.TASK_LIFECYCLE,
+                    task_id=task.id,
                 )
             )
         except asyncio.CancelledError:
@@ -362,13 +852,15 @@ class ProjectManager:
                 current.retry_at = (datetime.now(UTC) + timedelta(seconds=delay)).isoformat()
                 current.updated_at = now_iso()
                 self.registry.persist()
-                self._task_activity.pop(task.id, None)
+                self._remove_activity(task.id)
                 await self.notifications.publish(
                     Notification(
                         self.project.name,
                         f"planning attempt {current.attempts} failed for {task.id}; "
                         f"retrying: {exc}",
                         NotificationLevel.WARNING,
+                        category=NotificationCategory.TASK_LIFECYCLE,
+                        task_id=task.id,
                     )
                 )
         finally:
@@ -401,6 +893,8 @@ class ProjectManager:
                             self.project.name,
                             f"reconnected {len(restored)} {worker_word}",
                             NotificationLevel.DECISION,
+                            category=NotificationCategory.RECOVERY,
+                            task_id=task.id,
                         )
                     )
                     results = await asyncio.gather(
@@ -410,10 +904,12 @@ class ProjectManager:
                         )
                     )
                     results.extend(
-                        self._retained_results(task, {worker.record.id for worker in restored})
+                        await self._retained_results(
+                            task, {worker.record.id for worker in restored}
+                        )
                     )
                 else:
-                    retained = self._retained_results(task)
+                    retained = await self._retained_results(task)
                     if retained:
                         task = await self._forward_feedback_to_workers(task, backlog)
                         results = retained
@@ -423,17 +919,24 @@ class ProjectManager:
                                 f"recovered {len(retained)} retained worker branch"
                                 f"{'es' if len(retained) != 1 else ''}",
                                 NotificationLevel.DECISION,
+                                category=NotificationCategory.RECOVERY,
+                                task_id=task.id,
                             )
+                        )
+                    elif self._task_artifacts(task):
+                        raise RuntimeError(
+                            "retained worker artifacts exist but no owned worktree is recoverable"
                         )
                     else:
                         briefs = await self.ensure_plan(task, backlog)
+                        if await self.refresh_plan_base(task):
+                            briefs = await self.ensure_plan(task, backlog)
                         async with self.repository_lock:
-                            await self._stash_base(task)
                             isolated = await self.worktrees.can_isolate(self.project.path)
                         if self.worktrees.enabled and not isolated:
                             raise RuntimeError(
-                                "worktree isolation is enabled but the project base could not be "
-                                "cleaned or has no commit"
+                                "worktree isolation is enabled but the project base is dirty or "
+                                "has no commit"
                             )
                         if len(briefs) > 1 and not isolated:
                             briefs = briefs[:1]
@@ -442,6 +945,8 @@ class ProjectManager:
                                     self.project.name,
                                     "worktree isolation unavailable; using one worker",
                                     NotificationLevel.DECISION,
+                                    category=NotificationCategory.REPOSITORY_STATE,
+                                    task_id=task.id,
                                 )
                             )
                         task = await self._forward_feedback_to_workers(task, backlog)
@@ -466,12 +971,9 @@ class ProjectManager:
                         "notification": f"all workers failed for {task.id}",
                     }
                 else:
+                    await self._prepare_worker_artifacts(task, results)
                     self._set_activity(task.id, "reviewing")
-                    async with self.repository_lock:
-                        final_response = await self._send_manager(
-                            self._review_request(task, results)
-                        )
-                        outcome = self._parse_outcome(response_text(final_response))
+                    outcome = await self._review_and_integrate(task, results)
                 await self._apply_outcome(task, backlog, outcome, results)
             except asyncio.CancelledError:
                 current = backlog.get(task.id)
@@ -485,9 +987,11 @@ class ProjectManager:
                         self.project.name,
                         f"preempted {task.id}; returned to queue",
                         NotificationLevel.PENDING,
+                        category=NotificationCategory.TASK_LIFECYCLE,
+                        task_id=task.id,
                     )
                 )
-                self._task_activity.pop(task.id, None)
+                self._remove_activity(task.id)
                 raise
             except Exception as exc:
                 self._remove_failed_task(task.id, backlog)
@@ -496,15 +1000,18 @@ class ProjectManager:
                         self.project.name,
                         f"task {task.id} failed: {exc}",
                         NotificationLevel.ERROR,
+                        category=NotificationCategory.FAILURE,
+                        task_id=task.id,
                     )
                 )
-                self._task_activity.pop(task.id, None)
+                self._remove_activity(task.id)
 
     async def forward(
         self,
         text: str,
         backlog: Backlog | None = None,
         candidates: list[Task] | None = None,
+        effect_id: str | None = None,
     ) -> dict[str, Any]:
         await self.ensure_manager()
         task_context = [
@@ -514,7 +1021,11 @@ class ProjectManager:
         processing_input = not self._task_activity
         if processing_input:
             self._processing_input = True
+            self._persist_activity()
         try:
+            effect_marker = (
+                f'<{ROUTE_EFFECT_TAG} id={json.dumps(effect_id)} />\n' if effect_id else ""
+            )
             response = await self._send_manager(
                 "User input routed to this project. Act autonomously. Respond with only JSON using "
                 '{"notification":"1-2 sentences","needs_input":false,"target_task_id":null,'
@@ -524,12 +1035,15 @@ class ProjectManager:
                 "including one synthesized from the recent conversation. Never claim a task was "
                 "persisted, queued, submitted, or created; the orchestrator reports persistence. "
                 "Task kind must be one of feature, bug, investigation, or chore. Each discovered "
-                "task may have title, description, kind, and priority. Input:\n"
+                "task may have title, description, kind, and priority. The route-effect marker is "
+                "delivery metadata; do not repeat it in your response.\n"
+                f"{effect_marker}Input:\n"
                 f"{text}\nCandidate tasks: {json.dumps(task_context)}",
             )
         finally:
             if processing_input:
                 self._processing_input = False
+                self._persist_activity()
         outcome = self._parse_outcome(response_text(response))
         needs_input = bool(outcome.get("needs_input", False))
         message = str(outcome.get("notification") or "").strip()
@@ -544,9 +1058,57 @@ class ProjectManager:
                     NotificationLevel.INPUT if needs_input else NotificationLevel.INFO,
                     needs_input=needs_input,
                     use_theme_foreground=not needs_input,
+                    category=(
+                        NotificationCategory.REQUIRED_INPUT
+                        if needs_input
+                        else NotificationCategory.MASTER_ANSWER
+                    ),
                 )
             )
         return outcome
+
+    async def route_effect_evidence(self, effect_id: str) -> dict[str, str] | None:
+        manager = self.manager
+        if manager is None or manager.record.session_id is None:
+            return None
+        marker = f'<{ROUTE_EFFECT_TAG} id={json.dumps(effect_id)} />'
+
+        async def inspect() -> tuple[dict[str, str] | None, bool]:
+            messages = await manager.client.messages(manager.record.session_id)
+            delivered = False
+            for message in messages:
+                info = message.get("info", message)
+                role = info.get("role") if isinstance(info, dict) else None
+                parts = message.get("parts", [])
+                text = "\n".join(
+                    str(part.get("text", ""))
+                    for part in parts
+                    if isinstance(part, dict) and part.get("type") == "text"
+                )
+                if role == "user" and marker in text:
+                    delivered = True
+                    continue
+                if delivered and role == "assistant":
+                    result = {
+                        "session_record_id": manager.record.id,
+                        "session_id": manager.record.session_id or "",
+                    }
+                    if isinstance(info, dict) and info.get("id") is not None:
+                        result["message_id"] = str(info["id"])
+                    return result, True
+            return None, delivered
+
+        try:
+            evidence, delivered = await inspect()
+            if evidence is not None:
+                return evidence
+            if delivered and manager.record.status is SessionStatus.BUSY:
+                await self.registry.wait_until_idle(manager)
+                evidence, _ = await inspect()
+                return evidence
+        except (TimeoutError, OpenCodeError):
+            return None
+        return None
 
     async def schedule(self, task: Task, active: list[Task]) -> ScheduleDecision:
         new_task = {"id": task.id, "title": task.title, "description": task.description}
@@ -593,7 +1155,7 @@ class ProjectManager:
                     )
                 )
                 results.extend(
-                    self._retained_results(task, {worker.record.id for worker in workers})
+                    await self._retained_results(task, {worker.record.id for worker in workers})
                 )
                 escalations = [result.needs_input for result in results if result.needs_input]
                 if escalations:
@@ -603,38 +1165,25 @@ class ProjectManager:
                         "notification": escalations[0],
                     }
                 else:
+                    await self._prepare_worker_artifacts(task, results)
                     self._set_activity(task.id, "reviewing")
-                    async with self.repository_lock:
-                        response = await self._send_manager(self._review_request(task, results))
-                        outcome = self._parse_outcome(response_text(response))
+                    outcome = await self._review_and_integrate(task, results)
                 await self._apply_outcome(task, backlog, outcome, results)
                 return
+            results = await self._retained_results(task)
+            if not results:
+                raise RuntimeError("no owned retained worker worktree is available")
             branches = [
-                {"branch": record.branch, "worktree": record.cwd}
-                for record in self.registry.state.sessions.values()
-                if record.project == self.project.name
-                and record.task_id == task.id
-                and record.branch not in {None, "current"}
+                {"branch": result.worktree.branch, "worktree": str(result.worktree.path)}
+                for result in results
             ]
+            await self._prepare_worker_artifacts(task, results)
             self._set_activity(task.id, "reviewing")
-            async with self.repository_lock:
-                response = await self._send_manager(
-                    f"""The user answered the pending decision for task {task.id}: {task.title}.
-Answer: {text}
-Retained worker branches: {json.dumps(branches)}
-Continue from the existing session context. Inspect retained worktrees, integrate and verify the
-result. Respond using the same completion JSON schema as before."""
-                )
-            outcome = self._parse_outcome(response_text(response))
-            results = [
-                WorkerResult(
-                    WorkerBrief("retained work", "resume after user input"),
-                    Worktree(Path(str(row["worktree"])), str(row["branch"])),
-                    "resumed after user decision",
-                )
-                for row in branches
-                if row["worktree"] and row["branch"]
-            ]
+            outcome = await self._review_and_integrate(
+                task,
+                results,
+                f"User answer: {text}\nRetained worker branches: {json.dumps(branches)}",
+            )
             await self._apply_outcome(task, backlog, outcome, results)
 
     async def preempt_waiting(self, task: Task, backlog: Backlog) -> None:
@@ -652,42 +1201,53 @@ result. Respond using the same completion JSON schema as before."""
             self.registry.state.remove_active_task(self.project.name, task.id)
             self.registry.state.remove_waiting_task(self.project.name, task.id)
             self.registry.persist()
-            self._task_activity.pop(task.id, None)
+            self._remove_activity(task.id)
             await self.notifications.publish(
                 Notification(
                     self.project.name,
                     f"preempted {task.id}; returned to queue",
                     NotificationLevel.PENDING,
+                    category=NotificationCategory.TASK_LIFECYCLE,
+                    task_id=task.id,
                 )
             )
 
-    def _retained_results(self, task: Task, exclude: set[str] | None = None) -> list[WorkerResult]:
+    def _task_artifacts(self, task: Task) -> list[WorkerArtifact]:
+        return [
+            artifact
+            for artifact in self.registry.state.worker_artifacts.values()
+            if artifact.project == self.project.name
+            and artifact.task_id == task.id
+            and artifact.status
+            not in {WorkerArtifactStatus.CLEANED, WorkerArtifactStatus.LOST}
+        ]
+
+    async def _retained_results(
+        self, task: Task, exclude: set[str] | None = None
+    ) -> list[WorkerResult]:
         exclude = exclude or set()
         results: list[WorkerResult] = []
-        seen: set[tuple[str, str]] = set()
-        for record in self.registry.state.sessions.values():
+        for artifact in self._task_artifacts(task):
             if (
-                record.id in exclude
-                or record.role is not SessionRole.WORKER
-                or record.project != self.project.name
-                or record.task_id != task.id
-                or not record.cwd
+                artifact.session_record_id in exclude
+                or artifact.status is WorkerArtifactStatus.ACTIVE
             ):
                 continue
-            worktree = Worktree(Path(record.cwd), record.branch or "current")
-            key = (str(worktree.path), worktree.branch)
-            if key in seen:
+            worktree = Worktree(Path(artifact.worktree_path), artifact.branch)
+            ownership = await self.worktrees.validate(
+                self.project.path, worktree, artifact.lock_id
+            )
+            if not ownership.valid:
+                artifact.error = ownership.reason
+                artifact.updated_at = now_iso()
+                self.registry.persist()
                 continue
-            seen.add(key)
-            output = "retained work requires manager inspection"
-            if not worktree.path.exists() and worktree.branch != "current":
-                worktree = Worktree(self.project.path, worktree.branch)
-                output = "worktree was removed; inspect and integrate the retained Git branch"
             results.append(
                 WorkerResult(
                     WorkerBrief("retained worker branch", f"Recover task {task.id}"),
                     worktree,
-                    output,
+                    "retained work requires manager inspection",
+                    worker_id=artifact.session_record_id,
                 )
             )
         return results
@@ -695,25 +1255,62 @@ result. Respond using the same completion JSON schema as before."""
     async def _send_manager(self, text: str) -> dict[str, object]:
         manager = await self.ensure_manager()
         async with self._manager_lock:
-            return await self.registry.send(manager, text)
+            return await self.registry.send(manager, text, model=self.manager_model)
 
     async def _run_worker(self, task: Task, brief: WorkerBrief, index: int) -> WorkerResult:
         async with self.global_workers, self.local_workers:
             worktree: Worktree | None = None
             worker: SessionHandle | None = None
+            artifact: WorkerArtifact | None = None
             retain_worker = False
             repository_held = False
             try:
+                plan = self.registry.state.planning_record(self.project.name, task.id)
+                base_ref, base_sha = await self._resolve_base()
+                if plan is not None and (
+                    plan.base_ref != base_ref or plan.base_sha != base_sha
+                ):
+                    raise RuntimeError(
+                        "base branch advanced after planning; dispatch was cancelled"
+                    )
                 if not self.worktrees.enabled:
                     await self.repository_lock.acquire()
                     repository_held = True
                     worktree = await self.worktrees.create(
-                        self.project.name, self.project.path, task.id, index
+                        self.project.name, self.project.path, task.id, index, base_sha
                     )
                 else:
-                    async with self.repository_lock:
+                    worktree = self.worktrees.reserve(self.project.name, task.id, index)
+                    timestamp = now_iso()
+                    artifact = WorkerArtifact(
+                        id=f"artifact-{uuid4().hex}",
+                        project=self.project.name,
+                        task_id=task.id,
+                        session_record_id=None,
+                        checkout_id=self.repository_identity.checkout_id,
+                        lock_id=self.repository_identity.lock_id,
+                        worktree_path=str(worktree.path),
+                        branch=worktree.branch,
+                        base_ref=base_ref,
+                        original_base_sha=base_sha,
+                        current_base_sha=base_sha,
+                        head_sha=base_sha,
+                        status=WorkerArtifactStatus.ACTIVE,
+                        assignment=brief.title,
+                        error=None,
+                        created_at=timestamp,
+                        updated_at=timestamp,
+                    )
+                    self.registry.state.worker_artifacts[artifact.id] = artifact
+                    self.registry.persist()
+                    async with self.repositories.lease((self.repository_identity.lock_id,)):
                         worktree = await self.worktrees.create(
-                            self.project.name, self.project.path, task.id, index
+                            self.project.name,
+                            self.project.path,
+                            task.id,
+                            index,
+                            base_sha,
+                            planned=worktree,
                         )
                 worker = await self.registry.start(
                     SessionRole.WORKER,
@@ -722,7 +1319,13 @@ result. Respond using the same completion JSON schema as before."""
                     self.system_prompt(SessionRole.WORKER),
                     task.id,
                     worktree.branch,
+                    artifact_id=artifact.id if artifact else None,
+                    base_ref=base_ref,
+                    base_sha=base_sha,
                 )
+                if artifact is not None:
+                    artifact.session_record_id = worker.record.id
+                    artifact.updated_at = now_iso()
                 worker.record.assignment = f"worker:{index} → {brief.title}"
                 self.registry.persist()
                 await self.notifications.publish(
@@ -730,6 +1333,9 @@ result. Respond using the same completion JSON schema as before."""
                         self.project.name,
                         f"worker:{index} started → {brief.title}",
                         NotificationLevel.ACTIVE,
+                        category=NotificationCategory.WORKER_PROGRESS,
+                        task_id=task.id,
+                        worker_id=worker.record.id,
                     )
                 )
                 response = await self.registry.send(
@@ -737,6 +1343,7 @@ result. Respond using the same completion JSON schema as before."""
                     f"Parent task: {task.title}\n\nWorker brief: {brief.brief}\n\n"
                     f"User feedback: {self._feedback_prompt(task)}\n\n"
                     f"Branch: {worktree.branch}\nWorktree: {worktree.path}",
+                    model=self.worker_model,
                 )
                 output = response_text(response)
                 for _ in range(3):
@@ -771,6 +1378,7 @@ result. Respond using the same completion JSON schema as before."""
                     response = await self.registry.send(
                         worker,
                         f"Manager guidance: {guidance}\nContinue the brief and finish if possible.",
+                        model=self.worker_model,
                     )
                     output = response_text(response)
                 if self._worker_question(output) is not None:
@@ -786,24 +1394,32 @@ result. Respond using the same completion JSON schema as before."""
                         self.project.name,
                         f"worker:{index} completed → {brief.title}",
                         NotificationLevel.SUCCESS,
+                        category=NotificationCategory.WORKER_PROGRESS,
+                        task_id=task.id,
+                        worker_id=worker.record.id,
                     )
                 )
+                if artifact is not None:
+                    artifact.head_sha = await self.worktrees.head(worktree.path)
+                    artifact.status = WorkerArtifactStatus.AWAITING_REVIEW
+                    artifact.updated_at = now_iso()
+                    self.registry.persist()
+                    retain_worker = True
                 return WorkerResult(brief, worktree, output, worker_id=worker.record.id)
             except asyncio.CancelledError:
-                if worktree is not None:
-                    removed = False
-                    try:
-                        await self.worktrees.remove(self.project.path, worktree)
-                        removed = True
-                    except RuntimeError:
-                        pass
-                    if removed and worker is not None:
-                        worker.record.cwd = None
-                        worker.record.branch = None
-                        self.registry.persist()
+                if artifact is not None:
+                    artifact.status = WorkerArtifactStatus.RETAINED
+                    artifact.error = "worker was cancelled before review"
+                    artifact.updated_at = now_iso()
+                    self.registry.persist()
                 raise
             except Exception as exc:
-                if worker is None and worktree is not None:
+                if artifact is not None:
+                    artifact.status = WorkerArtifactStatus.RETAINED
+                    artifact.error = str(exc)
+                    artifact.updated_at = now_iso()
+                    self.registry.persist()
+                elif worker is None and worktree is not None:
                     with suppress(RuntimeError):
                         await self.worktrees.remove(self.project.path, worktree)
                 return WorkerResult(
@@ -828,9 +1444,11 @@ result. Respond using the same completion JSON schema as before."""
         index: int,
     ) -> WorkerResult:
         brief = WorkerBrief(f"continued worker {index}", f"Continue task {task.id}")
+        if not worker.record.cwd or not worker.record.branch:
+            raise RuntimeError("worker session has no owned branch/worktree")
         worktree = Worktree(
-            Path(worker.record.cwd or self.project.path),
-            worker.record.branch or "current",
+            Path(worker.record.cwd),
+            worker.record.branch,
         )
         retain_worker = False
         try:
@@ -838,6 +1456,7 @@ result. Respond using the same completion JSON schema as before."""
                 worker,
                 f"User answer to the pending decision: {text}\n"
                 "Continue the existing brief, verify it, commit the branch, and return the result.",
+                model=self.worker_model,
             )
             output = response_text(response)
             question = self._worker_question(output)
@@ -859,24 +1478,33 @@ result. Respond using the same completion JSON schema as before."""
 
     async def _resume_worker(self, task: Task, worker: SessionHandle, index: int) -> WorkerResult:
         brief = WorkerBrief(f"recovered worker {index}", f"Resume task {task.id}")
+        if not worker.record.cwd or not worker.record.branch:
+            raise RuntimeError("worker session has no owned branch/worktree")
         worktree = Worktree(
-            Path(worker.record.cwd or self.project.path),
-            worker.record.branch or "current",
+            Path(worker.record.cwd),
+            worker.record.branch,
         )
         try:
             response = await self.registry.send(
                 worker,
                 "Master restarted and reconnected. Finish the existing brief, verify the work, "
                 "commit the current branch, and return the concise worker result now.",
+                model=self.worker_model,
             )
-            return WorkerResult(brief, worktree, response_text(response))
+            return WorkerResult(
+                brief, worktree, response_text(response), worker_id=worker.record.id
+            )
         except Exception as exc:
-            return WorkerResult(brief, worktree, "", str(exc))
+            return WorkerResult(brief, worktree, "", str(exc), worker.record.id)
         finally:
             await self.registry.stop(worker.record.id)
 
     async def _clean_worktrees(self, results: list[WorkerResult]) -> None:
         for result in results:
+            artifact = self._artifact_for_result(result)
+            if artifact is not None:
+                await self._cleanup_artifact(artifact)
+                continue
             try:
                 await self.worktrees.remove(self.project.path, result.worktree)
             except RuntimeError as exc:
@@ -885,43 +1513,339 @@ result. Respond using the same completion JSON schema as before."""
                         self.project.name,
                         f"worktree retained: {exc}",
                         NotificationLevel.ERROR,
+                        category=NotificationCategory.FAILURE,
                     )
                 )
 
-    async def _stash_base(self, task: Task) -> None:
-        operation = asyncio.create_task(self.worktrees.stash_dirty(self.project.path, task.id))
-        try:
-            stashes = await asyncio.shield(operation)
-        except asyncio.CancelledError as cancelled:
-            try:
-                stashes = await operation
-            except PartialStashError as exc:
-                await self._publish_stash_warning(task, exc.stashes)
-            except RuntimeError:
-                pass
-            else:
-                await self._publish_stash_warning(task, stashes)
-            raise cancelled
-        except PartialStashError as exc:
-            await self._publish_stash_warning(task, exc.stashes)
-            raise
-        await self._publish_stash_warning(task, stashes)
-
-    async def _publish_stash_warning(self, task: Task, stashes: dict[Path, str]) -> None:
-        if not stashes:
-            return
-        references = ", ".join(
-            f"{path.relative_to(self.project.path) or '.'}@{reference}"
-            for path, reference in stashes.items()
+    def _artifact_for_result(self, result: WorkerResult) -> WorkerArtifact | None:
+        if result.worker_id:
+            record = self.registry.state.sessions.get(result.worker_id)
+            if record is not None and record.artifact_id:
+                artifact = self.registry.state.worker_artifacts.get(record.artifact_id)
+                if artifact is not None:
+                    return artifact
+        return next(
+            (
+                artifact
+                for artifact in self.registry.state.worker_artifacts.values()
+                if artifact.project == self.project.name
+                and artifact.branch == result.worktree.branch
+            ),
+            None,
         )
-        await self.notifications.publish(
-            Notification(
-                self.project.name,
-                f"stashed dirty base changes before {task.id}: {references}; "
-                "restore each with git stash apply <hash> in its listed path",
-                NotificationLevel.WARNING,
+
+    def _repository_action(
+        self,
+        kind: RepositoryActionKind,
+        artifacts: list[WorkerArtifact],
+        payload: dict[str, object] | None = None,
+    ) -> RepositoryAction:
+        timestamp = now_iso()
+        task_refs = tuple(
+            dict.fromkeys(
+                (artifact.project, artifact.task_id) for artifact in artifacts
             )
         )
+        action = RepositoryAction(
+            id=f"action-{uuid4().hex}",
+            kind=kind,
+            status=RepositoryActionStatus.QUEUED,
+            checkout_id=self.repository_identity.checkout_id,
+            participant_lock_ids=(self.repository_identity.lock_id,),
+            owner_session_record_id=None,
+            gate_id=None,
+            task_refs=tuple(TaskRef(project, task_id) for project, task_id in task_refs),
+            payload={"artifact_ids": [artifact.id for artifact in artifacts], **(payload or {})},
+            result={},
+            error=None,
+            created_at=timestamp,
+            updated_at=timestamp,
+        )
+        self.registry.state.repository_actions[action.id] = action
+        self.registry.persist()
+        return action
+
+    async def _prepare_worker_artifacts(
+        self, task: Task, results: list[WorkerResult]
+    ) -> None:
+        artifacts = [
+            artifact
+            for result in results
+            for artifact in [self._artifact_for_result(result)]
+            if artifact is not None
+        ]
+        for artifact in {artifact.id: artifact for artifact in artifacts}.values():
+            worktree = Worktree(Path(artifact.worktree_path), artifact.branch)
+            ownership = await self.worktrees.validate(
+                self.project.path, worktree, artifact.lock_id
+            )
+            if not ownership.valid:
+                artifact.status = WorkerArtifactStatus.RETAINED
+                artifact.error = ownership.reason
+                artifact.updated_at = now_iso()
+                self.registry.persist()
+                raise RuntimeError(
+                    f"worker artifact {artifact.id} is not owned: {ownership.reason}"
+                )
+
+            async with self.repositories.lease((artifact.lock_id,)):
+                dirty = await self.worktrees.status(worktree.path)
+                if dirty:
+                    handle = (
+                        self.registry.handles.get(artifact.session_record_id)
+                        if artifact.session_record_id
+                        else None
+                    )
+                    if handle is not None:
+                        await self.registry.send(
+                            handle,
+                            "Commit all completed work on the current worker branch now. "
+                            "Do not modify the base checkout.",
+                            model=self.worker_model,
+                        )
+                    else:
+                        await self._send_manager(
+                            f"Worker artifact {artifact.id} has uncommitted work at "
+                            f"{worktree.path}. Inspect and commit only salvageable task work in "
+                            "that worker worktree; do not modify the base checkout."
+                        )
+                    dirty = await self.worktrees.status(worktree.path)
+                if dirty:
+                    artifact.status = WorkerArtifactStatus.RETAINED
+                    artifact.error = "worker worktree remains uncommitted"
+                    artifact.updated_at = now_iso()
+                    self.registry.persist()
+                    raise RuntimeError(artifact.error)
+
+                latest_base = await self.worktrees.resolve_ref(
+                    self.project.path, artifact.base_ref
+                )
+                artifact.head_sha = await self.worktrees.head(worktree.path)
+                if artifact.current_base_sha != latest_base:
+                    await self._rebase_artifact(artifact, worktree, latest_base)
+                artifact.head_sha = await self.worktrees.head(worktree.path)
+                artifact.current_base_sha = latest_base
+                artifact.status = WorkerArtifactStatus.AWAITING_REVIEW
+                artifact.error = None
+                artifact.updated_at = now_iso()
+                self.registry.persist()
+
+    async def _rebase_artifact(
+        self, artifact: WorkerArtifact, worktree: Worktree, latest_base: str
+    ) -> None:
+        action = self._repository_action(
+            RepositoryActionKind.REBASE,
+            [artifact],
+            {"from": artifact.current_base_sha, "to": latest_base},
+        )
+        artifact.status = WorkerArtifactStatus.REBASING
+        artifact.updated_at = now_iso()
+        action.status = RepositoryActionStatus.RUNNING
+        action.updated_at = artifact.updated_at
+        self.registry.persist()
+        try:
+            await self.worktrees.rebase(worktree.path, latest_base)
+        except RuntimeError as exc:
+            artifact.status = WorkerArtifactStatus.CONFLICTED
+            artifact.error = str(exc)
+            action.status = RepositoryActionStatus.WAITING_MANAGER
+            action.error = str(exc)
+            action.updated_at = artifact.updated_at = now_iso()
+            manager = await self.ensure_manager()
+            action.owner_session_record_id = manager.record.id
+            self.registry.persist()
+            await self._send_manager(
+                f"Rebase action {action.id} conflicted in owned worker worktree "
+                f"{worktree.path}. Resolve mechanical conflicts there and continue the rebase. "
+                "If a semantic choice is required, report it without touching the base checkout."
+            )
+        if await self.worktrees.rebase_in_progress(worktree.path):
+            action.status = RepositoryActionStatus.FAILED
+            action.error = "rebase remains in progress after manager recovery"
+            artifact.status = WorkerArtifactStatus.CONFLICTED
+            artifact.error = action.error
+            action.updated_at = artifact.updated_at = now_iso()
+            self.registry.persist()
+            raise RuntimeError(action.error)
+        if await self.worktrees.status(worktree.path):
+            action.status = RepositoryActionStatus.FAILED
+            action.error = "worker worktree is dirty after rebase"
+            artifact.status = WorkerArtifactStatus.RETAINED
+            artifact.error = action.error
+            action.updated_at = artifact.updated_at = now_iso()
+            self.registry.persist()
+            raise RuntimeError(action.error)
+        artifact.current_base_sha = latest_base
+        artifact.head_sha = await self.worktrees.head(worktree.path)
+        artifact.status = WorkerArtifactStatus.AWAITING_REVIEW
+        artifact.error = None
+        artifact.updated_at = now_iso()
+        action.status = RepositoryActionStatus.SUCCEEDED
+        action.result = {"base_sha": latest_base, "head_sha": artifact.head_sha}
+        action.error = None
+        action.updated_at = artifact.updated_at
+        self.registry.persist()
+
+    async def _review_and_integrate(
+        self,
+        task: Task,
+        results: list[WorkerResult],
+        review_context: str | None = None,
+    ) -> dict[str, Any]:
+        artifacts = [
+            artifact
+            for result in results
+            for artifact in [self._artifact_for_result(result)]
+            if artifact is not None
+        ]
+        action = self._repository_action(RepositoryActionKind.INTEGRATE, artifacts)
+        refresh_required = False
+        async with self.repositories.lease((self.repository_identity.lock_id,)):
+            latest = (
+                await self.worktrees.resolve_ref(self.project.path, artifacts[0].base_ref)
+                if artifacts
+                else (await self._resolve_base())[1]
+            )
+            stale = [artifact for artifact in artifacts if artifact.current_base_sha != latest]
+            if stale:
+                action.status = RepositoryActionStatus.CANCELLED
+                action.error = "base advanced immediately before review"
+                action.updated_at = now_iso()
+                self.registry.persist()
+                refresh_required = True
+            else:
+                manager = await self.ensure_manager()
+                action.owner_session_record_id = manager.record.id
+                action.status = RepositoryActionStatus.WAITING_MANAGER
+                action.updated_at = now_iso()
+                self.registry.persist()
+                request = self._review_request(task, results)
+                if review_context:
+                    request = f"{review_context}\n\n{request}"
+                try:
+                    response = await self._send_manager(request)
+                    outcome = self._parse_outcome(response_text(response))
+                    if outcome.get("completed"):
+                        await self._verify_integrated_artifacts(results)
+                        action.status = RepositoryActionStatus.SUCCEEDED
+                        action.result = {"base_sha": (await self._resolve_base())[1]}
+                        action.error = None
+                    else:
+                        action.status = RepositoryActionStatus.FAILED
+                        action.error = str(
+                            outcome.get("notification") or "integration was not completed"
+                        )
+                except Exception as exc:
+                    action.status = RepositoryActionStatus.FAILED
+                    action.error = str(exc)
+                    action.updated_at = now_iso()
+                    self.registry.persist()
+                    raise
+                action.updated_at = now_iso()
+                self.registry.persist()
+                return outcome
+        if refresh_required:
+            await self._prepare_worker_artifacts(task, results)
+            return await self._review_and_integrate(task, results, review_context)
+        raise RuntimeError("integration preparation failed")
+
+    async def _verify_integrated_artifacts(self, results: list[WorkerResult]) -> None:
+        artifacts = [
+            artifact
+            for result in results
+            for artifact in [self._artifact_for_result(result)]
+            if artifact is not None
+        ]
+        for artifact in {artifact.id: artifact for artifact in artifacts}.values():
+            latest = await self.worktrees.resolve_ref(self.project.path, artifact.base_ref)
+            head = artifact.head_sha or await self.worktrees.resolve_ref(
+                self.project.path, f"refs/heads/{artifact.branch}"
+            )
+            if not await self.worktrees.is_ancestor(self.project.path, head, latest):
+                artifact.status = WorkerArtifactStatus.RETAINED
+                artifact.error = "worker head is not represented in base history"
+                artifact.updated_at = now_iso()
+                self.registry.persist()
+                raise RuntimeError(
+                    f"integration verification failed for worker branch {artifact.branch}"
+                )
+            artifact.head_sha = head
+            artifact.current_base_sha = latest
+            artifact.status = WorkerArtifactStatus.INTEGRATED
+            artifact.error = None
+            artifact.updated_at = now_iso()
+        self.registry.persist()
+
+    async def _cleanup_artifact(self, artifact: WorkerArtifact) -> None:
+        action = self._repository_action(RepositoryActionKind.CLEANUP, [artifact])
+        try:
+            if artifact.session_record_id:
+                await self.registry.stop(artifact.session_record_id)
+            async with self.repositories.lease((artifact.lock_id,)):
+                latest = await self.worktrees.resolve_ref(self.project.path, artifact.base_ref)
+                artifact.status = WorkerArtifactStatus.CLEANING
+                artifact.updated_at = action.updated_at = now_iso()
+                action.status = RepositoryActionStatus.RUNNING
+                self.registry.persist()
+                if not artifact.head_sha or not await self.worktrees.is_ancestor(
+                    self.project.path, artifact.head_sha, latest
+                ):
+                    raise RuntimeError(
+                        f"refusing cleanup before integration is verified for {artifact.branch}"
+                    )
+                await self.worktrees.safe_remove(
+                    self.project.path,
+                    Worktree(Path(artifact.worktree_path), artifact.branch),
+                    latest,
+                    artifact.lock_id,
+                )
+                record = (
+                    self.registry.state.sessions.get(artifact.session_record_id)
+                    if artifact.session_record_id
+                    else None
+                )
+                if record is not None:
+                    record.cwd = None
+                    record.branch = None
+                    record.artifact_id = None
+                    self.registry.state.sessions.pop(record.id, None)
+                artifact.session_record_id = None
+                artifact.status = WorkerArtifactStatus.CLEANED
+                artifact.error = None
+                artifact.updated_at = action.updated_at = now_iso()
+                action.status = RepositoryActionStatus.SUCCEEDED
+                action.result = {"base_sha": latest}
+                self.registry.persist()
+        except Exception as exc:
+            artifact.status = WorkerArtifactStatus.RETAINED
+            artifact.error = str(exc)
+            artifact.updated_at = action.updated_at = now_iso()
+            action.status = RepositoryActionStatus.FAILED
+            action.error = str(exc)
+            self.registry.persist()
+            await self.notifications.publish(
+                Notification(
+                    self.project.name,
+                    f"worktree retained: {exc}",
+                    NotificationLevel.ERROR,
+                    category=NotificationCategory.FAILURE,
+                    task_id=artifact.task_id,
+                )
+            )
+
+    async def commit_repository_changes(
+        self, action_id: str, inventory: list[dict[str, object]]
+    ) -> str:
+        response = await self._send_manager(
+            "Repository maintenance action "
+            f"{action_id}: commit the currently pending user changes. Review the complete status "
+            "and diffs with tools, group related changes into coherent new commits with "
+            "descriptive "
+            "messages, commit initialized submodules deepest-first, then commit parent gitlinks. "
+            "Do not amend or rewrite existing history. Verify every listed repository is clean.\n"
+            f"Inventory: {json.dumps(inventory, sort_keys=True)}"
+        )
+        return response_text(response)
 
     async def _record_discovered(self, outcome: dict[str, Any], backlog: Backlog) -> list[Task]:
         rows = outcome.get("discovered_tasks", [])
@@ -931,6 +1855,7 @@ result. Respond using the same completion JSON schema as before."""
                     self.project.name,
                     "manager task discovery was rejected: discovered_tasks must be a list",
                     NotificationLevel.ERROR,
+                    category=NotificationCategory.FAILURE,
                 )
             )
             return []
@@ -960,6 +1885,8 @@ result. Respond using the same completion JSON schema as before."""
                     self.project.name,
                     f"queued {task.id}: {task.title}",
                     NotificationLevel.PENDING,
+                    category=NotificationCategory.TASK_LIFECYCLE,
+                    task_id=task.id,
                 )
             )
         return created
@@ -971,6 +1898,7 @@ result. Respond using the same completion JSON schema as before."""
                 self.project.name,
                 f"manager task{label} was not persisted: {reason}",
                 NotificationLevel.ERROR,
+                category=NotificationCategory.FAILURE,
             )
         )
 
@@ -1005,8 +1933,9 @@ result. Respond using the same completion JSON schema as before."""
             self.registry.state.remove_active_task(self.project.name, task.id)
             self.registry.state.remove_waiting_task(self.project.name, task.id)
             self.registry.persist()
+            self._set_activity(task.id, "cleaning")
             await self._clean_worktrees(results)
-            self._task_activity.pop(task.id, None)
+            self._remove_activity(task.id)
             self.registry.state.remove_planning_record(self.project.name, task.id)
         elif needs_input:
             self.registry.state.add_waiting_task(self.project.name, task.id)
@@ -1028,6 +1957,14 @@ result. Respond using the same completion JSON schema as before."""
                 level,
                 needs_input=needs_input,
                 context_id=task.id,
+                category=(
+                    NotificationCategory.COMPLETION
+                    if completed
+                    else NotificationCategory.REQUIRED_INPUT
+                    if needs_input
+                    else NotificationCategory.FAILURE
+                ),
+                task_id=task.id,
             )
         )
         if needs_input:
@@ -1049,13 +1986,14 @@ result. Respond using the same completion JSON schema as before."""
         self.registry.state.remove_waiting_task(self.project.name, task_id)
         self.registry.state.remove_planning_record(self.project.name, task_id)
         self.registry.persist()
-        self._task_activity.pop(task_id, None)
+        self._remove_activity(task_id)
 
     async def _planning_request(self, task: Task, backlog: Backlog) -> str:
+        _, base_sha = await self._resolve_base()
         snapshot = {
             "project": self.project.name,
             "path": str(self.project.path),
-            "base_commit": await self._base_commit(),
+            "base_commit": base_sha,
             "task": {
                 "id": task.id,
                 "title": task.title,
@@ -1080,17 +2018,13 @@ Respond with only JSON:
 Use one worker when parallel branches would overlap or the task is small.
 """
 
-    async def _base_commit(self) -> str | None:
-        proc = await asyncio.create_subprocess_exec(
-            "git",
-            "rev-parse",
-            "HEAD",
-            cwd=self.project.path,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        stdout, _ = await proc.communicate()
-        return stdout.decode().strip() if proc.returncode == 0 else None
+    async def _resolve_base(self) -> tuple[str, str]:
+        if not self.repository_identity.is_git:
+            return "HEAD", "0" * 40
+        configured = self.project.base_branch or self._base_ref
+        base_ref, base_sha = await self.worktrees.resolve_base(self.project.path, configured)
+        self._base_ref = base_ref
+        return base_ref, base_sha
 
     @staticmethod
     def _plan_revision(task: Task) -> str:
@@ -1117,6 +2051,8 @@ Use one worker when parallel branches would overlap or the task is small.
                     f"forwarded {forwarded} feedback item{'s' if forwarded != 1 else ''} "
                     f"to workers for {task.id}",
                     NotificationLevel.DECISION,
+                    category=NotificationCategory.WORKER_PROGRESS,
+                    task_id=task.id,
                 )
             )
         return backlog.get(task.id)
@@ -1142,7 +2078,9 @@ Use one worker when parallel branches would overlap or the task is small.
         return f"""Review the workers for task {task.id}: {task.title}.
 User feedback: {ProjectManager._feedback_prompt(task)}
 Inspect their worktrees and git diffs. Integrate correct changes into the project branch, resolve
-overlap, and run the relevant final checks. If safe, make the integration autonomously.
+overlap, and run the relevant final checks. Use an ancestry-preserving merge so every worker head
+remains an ancestor of the configured base branch; do not squash or cherry-pick it. If safe, make
+the integration autonomously.
 
 Worker results:
 {json.dumps(result_data, indent=2)}
@@ -1236,22 +2174,14 @@ class ManagerPool:
         preferences: PreferenceStore,
         notifications: NotificationBus,
         max_total_workers: int,
+        repositories: RepositoryCoordinator | None = None,
+        manager_model: str | None = None,
+        planner_model: str | None = None,
+        worker_model: str | None = None,
     ) -> None:
         self.registry = registry
         global_workers = asyncio.Semaphore(max_total_workers)
-        repository_locks: dict[Path, asyncio.Lock] = {}
-
-        def repository_root(path: Path) -> Path:
-            result = subprocess.run(
-                ["git", "rev-parse", "--show-toplevel"],
-                cwd=path,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            return (
-                Path(result.stdout.strip()).resolve() if result.returncode == 0 else path.resolve()
-            )
+        coordinator = repositories or RepositoryCoordinator()
 
         self.managers = {
             project.name: ProjectManager(
@@ -1261,7 +2191,10 @@ class ManagerPool:
                 preferences,
                 notifications,
                 global_workers,
-                repository_locks.setdefault(repository_root(project.path), asyncio.Lock()),
+                repositories=coordinator,
+                manager_model=manager_model,
+                planner_model=planner_model,
+                worker_model=worker_model,
             )
             for project in projects
         }
@@ -1302,6 +2235,29 @@ class ManagerPool:
 
     async def recover_planners(self) -> None:
         await asyncio.gather(*(manager.recover_planners() for manager in self.managers.values()))
+
+    async def initialize_repositories(self) -> None:
+        await asyncio.gather(
+            *(manager.initialize_repository() for manager in self.managers.values())
+        )
+
+    async def reconcile_worker_artifacts(self) -> None:
+        await asyncio.gather(
+            *(manager.reconcile_worker_artifacts() for manager in self.managers.values())
+        )
+
+    async def review_terminal_retained_artifacts(self, backlogs: BacklogStore) -> None:
+        await asyncio.gather(
+            *(
+                manager.review_terminal_retained_artifacts(backlogs.for_project(project))
+                for project, manager in self.managers.items()
+            )
+        )
+
+    async def reconcile_repository_actions(self) -> None:
+        await asyncio.gather(
+            *(manager.reconcile_repository_actions() for manager in self.managers.values())
+        )
 
     async def clear_planning(self) -> None:
         await asyncio.gather(*(manager.clear_planning() for manager in self.managers.values()))

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+from uuid import uuid4
 
 from master.core.models import InputSource
 
@@ -10,16 +11,27 @@ from master.core.models import InputSource
 class InputEnvelope:
     text: str
     source: InputSource = InputSource.TYPED
+    id: str = ""
+
+    @property
+    def input_id(self) -> str:
+        return self.id
 
 
 class InputQueue:
     def __init__(self) -> None:
         self._queue: asyncio.Queue[InputEnvelope] = asyncio.Queue()
 
-    async def put(self, text: str, source: InputSource = InputSource.TYPED) -> None:
+    async def put(
+        self,
+        text: str,
+        source: InputSource = InputSource.TYPED,
+        input_id: str | None = None,
+    ) -> None:
         text = text.strip()
         if text:
-            await self._queue.put(InputEnvelope(text, source))
+            identifier = input_id or f"interactive-{source.value}-{uuid4().hex}"
+            await self._queue.put(InputEnvelope(text, source, identifier))
 
     async def get(self) -> str:
         return (await self._queue.get()).text

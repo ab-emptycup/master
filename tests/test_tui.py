@@ -3,11 +3,12 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from textual.widgets import Input, RichLog, Static
+from textual.widgets import RichLog, Static
 
 from master.core.models import Notification, NotificationLevel, VoiceDraft, VoiceDraftStatus
 from master.core.queue import NotificationBus
 from master.ui.tui import (
+    AdaptiveComposer,
     ManagerQueueView,
     MasterTUI,
     SessionTailView,
@@ -83,18 +84,75 @@ async def test_tui_submits_interrupts_and_toggles_voice_with_vv(tmp_path: Path) 
 
     async with tui.run_test(size=(120, 40)) as pilot:
         assert tui.query_one("#pending", Static).display is False
-        task_input = tui.query_one("#task-input", Input)
-        task_input.value = "interrupt the current task"
+        task_input = tui.query_one("#task-input", AdaptiveComposer)
+        task_input.load_text("interrupt the current task")
         await pilot.press("enter")
         await pilot.pause()
 
         assert submitted == ["interrupt the current task"]
 
-        task_input.value = "vv"
+        task_input.load_text("vv")
         await pilot.pause()
 
         assert voice["enabled"] is True
-        assert task_input.value == ""
+        assert task_input.text == ""
+
+
+@pytest.mark.asyncio
+async def test_adaptive_composer_wraps_grows_and_caps_at_ten_rows(tmp_path: Path) -> None:
+    notifications = NotificationBus(tmp_path / "notifications.jsonl")
+
+    async def ignore(_: object) -> None:
+        pass
+
+    tui = MasterTUI(notifications, ignore, ignore, lambda: False, lambda: None)
+    async with tui.run_test(size=(80, 24)) as pilot:
+        composer = tui.query_one("#task-input", AdaptiveComposer)
+        assert composer.soft_wrap
+        assert composer.content_region.height == 1
+
+        composer.load_text("one\ntwo\nthree")
+        await pilot.pause()
+        assert composer.content_region.height == 3
+
+        composer.load_text("x" * 200)
+        await pilot.pause()
+        assert composer.virtual_size.height > 1
+        assert composer.region.height > 2
+
+        composer.load_text("\n".join(str(index) for index in range(20)))
+        await pilot.pause()
+        assert composer.region.height == 10
+        assert composer.show_vertical_scrollbar
+
+
+@pytest.mark.asyncio
+async def test_adaptive_composer_shift_enter_replaces_selection_and_enter_submits_multiline(
+    tmp_path: Path,
+) -> None:
+    notifications = NotificationBus(tmp_path / "notifications.jsonl")
+    submitted: list[str] = []
+
+    async def submit(text: str) -> None:
+        submitted.append(text)
+
+    async def ignore(_: bool) -> None:
+        pass
+
+    tui = MasterTUI(notifications, submit, ignore, lambda: False, lambda: None)
+    async with tui.run_test(size=(80, 24)) as pilot:
+        composer = tui.query_one("#task-input", AdaptiveComposer)
+        composer.load_text(" abc ")
+        composer.selection = ((0, 2), (0, 3))
+        await pilot.press("shift+enter")
+        assert composer.text == " a\nc "
+
+        await pilot.press("enter")
+        await pilot.pause()
+
+        assert submitted == ["a\nc"]
+        assert composer.text == ""
+        assert composer.content_region.height == 1
 
 
 @pytest.mark.asyncio
@@ -137,24 +195,25 @@ async def test_tui_edits_submits_and_cancels_voice_draft(tmp_path: Path) -> None
     )
 
     async with tui.run_test(size=(120, 40)) as pilot:
-        task_input = tui.query_one("#task-input", Input)
-        assert task_input.value == "change responses to yellow"
-        task_input.value = "change responses to yellow "
+        task_input = tui.query_one("#task-input", AdaptiveComposer)
+        assert task_input.text == "change responses to yellow"
+        task_input.load_text("change responses to yellow ")
         await pilot.pause(0.6)
         assert draft["value"] is not None
         assert draft["value"].text.endswith(" ")
-        assert task_input.value.endswith(" ")
-        task_input.value = "change responses to bright yellow"
+        assert task_input.text.endswith(" ")
+        task_input.load_text("change responses\nto bright yellow")
         await pilot.press("enter")
         await pilot.pause()
-        assert submitted == ["change responses to bright yellow"]
+        assert submitted == ["change responses\nto bright yellow"]
 
         draft["value"] = VoiceDraft("discard this", VoiceDraftStatus.LISTENING)
         tui._sync_status()
         await pilot.press("escape")
         await pilot.pause()
         assert cancelled == [True]
-        assert task_input.value == ""
+        assert task_input.text == ""
+        assert task_input.content_region.height == 1
 
 
 @pytest.mark.asyncio
@@ -171,8 +230,8 @@ async def test_tui_preserves_command_c_copy_for_selected_input(tmp_path: Path) -
     tui = MasterTUI(notifications, submit, ignore_voice, lambda: False, lambda: None)
 
     async with tui.run_test(size=(100, 30)) as pilot:
-        task_input = tui.query_one("#task-input", Input)
-        task_input.value = "copy me"
+        task_input = tui.query_one("#task-input", AdaptiveComposer)
+        task_input.load_text("copy me")
         task_input.action_select_all()
         await pilot.press("super+c")
         await pilot.pause()
@@ -224,10 +283,12 @@ async def test_tui_panes_and_prompt_fit_terminal(tmp_path: Path, size: tuple[int
     tui = MasterTUI(notifications, ignore, ignore, lambda: False, lambda: None, lambda: queues)
 
     async with tui.run_test(size=size):
+        headings = [heading.render().plain for heading in tui.query(".section-heading")]
         stream = tui.query_one("#stream-pane").region
         queue = tui.query_one("#queue-pane").region
         prompt = tui.query_one("#task-input").region
 
+        assert headings == ["STREAM", "QUEUE", "WORKER SESSION TAIL"]
         assert stream.y == queue.y
         assert stream.bottom == queue.bottom
         assert stream.right == queue.x
@@ -360,9 +421,9 @@ async def test_queue_navigation_is_bounded_and_does_not_capture_input_keys(tmp_p
     tui = MasterTUI(notifications, ignore, ignore, lambda: False, lambda: None, lambda: queues)
 
     async with tui.run_test(size=(100, 30)) as pilot:
-        task_input = tui.query_one("#task-input", Input)
+        task_input = tui.query_one("#task-input", AdaptiveComposer)
         await pilot.press("j")
-        assert task_input.value == "j"
+        assert task_input.text == "j"
         assert tui._selected_task == ("master", "one")
 
         queue = tui.query_one("#task-queues", TaskQueueLog)

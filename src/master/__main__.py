@@ -3,20 +3,28 @@ from __future__ import annotations
 import argparse
 import asyncio
 import errno
+import json
 import os
+import re
 import signal
+import socket
+import subprocess
 import sys
 import termios
+import time
+import urllib.error
+import urllib.request
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import replace
 from pathlib import Path
 
 from master import __version__
-from master.config import MasterConfig
+from master.config import MASTER_COMPACTION_CONFIG, MIN_OPENCODE_VERSION, MasterConfig
 from master.core.loop import MasterApplication, enqueue_input
 from master.core.models import SessionStatus
 from master.core.state import StateStore
+from master.monitor import run_monitor
 from master.tracking.backlog import BacklogStore
 from master.tracking.tasks import Task, TaskKind, TaskSource, TaskState
 
@@ -99,6 +107,14 @@ def build_parser() -> argparse.ArgumentParser:
     sessions = subparsers.add_parser("sessions", help="list attachable OpenCode sessions")
     sessions.add_argument("--all", action="store_true", help="include stopped sessions")
 
+    for alias in ("monitor", "logs"):
+        sub = subparsers.add_parser(alias, help="show and follow orchestrator status")
+        sub.add_argument("--project", help="filter by project name or alias")
+        sub.add_argument("--task", help="filter by task id")
+        sub.add_argument("--json", action="store_true", help="emit versioned NDJSON")
+        sub.add_argument("--no-follow", action="store_true", help="print one snapshot and exit")
+        sub.add_argument("--internal", action="store_true", help="include internal diagnostics")
+
     subparsers.add_parser("doctor", help="validate configuration and runtime dependencies")
 
     backlog = subparsers.add_parser("backlog", help="inspect or edit project backlogs")
@@ -141,7 +157,14 @@ def main(argv: list[str] | None = None) -> int:
             interactive = not getattr(args, "no_input", False)
             terminal_guard = preserve_terminal_input() if interactive else nullcontext()
             with terminal_guard:
-                asyncio.run(app.run(interactive=interactive))
+                replacement_nonce = asyncio.run(app.run(interactive=interactive))
+            if replacement_nonce is not None:
+                try:
+                    _replace_process(replacement_nonce)
+                except OSError as exc:
+                    asyncio.run(app.replacement_failed(exc))
+                    print(f"master: process replacement failed: {exc}", file=sys.stderr)
+                    return 1
             return 0
         if command == "send":
             path = enqueue_input(config, " ".join(args.text))
@@ -149,6 +172,15 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if command == "sessions":
             return _sessions(config, include_all=args.all)
+        if command in {"monitor", "logs"}:
+            return run_monitor(
+                config,
+                project=args.project,
+                task_id=args.task,
+                json_output=args.json,
+                follow=not args.no_follow,
+                internal=args.internal,
+            )
         if command == "doctor":
             return _doctor(config)
         if command == "backlog":
@@ -160,6 +192,12 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         return 130
     return 2
+
+
+def _replace_process(nonce: str) -> None:
+    environment = os.environ.copy()
+    environment["MASTER_RESTART_NONCE"] = nonce
+    os.execve(sys.executable, [sys.executable, *sys.argv], environment)
 
 
 def _sessions(config: MasterConfig, include_all: bool) -> int:
@@ -183,14 +221,167 @@ def _sessions(config: MasterConfig, include_all: bool) -> int:
 
 def _doctor(config: MasterConfig) -> int:
     errors = config.validate_runtime()
+    errors.extend(_project_base_errors(config))
+    version: tuple[int, int, int] | None = None
+    if not errors:
+        try:
+            version = _opencode_version(config.opencode_command)
+        except RuntimeError as exc:
+            errors.append(str(exc))
+        if version is not None and version < MIN_OPENCODE_VERSION:
+            minimum = ".".join(map(str, MIN_OPENCODE_VERSION))
+            errors.append(
+                f"OpenCode >={minimum} is required for structured output and native compaction "
+                f"(found {'.'.join(map(str, version))})"
+            )
+        elif version is not None:
+            errors.extend(_opencode_capability_errors(config.opencode_command, config.root))
     if errors:
         for error in errors:
             print(f"error: {error}")
         return 1
     print(f"configuration: ok ({len(config.projects)} projects)")
     print(f"data directory: {config.data_dir}")
+    assert version is not None
+    print(f"OpenCode: {'.'.join(map(str, version))} (required API capabilities available)")
     print("runtime dependencies: ok")
     return 0
+
+
+def _project_base_errors(config: MasterConfig) -> list[str]:
+    errors: list[str] = []
+    for project in config.projects:
+        inside = subprocess.run(
+            ["git", "-C", str(project.path), "rev-parse", "--is-inside-work-tree"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if inside.returncode != 0:
+            continue
+        if project.base_branch is None:
+            symbolic = subprocess.run(
+                ["git", "-C", str(project.path), "symbolic-ref", "-q", "HEAD"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if symbolic.returncode != 0 or not symbolic.stdout.strip():
+                errors.append(
+                    f"project {project.name} base checkout is detached; configure base_branch"
+                )
+            continue
+        resolved = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(project.path),
+                "rev-parse",
+                "--verify",
+                f"{project.base_branch}^{{commit}}",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if resolved.returncode != 0:
+            errors.append(
+                f"project {project.name} base branch does not resolve: {project.base_branch}"
+            )
+    return errors
+
+
+def _opencode_capability_errors(command: str, cwd: Path) -> list[str]:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = int(sock.getsockname()[1])
+    environment = os.environ.copy()
+    environment.pop("OPENCODE_SERVER_USERNAME", None)
+    environment.pop("OPENCODE_SERVER_PASSWORD", None)
+    try:
+        process = subprocess.Popen(
+            [command, "serve", "--hostname", "127.0.0.1", "--port", str(port)],
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=environment,
+        )
+    except OSError as exc:
+        return [f"unable to start OpenCode capability probe: {exc}"]
+
+    document: object | None = None
+    deadline = time.monotonic() + 5
+    try:
+        while time.monotonic() < deadline and process.poll() is None:
+            try:
+                with urllib.request.urlopen(
+                    f"http://127.0.0.1:{port}/doc", timeout=0.25
+                ) as response:
+                    document = json.load(response)
+                break
+            except (OSError, TimeoutError, urllib.error.URLError, json.JSONDecodeError):
+                time.sleep(0.1)
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+
+    if not isinstance(document, dict):
+        return ["OpenCode capability probe could not read the server API document"]
+    return _opencode_document_errors(document)
+
+
+def _opencode_document_errors(document: dict[str, object]) -> list[str]:
+    try:
+        schemas = document["components"]["schemas"]
+        operation = document["paths"]["/session/{sessionID}/message"]["post"]
+        request_schema = operation["requestBody"]["content"]["application/json"]["schema"]
+        response_schema = operation["responses"]["200"]["content"]["application/json"]["schema"]
+        format_schema = schemas["OutputFormatJsonSchema"]
+        assistant_schema = schemas["AssistantMessage"]
+        compaction_schema = schemas["Config"]["properties"]["compaction"]
+    except (KeyError, TypeError):
+        return ["OpenCode server API does not expose the required structured prompt contract"]
+
+    errors: list[str] = []
+    request_text = json.dumps((request_schema, format_schema), sort_keys=True)
+    if '"format"' not in request_text or '"json_schema"' not in request_text:
+        errors.append("OpenCode server API does not advertise JSON-schema prompt requests")
+    response_text = json.dumps((response_schema, assistant_schema), sort_keys=True)
+    if '"structured"' not in response_text or "StructuredOutputError" not in response_text:
+        errors.append("OpenCode server API does not advertise structured response metadata")
+    compaction_properties = (
+        compaction_schema.get("properties") if isinstance(compaction_schema, dict) else None
+    )
+    required_compaction = set(MASTER_COMPACTION_CONFIG)
+    if not isinstance(compaction_properties, dict) or not required_compaction.issubset(
+        compaction_properties
+    ):
+        errors.append("OpenCode does not advertise the required native compaction settings")
+    return errors
+
+
+def _opencode_version(command: str) -> tuple[int, int, int]:
+    try:
+        result = subprocess.run(
+            [command, "--version"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError(f"unable to run {command} --version: {exc}") from exc
+    output = f"{result.stdout}\n{result.stderr}"
+    match = re.search(r"(?<!\d)(\d+)\.(\d+)\.(\d+)(?!\d)", output)
+    if result.returncode != 0 or match is None:
+        raise RuntimeError(f"unable to detect OpenCode version from {command} --version")
+    return tuple(int(value) for value in match.groups())
 
 
 def _backlog(config: MasterConfig, args: argparse.Namespace) -> int:

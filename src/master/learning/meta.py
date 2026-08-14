@@ -13,7 +13,15 @@ class MetaLearner:
         self.preferences_path = directory / "preferences.md"
         self.behavior_path = directory / "behavior.json"
 
-    def record(self, text: str, category: str = "correction", radical: bool = False) -> None:
+    def record(
+        self,
+        text: str,
+        category: str = "correction",
+        radical: bool = False,
+        effect_id: str | None = None,
+    ) -> None:
+        if effect_id is not None and self.has_effect(effect_id):
+            return
         self.directory.mkdir(parents=True, exist_ok=True)
         entry = {
             "created_at": now_iso(),
@@ -21,6 +29,8 @@ class MetaLearner:
             "radical": radical,
             "text": text.strip(),
         }
+        if effect_id is not None:
+            entry["effect_id"] = effect_id
         with self.log_path.open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(entry, sort_keys=True) + "\n")
         if not self.preferences_path.exists():
@@ -28,6 +38,18 @@ class MetaLearner:
         with self.preferences_path.open("a", encoding="utf-8") as stream:
             stream.write(f"- {entry['created_at']} [{category}] {entry['text']}\n")
         self._learn_behavior(text)
+
+    def has_effect(self, effect_id: str) -> bool:
+        if not self.log_path.exists():
+            return False
+        for line in self.log_path.read_text(encoding="utf-8").splitlines():
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(entry, dict) and entry.get("effect_id") == effect_id:
+                return True
+        return False
 
     def prompt(self) -> str:
         if not self.preferences_path.exists():

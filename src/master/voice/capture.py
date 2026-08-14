@@ -146,7 +146,7 @@ FILLER_ONLY = re.compile(
 WHITESPACE = re.compile(r"\s+")
 END_PHRASE = re.compile(
     r"\b(?:that(?:'|’)?s\s+it|send\s+(?:it|that)(?:\s+to\s+(?:me|master))?|"
-    r"submit\s+it)\b[.!?]*$",
+    r"send|submit\s+it|over)\b[.!?]*$",
     re.IGNORECASE,
 )
 DEFAULT_SILENCE_SECONDS = 3.0
