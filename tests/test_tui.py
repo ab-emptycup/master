@@ -114,6 +114,15 @@ def test_prioritized_manager_queues_never_exceeds_twenty_tasks() -> None:
     assert sum(len(manager.tasks) for manager in limited) == 20
 
 
+def test_prioritized_manager_queues_tracks_tasks_hidden_by_overflow() -> None:
+    managers = tuple(queue(f"project-{index}", "queued") for index in range(21))
+
+    limited = MasterTUI.prioritized_manager_queues(managers)
+
+    assert sum(len(manager.tasks) for manager in limited) == 20
+    assert [manager.hidden_task_count for manager in limited] == [0] * 20 + [1]
+
+
 @pytest.mark.parametrize(
     ("level", "style"),
     [
@@ -465,6 +474,53 @@ async def test_tui_hides_active_worker_detail_and_preserves_task_activity(
         rendered = "\n".join(line.text for line in tui.query_one("#task-queues", RichLog).lines)
         assert "Inspect progress  workers 1/1" in rendered
         assert "idle stale" not in rendered
+
+
+@pytest.mark.asyncio
+async def test_tui_labels_tasks_hidden_by_overflow_instead_of_queue_empty(tmp_path: Path) -> None:
+    notifications = NotificationBus(tmp_path / "notifications.jsonl")
+
+    async def ignore(_: object) -> None:
+        pass
+
+    queues = tuple(
+        ManagerQueueView(
+            f"project-{index}",
+            "idle",
+            (TaskQueueView(f"task-{index}", "Queued task", "queued", "queued"),),
+        )
+        for index in range(21)
+    )
+    tui = MasterTUI(notifications, ignore, ignore, lambda: False, lambda: None, lambda: queues)
+
+    async with tui.run_test(size=(100, 30)):
+        rendered = "\n".join(line.text for line in tui.query_one("#task-queues", RichLog).lines)
+
+        assert "PROJECT-20  idle" in rendered
+        assert "1 task hidden" in rendered
+        assert "PROJECT-20  idle\n  └─ queue empty" not in rendered
+
+
+@pytest.mark.asyncio
+async def test_tui_labels_genuinely_empty_manager_as_queue_empty(tmp_path: Path) -> None:
+    notifications = NotificationBus(tmp_path / "notifications.jsonl")
+
+    async def ignore(_: object) -> None:
+        pass
+
+    tui = MasterTUI(
+        notifications,
+        ignore,
+        ignore,
+        lambda: False,
+        lambda: None,
+        lambda: (ManagerQueueView("empty", "idle"),),
+    )
+
+    async with tui.run_test(size=(100, 30)):
+        rendered = "\n".join(line.text for line in tui.query_one("#task-queues", RichLog).lines)
+
+        assert "EMPTY  idle\n  └─ queue empty" in rendered
 
 
 @pytest.mark.asyncio

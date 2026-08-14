@@ -87,6 +87,7 @@ class ManagerQueueView:
     project: str
     status: str
     tasks: tuple[TaskQueueView, ...] = ()
+    hidden_task_count: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -561,7 +562,12 @@ class MasterTUI(App[None]):
             indices = [index for index in indices if allocations[index] < len(tasks[index])]
 
         return tuple(
-            ManagerQueueView(manager.project, manager.status, tasks[index][: allocations[index]])
+            ManagerQueueView(
+                manager.project,
+                manager.status,
+                tasks[index][: allocations[index]],
+                len(tasks[index]) - allocations[index],
+            )
             for index, manager in enumerate(managers)
         )
 
@@ -634,7 +640,7 @@ class MasterTUI(App[None]):
                     (f"  {manager.status}", status_style),
                 )
             )
-            if not manager.tasks:
+            if not manager.tasks and not manager.hidden_task_count:
                 log.write(Text("  └─ queue empty", style="#5f6b78"))
                 continue
             for task in manager.tasks:
@@ -673,6 +679,10 @@ class MasterTUI(App[None]):
                             ("  reviewing", lifecycle_style("reviewing")),
                         )
                     )
+            if manager.hidden_task_count:
+                count = manager.hidden_task_count
+                noun = "task" if count == 1 else "tasks"
+                log.write(Text(f"  └─ {count} {noun} hidden", style="#5f6b78"))
             log.write("")
         if selected_line is not None:
             log.scroll_to(y=selected_line, animate=False, force=True)
