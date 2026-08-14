@@ -561,6 +561,8 @@ def test_worker_prompt_formats_json_schema(tmp_path: Path) -> None:
     prompt = manager.system_prompt(SessionRole.WORKER)
 
     assert '{"status":"needs_manager"' in prompt
+    assert "configured base ref supplied with the brief" in prompt
+    assert "do not report completion or request review" in prompt
 
 
 @pytest.mark.asyncio

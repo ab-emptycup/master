@@ -55,9 +55,11 @@ Return only the requested JSON schema.
 WORKER_BASE_PROMPT = """You are a task-scoped implementation worker for project {project}.
 Execute only the supplied brief in the current worktree. Inspect existing code first, make the
 smallest correct change, run relevant checks, and commit your changes to the current branch. Return
-a concise result with checks and blockers. Do not ask the end user directly. If you need manager
-guidance, respond with JSON: {{"status":"needs_manager","question":"specific question"}}. Otherwise
-finish autonomously.
+a concise result with checks and blockers. Before reporting completion or requesting review, fetch
+and rebase onto the configured base ref supplied with the brief. If fetching or rebasing fails or
+conflicts, leave the branch and worktree intact, do not report completion or request review, and
+respond with JSON: {{"status":"needs_manager","question":"specific question"}}. Do not ask the end
+user directly. Otherwise finish autonomously.
 """
 
 PRIORITY_LABELS = {
@@ -990,11 +992,13 @@ class ProjectManager:
                         "needs_input": True,
                         "notification": escalations[0],
                     }
-                elif results and all(result.error for result in results):
+                elif failures := [result.error for result in results if result.error]:
                     outcome = {
                         "completed": False,
                         "needs_input": False,
-                        "notification": f"all workers failed for {task.id}",
+                        "notification": (
+                            f"worker work requires resolution for {task.id}: {failures[0]}"
+                        ),
                     }
                 else:
                     await self._prepare_worker_artifacts(task, results)
@@ -1196,6 +1200,14 @@ class ProjectManager:
                         "needs_input": True,
                         "notification": escalations[0],
                     }
+                elif failures := [result.error for result in results if result.error]:
+                    outcome = {
+                        "completed": False,
+                        "needs_input": False,
+                        "notification": (
+                            f"worker work requires resolution for {task.id}: {failures[0]}"
+                        ),
+                    }
                 else:
                     await self._prepare_worker_artifacts(task, results)
                     self._set_activity(
@@ -1386,7 +1398,13 @@ class ProjectManager:
                     worker,
                     f"Parent task: {task.title}\n\nWorker brief: {brief.brief}\n\n"
                     f"User feedback: {self._feedback_prompt(task)}\n\n"
-                    f"Branch: {worktree.branch}\nWorktree: {worktree.path}",
+                    f"Branch: {worktree.branch}\nWorktree: {worktree.path}\n"
+                    f"Configured base ref: {base_ref}\n\n"
+                    "Completion gate: after committing and before reporting completion, run "
+                    "`git fetch --all --prune` and `git rebase "
+                    f"{base_ref}`. Resolve the rebase before returning. If either command fails "
+                    "or conflicts, preserve the branch for resolution and return only the "
+                    "needs_manager JSON; do not request review or report completion.",
                     model=self.worker_model,
                 )
                 output = response_text(response)
@@ -1433,6 +1451,10 @@ class ProjectManager:
                         "worker still needs manager guidance after three attempts",
                         worker.record.id,
                     )
+                result = WorkerResult(brief, worktree, output, worker_id=worker.record.id)
+                if artifact is not None:
+                    await self._prepare_worker_artifacts(task, [result])
+                    retain_worker = True
                 await self.notifications.publish(
                     Notification(
                         self.project.name,
@@ -1443,13 +1465,7 @@ class ProjectManager:
                         worker_id=worker.record.id,
                     )
                 )
-                if artifact is not None:
-                    artifact.head_sha = await self.worktrees.head(worktree.path)
-                    artifact.status = WorkerArtifactStatus.AWAITING_REVIEW
-                    artifact.updated_at = now_iso()
-                    self.registry.persist()
-                    retain_worker = True
-                return WorkerResult(brief, worktree, output, worker_id=worker.record.id)
+                return result
             except asyncio.CancelledError:
                 if artifact is not None:
                     artifact.status = WorkerArtifactStatus.RETAINED
@@ -1459,7 +1475,8 @@ class ProjectManager:
                 raise
             except Exception as exc:
                 if artifact is not None:
-                    artifact.status = WorkerArtifactStatus.RETAINED
+                    if artifact.status is not WorkerArtifactStatus.CONFLICTED:
+                        artifact.status = WorkerArtifactStatus.RETAINED
                     artifact.error = str(exc)
                     artifact.updated_at = now_iso()
                     self.registry.persist()
@@ -1499,7 +1516,11 @@ class ProjectManager:
             response = await self.registry.send(
                 worker,
                 f"User answer to the pending decision: {text}\n"
-                "Continue the existing brief, verify it, commit the branch, and return the result.",
+                "Continue the existing brief, verify it, commit the branch, then fetch and "
+                "rebase onto "
+                f"{worker.record.base_ref or 'the configured base ref'} before returning. "
+                "Return the result only then. "
+                "If that fails or conflicts, preserve the branch and return needs_manager JSON.",
                 model=self.worker_model,
             )
             output = response_text(response)
@@ -1532,7 +1553,11 @@ class ProjectManager:
             response = await self.registry.send(
                 worker,
                 "Master restarted and reconnected. Finish the existing brief, verify the work, "
-                "commit the current branch, and return the concise worker result now.",
+                "commit "
+                "the current branch, then fetch and rebase onto "
+                f"{worker.record.base_ref or 'the configured base ref'} before returning. "
+                "If that fails "
+                "or conflicts, preserve the branch and return needs_manager JSON.",
                 model=self.worker_model,
             )
             return WorkerResult(
@@ -1695,14 +1720,11 @@ class ProjectManager:
             action.status = RepositoryActionStatus.WAITING_MANAGER
             action.error = str(exc)
             action.updated_at = artifact.updated_at = now_iso()
-            manager = await self.ensure_manager()
-            action.owner_session_record_id = manager.record.id
             self.registry.persist()
-            await self._send_manager(
-                f"Rebase action {action.id} conflicted in owned worker worktree "
-                f"{worktree.path}. Resolve mechanical conflicts there and continue the rebase. "
-                "If a semantic choice is required, report it without touching the base checkout."
-            )
+            raise RuntimeError(
+                f"rebase unresolved in worker worktree {worktree.path}; "
+                "branch retained for resolution"
+            ) from exc
         if await self.worktrees.rebase_in_progress(worktree.path):
             action.status = RepositoryActionStatus.FAILED
             action.error = "rebase remains in progress after manager recovery"

@@ -274,6 +274,54 @@ async def test_stale_worker_rebases_then_requires_ancestry_before_cleanup(
 
 
 @pytest.mark.asyncio
+async def test_failed_worker_rebase_is_retained_without_manager_review(
+    tmp_path: Path,
+) -> None:
+    repo = make_repo(tmp_path)
+    manager, registry = make_manager(tmp_path, repo)
+    base_ref, base_sha = await manager._resolve_base()
+    worktree = await manager.worktrees.create("alpha", repo, "task-1", 1, base_sha)
+    (worktree.path / "README.md").write_text("worker\n", encoding="utf-8")
+    git(worktree.path, "add", "README.md")
+    git(worktree.path, "commit", "-m", "worker change")
+    (repo / "README.md").write_text("base advance\n", encoding="utf-8")
+    git(repo, "add", "README.md")
+    git(repo, "commit", "-m", "base advance")
+    latest_base = git(repo, "rev-parse", "HEAD")
+    timestamp = now_iso()
+    artifact = WorkerArtifact(
+        "artifact-rebase-failure",
+        "alpha",
+        "task-1",
+        None,
+        manager.repository_identity.checkout_id,
+        manager.repository_identity.lock_id,
+        str(worktree.path),
+        worktree.branch,
+        base_ref,
+        git(worktree.path, "rev-parse", "HEAD"),
+        base_sha,
+        base_sha,
+        WorkerArtifactStatus.ACTIVE,
+        "worker",
+        None,
+        timestamp,
+        timestamp,
+    )
+    registry.state.worker_artifacts[artifact.id] = artifact
+    with pytest.raises(RuntimeError, match="branch retained for resolution"):
+        await manager._rebase_artifact(artifact, worktree, latest_base)
+
+    assert artifact.status is WorkerArtifactStatus.CONFLICTED
+    assert artifact.error
+    assert worktree.path.is_dir()
+    assert git(repo, "branch", "--list", worktree.branch)
+    assert manager.manager is None
+    action = next(iter(registry.state.repository_actions.values()))
+    assert action.status is RepositoryActionStatus.WAITING_MANAGER
+
+
+@pytest.mark.asyncio
 async def test_recovery_creates_managed_worktree_without_using_base_checkout(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
