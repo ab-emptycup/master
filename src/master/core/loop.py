@@ -1197,7 +1197,7 @@ class MasterApplication:
                 id=f"control-{effect_id}",
                 kind=PendingInputKind.CONTROL_CONFIRMATION,
                 status=PendingInputStatus.OPEN,
-                prompt=f"Confirm {command}? Choose confirm or cancel.",
+                prompt=f"Confirm {command}? Confirm or cancel.",
                 options=(
                     {"key": "confirm", "label": "Confirm"},
                     {"key": "cancel", "label": "Cancel"},
@@ -1464,8 +1464,8 @@ class MasterApplication:
         tasks = ", ".join(f"{ref.project}/{ref.task_id}" for ref in gate.task_refs)
         error = f" Last action failed: {gate.last_error}" if gate.last_error else ""
         return (
-            f"Repository {gate.root_path} has uncommitted changes and is holding: {tasks}. "
-            "Choose commit, stash, hold, or cancel."
+            f"Uncommitted changes in {gate.root_path}; holding {tasks}. "
+            "Commit, stash, hold, or cancel."
             f"{error}"
         )
 
@@ -2104,8 +2104,7 @@ class MasterApplication:
             else ""
         )
         prompt = (
-            f"The isolated tasks using stash {stash_set.id} are finished. Restore the saved "
-            f"changes now, or keep them stashed?{conflict}"
+            f"Tasks using stash {stash_set.id} finished. Restore now or keep stashed?{conflict}"
         )
         if pending is None:
             pending = PendingInput(
@@ -3764,9 +3763,8 @@ class MasterApplication:
         paths = ", ".join(request.changed_paths)
         error = f" Previous replacement failed: {request.error}." if request.error else ""
         return (
-            f"Source changed ({paths}). Restart now, restart when idle, or cancel this restart? "
-            "Restart now may interrupt active model requests but waits for repository operations "
-            f"to reach a safe checkpoint.{error}"
+            f"Source changed ({paths}): restart now (may interrupt model requests; waits for "
+            f"repository checkpoint), restart when idle, or cancel.{error}"
         )
 
     async def _publish_restart_prompt(self, request: RestartRequest) -> None:

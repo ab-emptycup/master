@@ -110,6 +110,22 @@ async def test_active_source_changes_coalesce_into_one_persisted_prompt(tmp_path
 
 
 @pytest.mark.asyncio
+async def test_restart_prompt_is_concise_and_includes_choices_and_warning(tmp_path: Path) -> None:
+    app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
+    app._running_tasks.add(("master", "task-1"))
+
+    await app._source_changed(("core/restart.py",))
+
+    request = app.state.restart_request
+    assert request is not None and request.pending_input_id is not None
+    prompt = app.state.pending_inputs[request.pending_input_id].prompt
+    assert prompt == (
+        "Source changed (core/restart.py): restart now (may interrupt model requests; waits for "
+        "repository checkpoint), restart when idle, or cancel."
+    )
+
+
+@pytest.mark.asyncio
 async def test_restart_now_waits_for_repository_checkpoint(tmp_path: Path) -> None:
     app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
     entered = asyncio.Event()
