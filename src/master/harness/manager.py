@@ -1821,6 +1821,7 @@ class ProjectManager:
             return await self._review_and_integrate(task, revised, review_context)
 
         action = self._repository_action(RepositoryActionKind.INTEGRATE, artifacts)
+        refresh_required = False
         async with self.repositories.lease((self.repository_identity.lock_id,)):
             latest = (
                 await self.worktrees.resolve_ref(self.project.path, artifacts[0].base_ref)
@@ -1833,6 +1834,7 @@ class ProjectManager:
                 action.error = "base advanced before integration; returning to rebase and review"
                 action.updated_at = now_iso()
                 self.registry.persist()
+                refresh_required = True
             else:
                 self._set_activity(task.id, "integrating")
                 action.status = RepositoryActionStatus.RUNNING
@@ -1841,6 +1843,10 @@ class ProjectManager:
                 try:
                     outcome = await self._run_integrator(task, results)
                     if outcome.get("completed"):
+                        action.status = RepositoryActionStatus.RUNNING
+                        action.updated_at = now_iso()
+                        self.registry.persist()
+                        await self._fast_forward_artifacts(artifacts)
                         await self._verify_integrated_artifacts(results)
                         action.status = RepositoryActionStatus.SUCCEEDED
                         action.result = {"base_sha": (await self._resolve_base())[1]}
@@ -1854,16 +1860,27 @@ class ProjectManager:
                     self.registry.persist()
                     return outcome
                 except Exception as exc:
-                    action.status = RepositoryActionStatus.FAILED
-                    action.error = str(exc)
-                    action.updated_at = now_iso()
-                    self.registry.persist()
-                    return {
-                        "completed": False,
-                        "needs_input": False,
-                        "notification": f"integration failed: {exc}",
-                    }
-        if stale:
+                    if str(exc) == "base advanced; rebase and review are required":
+                        action.status = RepositoryActionStatus.CANCELLED
+                        action.error = str(exc)
+                        action.updated_at = now_iso()
+                        self.registry.persist()
+                        refresh_required = True
+                    else:
+                        action.status = RepositoryActionStatus.FAILED
+                        action.error = str(exc)
+                        action.updated_at = now_iso()
+                        self.registry.persist()
+                        return {
+                            "completed": False,
+                            "needs_input": False,
+                            "notification": f"integration failed: {exc}",
+                        }
+                action.updated_at = now_iso()
+                self.registry.persist()
+                if not refresh_required:
+                    return outcome
+        if refresh_required:
             await self._prepare_worker_artifacts(task, results)
             return await self._review_and_integrate(task, results, review_context)
         raise RuntimeError("integration preparation failed")
@@ -1963,6 +1980,18 @@ class ProjectManager:
             )
         self.registry.persist()
         return revised
+
+    async def _fast_forward_artifacts(self, artifacts: list[WorkerArtifact]) -> None:
+        for artifact in {artifact.id: artifact for artifact in artifacts}.values():
+            head = artifact.head_sha or await self.worktrees.resolve_ref(
+                self.project.path, f"refs/heads/{artifact.branch}"
+            )
+            await self.worktrees.fast_forward(
+                self.project.path,
+                artifact.base_ref,
+                artifact.current_base_sha,
+                head,
+            )
 
     async def _verify_integrated_artifacts(self, results: list[WorkerResult]) -> None:
         artifacts = [

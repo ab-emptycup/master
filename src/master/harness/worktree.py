@@ -135,6 +135,21 @@ class WorktreeManager:
     async def is_ancestor(self, repo: Path, ancestor: str, descendant: str) -> bool:
         return await self._git_ok(repo, "merge-base", "--is-ancestor", ancestor, descendant)
 
+    async def fast_forward(
+        self, repo: Path, base_ref: str, reviewed_base: str, reviewed_head: str
+    ) -> None:
+        current_base = await self.resolve_ref(repo, base_ref)
+        if current_base != reviewed_base:
+            raise RuntimeError("base advanced; rebase and review are required")
+        if not await self.is_ancestor(repo, current_base, reviewed_head):
+            raise RuntimeError("reviewed worker head is not based on the current base")
+        try:
+            await self._git(repo, "merge", "--ff-only", reviewed_head)
+        except RuntimeError as exc:
+            if await self.resolve_ref(repo, base_ref) != current_base:
+                raise RuntimeError("base advanced; rebase and review are required") from exc
+            raise RuntimeError(f"fast-forward integration failed: {exc}") from exc
+
     async def merge_base(self, repo: Path, first: str, second: str) -> str:
         return (await self._git(repo, "merge-base", first, second)).decode().strip()
 
