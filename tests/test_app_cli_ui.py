@@ -2266,6 +2266,8 @@ def test_voice_normalizes_spoken_transcript() -> None:
         ("[music] please add a status line", "please add a status line"),
         ("[Start speaking] Clear the Master's Stream", "Clear the Master's Stream"),
         ("Please support José's project", "Please support José's project"),
+        ("mouse", "mouse"),
+        ("support (mouse) input", "support (mouse) input"),
     ],
 )
 def test_voice_keeps_actionable_speech_around_noise(raw: str, expected: str) -> None:
