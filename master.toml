@@ -32,7 +32,7 @@ aliases = ["master-repo"]
 max_workers = 4
 
 [[projects]]
-name = "porium"
-path = "/Users/ab/work/porium"
-aliases = ["porium-repo"]
+name = "podium"
+path = "/Users/ab/work/podium"
+aliases = ["podium-repo"]
 max_workers = 4
