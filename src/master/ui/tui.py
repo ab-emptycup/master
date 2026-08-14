@@ -175,7 +175,7 @@ class MasterTUI(App[None]):
         color: $primary;
         text-style: bold;
         content-align: left middle;
-        border-bottom: solid $primary-muted;
+        border-top: solid $primary-muted;
     }
 
     #workspace {
@@ -250,7 +250,6 @@ class MasterTUI(App[None]):
     Footer {
         background: $background;
         color: $text-muted;
-        border-top: solid $primary-muted;
     }
     """
 
@@ -306,7 +305,6 @@ class MasterTUI(App[None]):
 
     def compose(self) -> ComposeResult:
         title = "MASTER  /  ORCHESTRATOR CONSOLE                        vv  voice"
-        yield Static(title, id="titlebar")
         with Horizontal(id="workspace"):
             with Vertical(id="stream-pane"):
                 yield Static("STREAM", classes="section-heading")
@@ -318,6 +316,7 @@ class MasterTUI(App[None]):
             with Vertical(id="queue-pane"):
                 yield Static("QUEUE", classes="section-heading")
                 yield TaskQueueLog(id="task-queues", wrap=True, highlight=False, markup=False)
+        yield Static(title, id="titlebar")
         yield Footer()
 
     def on_mount(self) -> None:

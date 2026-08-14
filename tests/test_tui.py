@@ -286,6 +286,8 @@ async def test_tui_panes_and_prompt_fit_terminal(tmp_path: Path, size: tuple[int
         stream = tui.query_one("#stream-pane").region
         queue = tui.query_one("#queue-pane").region
         prompt = tui.query_one("#task-input").region
+        status = tui.query_one("#titlebar").region
+        footer = tui.query_one("Footer").region
 
         assert headings == ["STREAM", "QUEUE"]
         assert not tui.query("#session-tail")
@@ -295,6 +297,9 @@ async def test_tui_panes_and_prompt_fit_terminal(tmp_path: Path, size: tuple[int
         assert prompt.x > stream.x
         assert prompt.right < stream.right
         assert prompt.bottom < stream.bottom
+        assert status.y == stream.bottom
+        assert footer.y == status.bottom
+        assert footer.bottom == size[1]
 
 
 @pytest.mark.asyncio
