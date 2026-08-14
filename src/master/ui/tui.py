@@ -543,7 +543,7 @@ class MasterTUI(App[None]):
         managers: tuple[ManagerQueueView, ...],
     ) -> tuple[ManagerQueueView, ...]:
         limit = 20
-        priority = {"started": 0, "queued": 0, "done": 1, "failed": 2, "cancelled": 2}
+        priority = {"started": 0, "queued": 1, "done": 2, "failed": 3, "cancelled": 3}
         tasks = [
             tuple(sorted(manager.tasks, key=lambda task: priority.get(task.state, 2)))
             for manager in managers

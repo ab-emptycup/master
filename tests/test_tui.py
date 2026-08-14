@@ -80,7 +80,16 @@ def test_prioritized_manager_queues_prefers_active_tasks_when_truncated() -> Non
 
     limited = MasterTUI.prioritized_manager_queues(managers)
 
-    assert [task.state for task in limited[0].tasks[:2]] == ["queued", "started"]
+    assert [task.state for task in limited[0].tasks[:2]] == ["started", "queued"]
+    assert len(limited[0].tasks) == 20
+
+
+def test_prioritized_manager_queues_prefers_started_tasks_over_queued() -> None:
+    managers = (queue("alpha", *("queued" for _ in range(20)), "started"),)
+
+    limited = MasterTUI.prioritized_manager_queues(managers)
+
+    assert limited[0].tasks[0].state == "started"
     assert len(limited[0].tasks) == 20
 
 
