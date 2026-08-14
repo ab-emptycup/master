@@ -490,12 +490,7 @@ class ProjectManager:
                 self._task_activity.pop(task.id, None)
                 raise
             except Exception as exc:
-                current = backlog.get(task.id)
-                if current.state is TaskState.STARTED:
-                    backlog.transition(task.id, TaskState.FAILED)
-                self.registry.state.remove_active_task(self.project.name, task.id)
-                self.registry.state.remove_waiting_task(self.project.name, task.id)
-                self.registry.persist()
+                self._remove_failed_task(task.id, backlog)
                 await self.notifications.publish(
                     Notification(
                         self.project.name,
@@ -1017,12 +1012,7 @@ result. Respond using the same completion JSON schema as before."""
             self.registry.state.add_waiting_task(self.project.name, task.id)
             self._set_activity(task.id, "waiting")
         else:
-            backlog.transition(task.id, TaskState.FAILED)
-            self.registry.state.remove_active_task(self.project.name, task.id)
-            self.registry.state.remove_waiting_task(self.project.name, task.id)
-            self.registry.persist()
-            self._task_activity.pop(task.id, None)
-            self.registry.state.remove_planning_record(self.project.name, task.id)
+            self._remove_failed_task(task.id, backlog)
         self.registry.persist()
         level = (
             NotificationLevel.SUCCESS
@@ -1043,6 +1033,23 @@ result. Respond using the same completion JSON schema as before."""
         if needs_input:
             self.registry.persist()
         await self._record_discovered(outcome, backlog)
+
+    def _remove_failed_task(self, task_id: str, backlog: Backlog) -> None:
+        try:
+            current = backlog.get(task_id)
+        except KeyError:
+            pass
+        else:
+            if current.state is TaskState.QUEUED:
+                current = backlog.transition(task_id, TaskState.STARTED)
+            if current.state is TaskState.STARTED:
+                backlog.transition(task_id, TaskState.FAILED)
+        backlog.remove_failed()
+        self.registry.state.remove_active_task(self.project.name, task_id)
+        self.registry.state.remove_waiting_task(self.project.name, task_id)
+        self.registry.state.remove_planning_record(self.project.name, task_id)
+        self.registry.persist()
+        self._task_activity.pop(task_id, None)
 
     async def _planning_request(self, task: Task, backlog: Backlog) -> str:
         snapshot = {

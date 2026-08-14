@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -78,6 +79,34 @@ def test_backlog_store_repairs_holds(tmp_path: Path) -> None:
     store.repair_holds("alpha")
 
     assert store.for_project("alpha").get(first.id).holds == (second.id,)
+
+
+def test_backlog_removes_failed_tasks_and_repairs_references(tmp_path: Path) -> None:
+    backlog = Backlog(tmp_path / "alpha.md", "alpha")
+    failed = Task.create("Failed", source=TaskSource.MANAGER).transition(TaskState.STARTED)
+    failed = failed.transition(TaskState.FAILED)
+    blocker = replace(Task.create("Blocker"), holds=(failed.id,))
+    dependent = Task.create("Dependent", blockers=(failed.id, blocker.id))
+    backlog.save([failed, blocker, dependent])
+
+    assert backlog.remove_failed() == (failed.id,)
+
+    restored = backlog.load()
+    assert [task.id for task in restored] == [blocker.id, dependent.id]
+    assert restored[0].holds == (dependent.id,)
+    assert restored[1].blockers == (blocker.id,)
+    assert failed.id not in backlog.path.read_text(encoding="utf-8")
+
+
+def test_backlog_failed_cleanup_does_not_rewrite_unchanged_data(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backlog = Backlog(tmp_path / "alpha.md", "alpha")
+    backlog.save([Task.create("Unchanged")])
+
+    monkeypatch.setattr(backlog, "save", lambda tasks: pytest.fail("unexpected rewrite"))
+
+    assert backlog.remove_failed() == ()
 
 
 def test_backlog_rejects_missing_fields(tmp_path: Path) -> None:

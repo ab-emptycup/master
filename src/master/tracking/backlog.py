@@ -124,6 +124,25 @@ class Backlog:
             key=lambda task: (-task.priority, task.created_at),
         )
 
+    def remove_failed(self) -> tuple[str, ...]:
+        tasks = self.load()
+        failed_ids = tuple(task.id for task in tasks if task.state is TaskState.FAILED)
+        removed = set(failed_ids)
+        surviving = [
+            replace(task, blockers=tuple(item for item in task.blockers if item not in removed))
+            for task in tasks
+            if task.id not in removed
+        ]
+        held_by: dict[str, list[str]] = {task.id: [] for task in surviving}
+        for task in surviving:
+            for blocker in task.blockers:
+                if blocker in held_by:
+                    held_by[blocker].append(task.id)
+        cleaned = [replace(task, holds=tuple(held_by[task.id])) for task in surviving]
+        if cleaned != tasks:
+            self.save(cleaned)
+        return failed_ids
+
     @staticmethod
     def _render(task: Task) -> list[str]:
         blockers = ", ".join(task.blockers) or "-"
@@ -219,4 +238,5 @@ class BacklogStore:
                 if blocker in held_by:
                     held_by[blocker].append(task.id)
         repaired = [replace(task, holds=tuple(held_by[task.id])) for task in tasks]
-        backlog.save(repaired)
+        if repaired != tasks:
+            backlog.save(repaired)

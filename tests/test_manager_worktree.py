@@ -385,6 +385,21 @@ class DiscoveredTaskRegistry(FakeRegistry):
         return {"parts": [{"type": "text", "text": self.payload}]}
 
 
+class PlanningFailureRegistry(FakeRegistry):
+    async def send(self, handle: SessionHandle, text: str) -> dict[str, Any]:
+        if handle.record.role is SessionRole.PLANNER:
+            raise RuntimeError("planning failed")
+        return await super().send(handle, text)
+
+
+class ExecutionFailureRegistry(FakeRegistry):
+    async def send(self, handle: SessionHandle, text: str) -> dict[str, Any]:
+        if handle.record.role is SessionRole.MANAGER and "Review the workers" in text:
+            payload = '{"completed":false,"notification":"verification failed"}'
+            return {"parts": [{"type": "text", "text": payload}]}
+        return await super().send(handle, text)
+
+
 @pytest.mark.asyncio
 async def test_project_manager_executes_task_end_to_end(tmp_path: Path) -> None:
     backlog = Backlog(tmp_path / "backlog.md", "alpha")
@@ -586,7 +601,8 @@ async def test_partial_stash_is_reported_before_task_failure(
 
     await manager.execute(task, backlog)
 
-    assert backlog.get(task.id).state is TaskState.FAILED
+    with pytest.raises(KeyError):
+        backlog.get(task.id)
     warning = next(item for item in notifications.history if "stashed dirty base" in item.message)
     assert warning.level is NotificationLevel.WARNING
     assert ".@abc1234" in warning.message
@@ -639,6 +655,41 @@ async def test_cancelled_stash_is_reported_before_task_returns_to_queue(
     warning = next(item for item in notifications.history if "stashed dirty base" in item.message)
     assert warning.level is NotificationLevel.WARNING
     assert ".@abc1234" in warning.message
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("registry_type", "failure_message"),
+    [
+        (PlanningFailureRegistry, "planning failed"),
+        (ExecutionFailureRegistry, "verification failed"),
+    ],
+)
+async def test_project_manager_removes_failed_tasks(
+    tmp_path: Path,
+    registry_type: type[FakeRegistry],
+    failure_message: str,
+) -> None:
+    backlog = Backlog(tmp_path / "backlog.md", "alpha")
+    task = Task.create("Implement feature", source=TaskSource.MANAGER)
+    backlog.add(task)
+    registry = registry_type()
+    notifications = NotificationBus(tmp_path / "notifications.jsonl")
+    manager = ProjectManager(
+        ProjectConfig("alpha", tmp_path),
+        registry,  # type: ignore[arg-type]
+        WorktreeManager(tmp_path / "worktrees", enabled=False),
+        PreferenceStore(tmp_path / "preferences"),
+        notifications,
+        asyncio.Semaphore(2),
+    )
+
+    await manager.execute(task, backlog)
+
+    assert backlog.load() == []
+    assert registry.state.active_tasks == {}
+    assert registry.state.waiting_tasks == {}
+    assert any(failure_message in item.message for item in notifications.history)
 
 
 def test_worker_prompt_formats_json_schema(tmp_path: Path) -> None:

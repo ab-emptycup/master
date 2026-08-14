@@ -26,7 +26,7 @@ from master.core.state import StateStore
 from master.harness.manager import ScheduleAction, ScheduleDecision
 from master.harness.router import MasterDecision, MasterIntent, MasterRoute, RoutingError
 from master.tracking.backlog import BacklogStore
-from master.tracking.tasks import FeedbackStatus, Task, TaskState
+from master.tracking.tasks import FeedbackStatus, Task, TaskSource, TaskState
 from master.ui.layout import SplitLayout
 from master.ui.stream import StreamRenderer
 from master.ui.tui import MasterTUI
@@ -621,6 +621,24 @@ def test_all_started_tasks_are_preserved_for_restart_recovery(tmp_path: Path) ->
         ("project-0", second.id),
     }
     assert [task.state for task in backlog.load()] == [TaskState.STARTED, TaskState.STARTED]
+
+
+def test_startup_removes_legacy_failed_tasks_from_all_projects(tmp_path: Path) -> None:
+    config = MasterConfig.load(config_file(tmp_path, projects=2))
+    for project in ("project-0", "project-1"):
+        backlog = BacklogStore(config.data_dir / "backlogs").for_project(project)
+        failed = Task.create("Legacy failure", source=TaskSource.MANAGER)
+        backlog.add(failed)
+        backlog.transition(failed.id, TaskState.STARTED)
+        backlog.transition(failed.id, TaskState.FAILED)
+    app = MasterApplication(config)
+
+    app._initialize_data()
+
+    assert all(
+        app.backlogs.for_project(project).load() == []
+        for project in ("project-0", "project-1")
+    )
 
 
 @pytest.mark.asyncio
@@ -1290,6 +1308,24 @@ async def test_worker_session_tail_uses_selected_workers_live_messages(tmp_path:
     failed_tail = await app.worker_session_tail(failed_worker.id)
     assert failed_tail.state == "failed"
     assert failed_tail.text == "assistant: failure details"
+
+
+def test_manager_queue_snapshot_excludes_failures_but_keeps_completed(tmp_path: Path) -> None:
+    config = MasterConfig.load(config_file(tmp_path))
+    app = MasterApplication(config)
+    backlog = app.backlogs.for_project("project-0")
+    completed = Task.create("Completed")
+    failed = Task.create("Failed")
+    backlog.save(
+        [
+            completed.transition(TaskState.STARTED).transition(TaskState.DONE),
+            failed.transition(TaskState.STARTED).transition(TaskState.FAILED),
+        ]
+    )
+
+    tasks = app.manager_queue_snapshot()[0].tasks
+
+    assert [task.title for task in tasks] == ["Completed"]
 
 
 @pytest.mark.asyncio

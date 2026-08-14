@@ -1215,7 +1215,7 @@ class MasterApplication:
             tasks = self.backlogs.for_project(project.name).load()
             active = [task for task in tasks if task.state in {TaskState.QUEUED, TaskState.STARTED}]
             recent = sorted(
-                (task for task in tasks if task.state in {TaskState.DONE, TaskState.FAILED}),
+                (task for task in tasks if task.state is TaskState.DONE),
                 key=lambda task: task.updated_at,
                 reverse=True,
             )[:3]
@@ -1559,6 +1559,8 @@ class MasterApplication:
             backlog = self.backlogs.for_project(project.name)
             if not backlog.path.exists():
                 backlog.save([])
+            else:
+                backlog.remove_failed()
         self.save_state()
 
     def _reconcile_task_state(self) -> None:
