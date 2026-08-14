@@ -1463,10 +1463,17 @@ class MasterApplication:
         return False
 
     def _repository_gate_prompt(self, gate: RepositoryGate) -> str:
-        tasks = ", ".join(f"{ref.project}/{ref.task_id}" for ref in gate.task_refs)
+        task_names = []
+        for ref in gate.task_refs:
+            try:
+                title = self.backlogs.for_project(ref.project).get(ref.task_id).title
+            except (KeyError, ValueError):
+                title = ref.task_id
+            task_names.append(title)
+        held = ", ".join(task_names) if task_names else "queued tasks"
         error = f" Last action failed: {gate.last_error}" if gate.last_error else ""
         return (
-            f"Uncommitted changes in {gate.root_path}; holding {tasks}. "
+            f"Uncommitted changes in {gate.root_path}; holding: {held}. "
             "Commit, stash, hold, or cancel."
             f"{error}"
         )

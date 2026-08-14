@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import re
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -97,11 +96,6 @@ class DelegatedLifecycleRegistry:
         elif role is SessionRole.REVIEWER:
             payload = self.review_outcomes.pop(0)
         elif role is SessionRole.INTEGRATOR:
-            branches = re.findall(r'"branch"\s*:\s*"([^"]+)"', text)
-            for branch in branches:
-                command = ("merge", "--ff-only", branch)
-                self.merge_commands.append(command)
-                git(Path(handle.record.cwd or "."), *command)
             payload = '{"completed":true,"notification":"integrated"}'
         else:
             raise AssertionError("managers must not review or merge worker work")
@@ -141,8 +135,9 @@ async def test_approved_review_dispatches_fast_forward_integration(tmp_path: Pat
     assert SessionRole.REVIEWER in registry.roles
     assert SessionRole.INTEGRATOR in registry.roles
     assert SessionRole.MANAGER not in registry.roles
-    assert registry.merge_commands
-    assert all(command[1] == "--ff-only" for command in registry.merge_commands)
+    reviewer_prompt = next(prompt for role, prompt in registry.prompts if role is SessionRole.REVIEWER)
+    assert "worker-1.txt" in reviewer_prompt
+    assert (repo / "worker-1.txt").read_text(encoding="utf-8") == "turn 1\n"
 
 
 @pytest.mark.asyncio
@@ -153,13 +148,20 @@ async def test_requested_revisions_return_work_to_worker_without_integration(
     backlog = Backlog(tmp_path / "backlog.md", "alpha")
     task = Task.create("Revise delegated work")
     backlog.add(task)
-    registry = DelegatedLifecycleRegistry(['{"approved":false,"feedback":"add the missing test"}'])
+    registry = DelegatedLifecycleRegistry(
+        [
+            '{"approved":false,"findings":"add the missing test"}',
+            '{"approved":true,"notification":"approved after revision"}',
+        ]
+    )
     manager = make_manager(tmp_path, repo, registry)
 
     await manager.execute(task, backlog)
 
     assert registry.worker_turns >= 2
-    assert SessionRole.INTEGRATOR not in registry.roles
+    assert backlog.get(task.id).state is TaskState.DONE
+    assert registry.roles.count(SessionRole.REVIEWER) == 2
+    assert registry.roles.count(SessionRole.INTEGRATOR) == 1
     assert any(
         "add the missing test" in prompt
         for role, prompt in registry.prompts
@@ -237,5 +239,5 @@ async def test_base_advance_after_approval_requires_rebase_and_renewed_review(
 
     reviewer_prompts = [prompt for role, prompt in registry.prompts if role is SessionRole.REVIEWER]
     assert len(reviewer_prompts) == 2
-    assert registry.merge_commands
+    assert backlog.get(task.id).state is TaskState.DONE
     assert SessionRole.MANAGER not in registry.roles

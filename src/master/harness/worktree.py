@@ -122,6 +122,12 @@ class WorktreeManager:
             "--ignore-submodules=none",
         )
 
+    async def diff(self, worktree: Path, base_sha: str) -> str:
+        output = await self._git(worktree, "diff", "--no-ext-diff", f"{base_sha}...HEAD")
+        text = output.decode(errors="replace")
+        limit = 100_000
+        return text if len(text) <= limit else f"{text[:limit]}\n[diff truncated]"
+
     async def rebase(self, worktree: Path, base_sha: str) -> None:
         await self._git(worktree, "rebase", base_sha)
 
@@ -138,6 +144,9 @@ class WorktreeManager:
     async def fast_forward(
         self, repo: Path, base_ref: str, reviewed_base: str, reviewed_head: str
     ) -> None:
+        checked_out = (await self._git(repo, "symbolic-ref", "-q", "HEAD")).decode().strip()
+        if checked_out != base_ref:
+            raise RuntimeError("configured base branch is not checked out")
         current_base = await self.resolve_ref(repo, base_ref)
         if current_base != reviewed_base:
             raise RuntimeError("base advanced; rebase and review are required")

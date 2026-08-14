@@ -274,6 +274,48 @@ async def test_stale_worker_rebases_then_requires_ancestry_before_cleanup(
 
 
 @pytest.mark.asyncio
+async def test_fast_forward_rejects_worker_branch_changed_after_review(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    manager, registry = make_manager(tmp_path, repo)
+    base_ref, base_sha = await manager._resolve_base()
+    task = Task.create("Bind review to worker head")
+    worktree = await manager.worktrees.create("alpha", repo, task.id, 1, base_sha)
+    (worktree.path / "reviewed.txt").write_text("reviewed\n", encoding="utf-8")
+    git(worktree.path, "add", "reviewed.txt")
+    git(worktree.path, "commit", "-m", "reviewed change")
+    reviewed_head = await manager.worktrees.head(worktree.path)
+    timestamp = now_iso()
+    artifact = WorkerArtifact(
+        "artifact-reviewed",
+        "alpha",
+        task.id,
+        None,
+        manager.repository_identity.checkout_id,
+        manager.repository_identity.lock_id,
+        str(worktree.path),
+        worktree.branch,
+        base_ref,
+        base_sha,
+        base_sha,
+        reviewed_head,
+        WorkerArtifactStatus.AWAITING_REVIEW,
+        "worker",
+        None,
+        timestamp,
+        timestamp,
+    )
+    registry.state.worker_artifacts[artifact.id] = artifact
+    (worktree.path / "unreviewed.txt").write_text("unreviewed\n", encoding="utf-8")
+    git(worktree.path, "add", "unreviewed.txt")
+    git(worktree.path, "commit", "-m", "unreviewed change")
+
+    with pytest.raises(RuntimeError, match="worker branch changed after review"):
+        await manager._fast_forward_artifacts([artifact])
+
+    assert await manager.worktrees.resolve_ref(repo, base_ref) == base_sha
+
+
+@pytest.mark.asyncio
 async def test_failed_worker_rebase_is_retained_without_manager_review(
     tmp_path: Path,
 ) -> None:

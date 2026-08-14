@@ -34,7 +34,7 @@ from master.core.models import (
 from master.core.queue import NotificationBus
 from master.harness.acp import OpenCodeError, response_text
 from master.harness.repository import RepositoryCoordinator
-from master.harness.session import SessionHandle, SessionRegistry
+from master.harness.session import PermissionPolicy, SessionHandle, SessionRegistry
 from master.harness.worktree import Worktree, WorktreeManager
 from master.learning.preferences import PreferenceStore
 from master.tracking.backlog import Backlog, BacklogStore
@@ -68,8 +68,8 @@ base checkout. Report concrete findings; approve only work that is ready to inte
 """
 
 INTEGRATOR_BASE_PROMPT = """You are an independent integration agent for project {project}.
-Integrate only approved worker branches into the configured base branch using ancestry-preserving
-merges. Verify the final result. Never bypass review, rewrite history, or modify unrelated work.
+Inspect only approved worker branches and verify their reported checks without modifying files or
+branches. The orchestrator performs the fast-forward after your approval. Never bypass review.
 """
 
 PRIORITY_LABELS = {
@@ -97,6 +97,24 @@ PERSISTENCE_CLAIM = re.compile(
     re.IGNORECASE,
 )
 ROUTE_EFFECT_TAG = "master-route-effect"
+
+
+def review_tool_policy(roots: tuple[Path, ...]) -> PermissionPolicy:
+    paths: dict[str, str] = {"*": "deny"}
+    external: dict[str, str] = {"*": "deny"}
+    for root in dict.fromkeys(path.resolve() for path in roots):
+        paths[str(root)] = "allow"
+        paths[f"{root}/**"] = "allow"
+        external[str(root)] = "allow"
+        external[f"{root}/**"] = "allow"
+    return {
+        "*": "deny",
+        "read": paths,
+        "glob": paths,
+        "grep": paths,
+        "external_directory": external,
+        "bash": "deny",
+    }
 
 
 @dataclass(frozen=True, slots=True)
@@ -1574,6 +1592,7 @@ class ProjectManager:
             Path(worker.record.cwd),
             worker.record.branch,
         )
+        retain_worker = False
         try:
             response = await self.registry.send(
                 worker,
@@ -1585,13 +1604,23 @@ class ProjectManager:
                 "or conflicts, preserve the branch and return needs_manager JSON.",
                 model=self.worker_model,
             )
-            return WorkerResult(
-                brief, worktree, response_text(response), worker_id=worker.record.id
-            )
+            output = response_text(response)
+            question = self._worker_question(output)
+            if question is not None:
+                retain_worker = True
+                return WorkerResult(
+                    brief,
+                    worktree,
+                    output,
+                    worker_id=worker.record.id,
+                    needs_input=question,
+                )
+            return WorkerResult(brief, worktree, output, worker_id=worker.record.id)
         except Exception as exc:
             return WorkerResult(brief, worktree, "", str(exc), worker.record.id)
         finally:
-            await self.registry.stop(worker.record.id)
+            if not retain_worker:
+                await self.registry.stop(worker.record.id)
 
     async def _clean_worktrees(self, results: list[WorkerResult]) -> None:
         for result in results:
@@ -1687,24 +1716,13 @@ class ProjectManager:
             async with self.repositories.lease((artifact.lock_id,)):
                 dirty = await self.worktrees.status(worktree.path)
                 if dirty:
-                    handle = (
-                        self.registry.handles.get(artifact.session_record_id)
-                        if artifact.session_record_id
-                        else None
+                    handle = await self._artifact_worker(artifact)
+                    await self.registry.send(
+                        handle,
+                        "Commit all completed work on the current worker branch now. "
+                        "Do not modify the base checkout.",
+                        model=self.worker_model,
                     )
-                    if handle is not None:
-                        await self.registry.send(
-                            handle,
-                            "Commit all completed work on the current worker branch now. "
-                            "Do not modify the base checkout.",
-                            model=self.worker_model,
-                        )
-                    else:
-                        await self._send_manager(
-                            f"Worker artifact {artifact.id} has uncommitted work at "
-                            f"{worktree.path}. Inspect and commit only salvageable task work in "
-                            "that worker worktree; do not modify the base checkout."
-                        )
                     dirty = await self.worktrees.status(worktree.path)
                 if dirty:
                     artifact.status = WorkerArtifactStatus.RETAINED
@@ -1725,6 +1743,30 @@ class ProjectManager:
                 artifact.error = None
                 artifact.updated_at = now_iso()
                 self.registry.persist()
+
+    async def _artifact_worker(self, artifact: WorkerArtifact) -> SessionHandle:
+        if artifact.session_record_id:
+            handle = self.registry.handles.get(artifact.session_record_id)
+            if handle is not None:
+                return handle
+            stale = self.registry.state.sessions.get(artifact.session_record_id)
+            if stale is not None:
+                stale.artifact_id = None
+        handle = await self.registry.start(
+            SessionRole.WORKER,
+            self.project.name,
+            Path(artifact.worktree_path),
+            self.system_prompt(SessionRole.WORKER),
+            artifact.task_id,
+            artifact.branch,
+            artifact_id=artifact.id,
+            base_ref=artifact.base_ref,
+            base_sha=artifact.current_base_sha,
+        )
+        artifact.session_record_id = handle.record.id
+        artifact.updated_at = now_iso()
+        self.registry.persist()
+        return handle
 
     async def _rebase_artifact(
         self, artifact: WorkerArtifact, worktree: Worktree, latest_base: str
@@ -1896,9 +1938,11 @@ class ProjectManager:
                 self.project.path,
                 self.system_prompt(SessionRole.REVIEWER),
                 task.id,
-                permission_policy="allow",
+                permission_policy=review_tool_policy(
+                    (self.project.path, *(result.worktree.path for result in results))
+                ),
             )
-            request = self._review_request(task, results)
+            request = await self._review_request(task, results)
             if review_context:
                 request = f"{review_context}\n\n{request}"
             response = await self.registry.send(reviewer, request, model=self.reviewer_model)
@@ -1922,6 +1966,9 @@ class ProjectManager:
                 self.project.path,
                 self.system_prompt(SessionRole.INTEGRATOR),
                 task.id,
+                permission_policy=review_tool_policy(
+                    (self.project.path, *(result.worktree.path for result in results))
+                ),
             )
             response = await self.registry.send(
                 integrator, self._integration_request(task, results), model=self.integrator_model
@@ -1957,6 +2004,8 @@ class ProjectManager:
                     f"no worker session is available to revise {result.worktree.branch}"
                 )
             worker = self.registry.handles.get(worker_id)
+            if worker is None and artifact is not None:
+                worker = await self._artifact_worker(artifact)
             if worker is None:
                 raise RuntimeError(f"worker session is unavailable for {result.worktree.branch}")
             response = await self.registry.send(
@@ -1983,9 +2032,12 @@ class ProjectManager:
 
     async def _fast_forward_artifacts(self, artifacts: list[WorkerArtifact]) -> None:
         for artifact in {artifact.id: artifact for artifact in artifacts}.values():
-            head = artifact.head_sha or await self.worktrees.resolve_ref(
+            branch_head = await self.worktrees.resolve_ref(
                 self.project.path, f"refs/heads/{artifact.branch}"
             )
+            if artifact.head_sha and branch_head != artifact.head_sha:
+                raise RuntimeError("worker branch changed after review")
+            head = artifact.head_sha or branch_head
             await self.worktrees.fast_forward(
                 self.project.path,
                 artifact.base_ref,
@@ -2307,18 +2359,24 @@ Use one worker when parallel branches would overlap or the task is small.
             return "none"
         return " | ".join(item.text for item in task.feedback)
 
-    @staticmethod
-    def _review_request(task: Task, results: list[WorkerResult]) -> str:
-        result_data = [
-            {
-                "title": result.brief.title,
-                "branch": result.worktree.branch,
-                "worktree": str(result.worktree.path),
-                "output": result.output,
-                "error": result.error,
-            }
-            for result in results
-        ]
+    async def _review_request(self, task: Task, results: list[WorkerResult]) -> str:
+        result_data: list[dict[str, object]] = []
+        for result in results:
+            artifact = self._artifact_for_result(result)
+            result_data.append(
+                {
+                    "title": result.brief.title,
+                    "branch": result.worktree.branch,
+                    "worktree": str(result.worktree.path),
+                    "output": result.output,
+                    "error": result.error,
+                    "diff": (
+                        await self.worktrees.diff(result.worktree.path, artifact.current_base_sha)
+                        if artifact is not None
+                        else "unavailable for non-isolated worker"
+                    ),
+                }
+            )
         return f"""Review the workers for task {task.id}: {task.title}.
 User feedback: {ProjectManager._feedback_prompt(task)}
 Inspect their worktrees and git diffs without modifying them or the base checkout.
@@ -2334,12 +2392,16 @@ Set approved=false and include actionable findings when revision is required.
     @staticmethod
     def _integration_request(task: Task, results: list[WorkerResult]) -> str:
         branches = [
-            {"branch": result.worktree.branch, "worktree": str(result.worktree.path)}
+            {
+                "branch": result.worktree.branch,
+                "worktree": str(result.worktree.path),
+                "worker_output": result.output,
+            }
             for result in results
         ]
         return f"""Integrate approved worker branches for task {task.id}: {task.title}.
-Use ancestry-preserving merges so every worker head remains an ancestor of the configured base
-branch. Do not squash, cherry-pick, rewrite history, or bypass the review gate. Run final checks.
+Inspect the approved worktrees and verify the workers' reported checks. Do not modify files,
+worktrees, or branches. The orchestrator will fast-forward the reviewed commits after approval.
 
 Approved branches:
 {json.dumps(branches, indent=2)}

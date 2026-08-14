@@ -139,6 +139,34 @@ async def test_worktree_manager_rejects_fast_forward_after_base_advances(tmp_pat
     assert await manager.head(repo) == advanced_base
 
 
+@pytest.mark.asyncio
+async def test_worktree_manager_refuses_to_advance_a_base_not_checked_out(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init")
+    git(repo, "config", "user.email", "test@example.com")
+    git(repo, "config", "user.name", "Test")
+    (repo / "README.md").write_text("base\n", encoding="utf-8")
+    git(repo, "add", "README.md")
+    git(repo, "commit", "-m", "base")
+    manager = WorktreeManager(tmp_path / "worktrees")
+    base_ref, base = await manager.resolve_base(repo)
+    worktree = await manager.create("alpha", repo, "task-1", 1, base)
+    (worktree.path / "worker.txt").write_text("worker\n", encoding="utf-8")
+    git(worktree.path, "add", "worker.txt")
+    git(worktree.path, "commit", "-m", "worker change")
+    worker_head = await manager.head(worktree.path)
+    git(repo, "checkout", "-b", "other")
+
+    with pytest.raises(RuntimeError, match="configured base branch is not checked out"):
+        await manager.fast_forward(repo, base_ref, base, worker_head)
+
+    assert await manager.resolve_ref(repo, base_ref) == base
+    assert await manager.head(repo) == base
+
+
 def test_manager_parses_structured_plan_and_outcome() -> None:
     task = Task.create("Feature", "Details")
     plan = ProjectManager._parse_plan(
@@ -189,6 +217,7 @@ class FakeRegistry:
         self.manager_calls = 0
         self.start_calls = 0
         self.stopped: list[str] = []
+        self.permission_policies: list[tuple[SessionRole, object]] = []
 
     def persist(self) -> None:
         pass
@@ -208,6 +237,7 @@ class FakeRegistry:
         base_sha: str | None = None,
     ) -> SessionHandle:
         self.start_calls += 1
+        self.permission_policies.append((role, permission_policy))
         identifier = f"{role.value}-{self.start_calls - 1}"
         record = SessionRecord(
             identifier,
@@ -351,6 +381,9 @@ class FakeIsolatedWorktrees:
     async def status(self, _: Path) -> bytes:
         return b""
 
+    async def diff(self, _: Path, __: str) -> str:
+        return ""
+
     async def resolve_ref(self, _: Path, __: str) -> str:
         return "0" * 40
 
@@ -450,6 +483,42 @@ class ExecutionFailureRegistry(FakeRegistry):
         return await super().send(handle, text, **_kwargs)
 
 
+class ResumeQuestionRegistry(FakeRegistry):
+    async def send(self, handle: SessionHandle, text: str, **_kwargs: object) -> dict[str, Any]:
+        if handle.record.role is SessionRole.WORKER:
+            payload = '{"status":"needs_manager","question":"Resolve the rebase conflict?"}'
+            return {"parts": [{"type": "text", "text": payload}]}
+        return await super().send(handle, text, **_kwargs)
+
+
+@pytest.mark.asyncio
+async def test_resumed_worker_question_retains_worker_for_resolution(tmp_path: Path) -> None:
+    registry = ResumeQuestionRegistry()
+    manager = ProjectManager(
+        ProjectConfig("alpha", tmp_path),
+        registry,  # type: ignore[arg-type]
+        FakeIsolatedWorktrees(tmp_path / "worktrees"),  # type: ignore[arg-type]
+        PreferenceStore(tmp_path / "preferences"),
+        NotificationBus(tmp_path / "notifications.jsonl"),
+        asyncio.Semaphore(2),
+    )
+    worker = await registry.start(
+        SessionRole.WORKER,
+        "alpha",
+        tmp_path,
+        "worker",
+        "task-1",
+        "worker/task-1",
+        base_ref="refs/heads/main",
+    )
+
+    result = await manager._resume_worker(Task.create("Resume work"), worker, 1)
+
+    assert result.needs_input == "Resolve the rebase conflict?"
+    assert worker.record.id in registry.handles
+    assert worker.record.id not in registry.stopped
+
+
 @pytest.mark.asyncio
 async def test_project_manager_executes_task_end_to_end(tmp_path: Path) -> None:
     backlog = Backlog(tmp_path / "backlog.md", "alpha")
@@ -495,6 +564,15 @@ async def test_project_manager_uses_independent_reviewer_and_integrator(tmp_path
     assert SessionRole.REVIEWER in roles
     assert SessionRole.INTEGRATOR in roles
     assert SessionRole.MANAGER not in roles
+    for role in (SessionRole.REVIEWER, SessionRole.INTEGRATOR):
+        policy = next(
+            value
+            for current_role, value in registry.permission_policies
+            if current_role is role
+        )
+        assert isinstance(policy, dict)
+        assert policy["*"] == "deny"
+        assert policy["bash"] == "deny"
 
 
 @pytest.mark.asyncio
