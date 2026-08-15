@@ -609,7 +609,8 @@ class ProjectManager:
             artifact.task_id
             for artifact in self.registry.state.worker_artifacts.values()
             if artifact.project == self.project.name
-            and artifact.status is WorkerArtifactStatus.RETAINED
+            and artifact.status
+            in {WorkerArtifactStatus.RETAINED, WorkerArtifactStatus.AWAITING_REVIEW}
         }
         for task_id in sorted(task_ids):
             try:
@@ -2239,6 +2240,7 @@ class ProjectManager:
             self.registry.state.add_waiting_task(self.project.name, task.id)
             self._set_activity(task.id, "waiting")
         else:
+            self._retain_task_artifacts(task.id)
             self._remove_failed_task(task.id, backlog)
         self.registry.persist()
         level = (
@@ -2268,6 +2270,18 @@ class ProjectManager:
         if needs_input:
             self.registry.persist()
         await self._record_discovered(outcome, backlog)
+
+    def _retain_task_artifacts(self, task_id: str) -> None:
+        for artifact in self.registry.state.worker_artifacts.values():
+            if (
+                artifact.project == self.project.name
+                and artifact.task_id == task_id
+                and artifact.status
+                in {WorkerArtifactStatus.AWAITING_REVIEW, WorkerArtifactStatus.ACTIVE}
+            ):
+                artifact.status = WorkerArtifactStatus.RETAINED
+                artifact.error = "task failed before integration"
+                artifact.updated_at = now_iso()
 
     def _remove_failed_task(self, task_id: str, backlog: Backlog) -> None:
         try:

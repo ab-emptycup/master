@@ -241,3 +241,42 @@ async def test_base_advance_after_approval_requires_rebase_and_renewed_review(
     assert len(reviewer_prompts) == 2
     assert backlog.get(task.id).state is TaskState.DONE
     assert SessionRole.MANAGER not in registry.roles
+
+
+@pytest.mark.asyncio
+async def test_failed_review_revision_retains_artifacts(tmp_path: Path) -> None:
+    """When revision fails, artifacts must transition to retained so they can be recovered."""
+    repo = make_repo(tmp_path)
+    backlog = Backlog(tmp_path / "backlog.md", "alpha")
+    task = Task.create("Revision will fail")
+    backlog.add(task)
+    registry = DelegatedLifecycleRegistry(
+        ['{"approved":false,"findings":"needs work"}']
+    )
+    manager = make_manager(tmp_path, repo, registry)
+
+    # Kill the worker session before revision to trigger "no worker session" error
+    original_send = registry.send
+
+    async def stop_worker_before_revision(
+        handle: SessionHandle, text: str, **kwargs: object
+    ) -> dict[str, Any]:
+        response = await original_send(handle, text, **kwargs)
+        if handle.record.role is SessionRole.REVIEWER:
+            for rid, h in list(registry.handles.items()):
+                if h.record.role is SessionRole.WORKER:
+                    await registry.stop(rid)
+        return response
+
+    registry.send = stop_worker_before_revision  # type: ignore[method-assign]
+
+    await manager.execute(task, backlog)
+
+    artifacts = [
+        a
+        for a in registry.state.worker_artifacts.values()
+        if a.task_id == task.id
+    ]
+    assert len(artifacts) == 1
+    assert artifacts[0].status.value == "retained"
+    assert artifacts[0].error == "task failed before integration"

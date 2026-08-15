@@ -580,6 +580,55 @@ async def test_retained_branch_without_backlog_task_gets_synthetic_review(
     assert not worktree.path.exists()
 
 
+@pytest.mark.asyncio
+async def test_awaiting_review_artifact_recovered_on_startup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Orphaned awaiting_review artifacts are picked up by startup recovery."""
+    repo = make_repo(tmp_path)
+    manager, registry = make_manager(tmp_path, repo)
+    backlog = BacklogStore(tmp_path / "backlogs").for_project("alpha")
+    base_ref, base_sha = await manager._resolve_base()
+    worktree = await manager.worktrees.create("alpha", repo, "orphaned", 1, base_sha)
+    (worktree.path / "orphan.txt").write_text("orphaned\n", encoding="utf-8")
+    git(worktree.path, "add", "orphan.txt")
+    git(worktree.path, "commit", "-m", "orphaned worker")
+    head = git(worktree.path, "rev-parse", "HEAD")
+    timestamp = now_iso()
+    registry.state.worker_artifacts["artifact-orphaned"] = WorkerArtifact(
+        "artifact-orphaned",
+        "alpha",
+        "orphaned-task",
+        None,
+        manager.repository_identity.checkout_id,
+        manager.repository_identity.lock_id,
+        str(worktree.path),
+        worktree.branch,
+        base_ref,
+        base_sha,
+        base_sha,
+        head,
+        WorkerArtifactStatus.AWAITING_REVIEW,
+        None,
+        None,
+        timestamp,
+        timestamp,
+    )
+
+    async def integrate(
+        task: Task, _: list[WorkerResult], review_context: str | None = None
+    ) -> dict[str, object]:
+        git(repo, "merge", "--no-ff", "-m", "integrate orphaned", worktree.branch)
+        return {"completed": True}
+
+    monkeypatch.setattr(manager, "_review_and_integrate", integrate)
+
+    await manager.review_terminal_retained_artifacts(backlog)
+
+    artifact = registry.state.worker_artifacts["artifact-orphaned"]
+    assert artifact.status is WorkerArtifactStatus.CLEANED
+
+
 def make_stashed_app(tmp_path: Path) -> tuple[MasterApplication, StashSet, Path]:
     repo = make_repo(tmp_path)
     task = Task.create("Use isolated changes")
