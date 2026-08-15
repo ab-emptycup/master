@@ -3517,7 +3517,7 @@ class MasterApplication:
                         task = next(
                             (item for item in recovering if item.id not in running_ids), None
                         )
-                    if task is None and not active_ids:
+                    if task is None:
                         task = next(
                             (item for item in candidates if item.id not in running_ids), None
                         )
