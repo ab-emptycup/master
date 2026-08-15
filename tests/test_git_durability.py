@@ -523,6 +523,7 @@ async def test_terminal_task_retained_branch_is_reviewed_and_cleaned(
     monkeypatch.setattr(manager, "_review_and_integrate", integrate)
 
     await manager.review_terminal_retained_artifacts(backlog)
+    await manager.await_reviews()
 
     assert artifact.status is WorkerArtifactStatus.CLEANED
     assert not worktree.path.exists()
@@ -574,6 +575,7 @@ async def test_retained_branch_without_backlog_task_gets_synthetic_review(
     monkeypatch.setattr(manager, "_review_and_integrate", integrate)
 
     await manager.review_terminal_retained_artifacts(backlog)
+    await manager.await_reviews()
 
     artifact = registry.state.worker_artifacts["artifact-unknown"]
     assert artifact.status is WorkerArtifactStatus.CLEANED
@@ -624,6 +626,7 @@ async def test_awaiting_review_artifact_recovered_on_startup(
     monkeypatch.setattr(manager, "_review_and_integrate", integrate)
 
     await manager.review_terminal_retained_artifacts(backlog)
+    await manager.await_reviews()
 
     artifact = registry.state.worker_artifacts["artifact-orphaned"]
     assert artifact.status is WorkerArtifactStatus.CLEANED

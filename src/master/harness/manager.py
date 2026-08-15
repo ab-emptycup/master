@@ -302,16 +302,21 @@ class ProjectManager:
         results: list[WorkerResult],
         review_context: str | None = None,
     ) -> None:
+        is_recovery = task.state in {TaskState.FAILED, TaskState.DONE}
         try:
             outcome = await self._review_and_integrate(task, results, review_context)
-            await self._apply_outcome(task, backlog, outcome, results)
+            if is_recovery:
+                await self._apply_recovery_outcome(task, outcome, results)
+            else:
+                await self._apply_outcome(task, backlog, outcome, results)
         except asyncio.CancelledError:
             self._retain_task_artifacts(task.id)
             self._remove_activity(task.id)
             raise
         except Exception as exc:
             self._retain_task_artifacts(task.id)
-            self._remove_failed_task(task.id, backlog)
+            if not is_recovery:
+                self._remove_failed_task(task.id, backlog)
             await self.notifications.publish(
                 Notification(
                     self.project.name,
@@ -322,6 +327,39 @@ class ProjectManager:
                 )
             )
             self._remove_activity(task.id)
+
+    async def _apply_recovery_outcome(
+        self,
+        task: Task,
+        outcome: dict[str, Any],
+        results: list[WorkerResult],
+    ) -> None:
+        if bool(outcome.get("completed", False)):
+            self._set_activity(task.id, "cleaning")
+            await self._clean_worktrees(results)
+            await self.notifications.publish(
+                Notification(
+                    self.project.name,
+                    f"integrated retained work for {task.id}",
+                    NotificationLevel.SUCCESS,
+                    category=NotificationCategory.COMPLETION,
+                    task_id=task.id,
+                )
+            )
+        else:
+            await self.notifications.publish(
+                Notification(
+                    self.project.name,
+                    str(
+                        outcome.get("notification")
+                        or f"retained work for {task.id} still requires review"
+                    ),
+                    NotificationLevel.ERROR,
+                    category=NotificationCategory.FAILURE,
+                    task_id=task.id,
+                )
+            )
+        self._remove_activity(task.id)
 
     def _persist_activity(self) -> None:
         phase = ManagerPhase.IDLE
@@ -710,62 +748,24 @@ class ProjectManager:
                 )
             if task.state in {TaskState.QUEUED, TaskState.STARTED}:
                 continue
-            async with self._task_lock(task.id):
-                results = await self._retained_results(task)
-                if not results:
-                    continue
-                self._set_activity(
-                    task.id,
-                    "reviewing",
-                    reviewing_worker_ids=tuple(
-                        result.worker_id for result in results if result.worker_id is not None
-                    ),
-                )
-                try:
-                    await self._prepare_worker_artifacts(task, results)
-                    outcome = await self._review_and_integrate(
-                        task,
-                        results,
-                        "Startup recovery: review and integrate this genuine retained branch "
-                        "independently of the terminal historical task state.",
-                    )
-                    if bool(outcome.get("completed", False)):
-                        self._set_activity(task.id, "cleaning")
-                        await self._clean_worktrees(results)
-                        await self.notifications.publish(
-                            Notification(
-                                self.project.name,
-                                f"integrated retained work for {task.id}",
-                                NotificationLevel.SUCCESS,
-                                category=NotificationCategory.COMPLETION,
-                                task_id=task.id,
-                            )
-                        )
-                    else:
-                        await self.notifications.publish(
-                            Notification(
-                                self.project.name,
-                                str(
-                                    outcome.get("notification")
-                                    or f"retained work for {task.id} still requires review"
-                                ),
-                                NotificationLevel.ERROR,
-                                category=NotificationCategory.FAILURE,
-                                task_id=task.id,
-                            )
-                        )
-                except Exception as exc:
-                    await self.notifications.publish(
-                        Notification(
-                            self.project.name,
-                            f"retained work review failed for {task.id}: {exc}",
-                            NotificationLevel.ERROR,
-                            category=NotificationCategory.FAILURE,
-                            task_id=task.id,
-                        )
-                    )
-                finally:
-                    self._remove_activity(task.id)
+            results = await self._retained_results(task)
+            if not results:
+                continue
+            await self._prepare_worker_artifacts(task, results)
+            self._set_activity(
+                task.id,
+                "reviewing",
+                reviewing_worker_ids=tuple(
+                    result.worker_id for result in results if result.worker_id is not None
+                ),
+            )
+            self._start_background_review(
+                task,
+                backlog,
+                results,
+                "Startup recovery: review and integrate this genuine retained branch "
+                "independently of the terminal historical task state.",
+            )
 
     async def _import_legacy_worker_records(self, base_ref: str, base_sha: str) -> None:
         for record in list(self.registry.state.sessions.values()):
