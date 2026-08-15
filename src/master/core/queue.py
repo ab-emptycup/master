@@ -132,6 +132,12 @@ class NotificationBus:
             self.on_change(None)
         return notification
 
+    def clear_pending(self) -> None:
+        if self._pending:
+            self._pending.clear()
+            if self.on_change is not None:
+                self.on_change(None)
+
     def clear_history(self, hidden_before: str | None = None) -> str:
         self._hidden_before = hidden_before or now_iso()
         while not self._queue.empty():

@@ -1428,7 +1428,7 @@ async def test_clear_tasks_cancels_work_and_empties_all_manager_queues(tmp_path:
 
 
 @pytest.mark.asyncio
-async def test_clear_clears_stream_and_preserves_pending_input(tmp_path: Path) -> None:
+async def test_clear_clears_stream_and_pending_input(tmp_path: Path) -> None:
     app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
     pending = Notification("master", "Which project?", needs_input=True)
     await app.notifications.publish(Notification("master", "Previous response"))
@@ -1439,14 +1439,14 @@ async def test_clear_clears_stream_and_preserves_pending_input(tmp_path: Path) -
     await app.handle_input("/clear")
 
     assert app.notifications.history == ()
-    assert app.notifications.pending == (pending,)
+    assert app.notifications.pending == ()
     app.master_router.clear.assert_awaited_once_with()
     app.master_router.route.assert_not_awaited()
     assert app.state.stream_hidden_before is not None
 
     restored = MasterApplication(MasterConfig.load(config_file(tmp_path)))
     assert restored.notifications.history == ()
-    assert len(restored.notifications.pending) == 1
+    assert restored.notifications.pending == ()
 
 
 @pytest.mark.asyncio

@@ -419,6 +419,8 @@ class MasterApplication:
             await self.master_router.clear()
             self.state.stream_hidden_before = now_iso()
             self.notifications.clear_history(self.state.stream_hidden_before)
+            self.notifications.clear_pending()
+            self.state.pending_inputs.clear()
             self.save_state()
             return
         stream_tasks = re.fullmatch(r"[/:]stream\s+tasks\s+(on|off)", text, re.IGNORECASE)
