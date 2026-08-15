@@ -3836,7 +3836,7 @@ class MasterApplication:
                     {
                         "key": "restart now",
                         "label": "Restart",
-                        "aliases": "now,restart",
+                        "aliases": "now,restart,rr",
                     },
                     {
                         "key": "restart when idle",
@@ -3906,6 +3906,7 @@ class MasterApplication:
             "restart now": "now",
             "now": "now",
             "restart": "now",
+            "rr": "now",
             "restart when idle": "idle",
             "when idle": "idle",
             "idle": "idle",

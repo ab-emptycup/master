@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -20,6 +21,7 @@ from master.core.models import (
 from master.core.restart import SourceWatcher
 from master.harness.acp import OpenCodeClient
 from master.harness.repository import RepositoryCoordinator
+from master.harness.router import MasterDecision, MasterIntent, MasterRoute
 from master.harness.session import SessionHandle, SessionRegistry
 
 
@@ -150,6 +152,33 @@ async def test_restart_now_waits_for_repository_checkpoint(tmp_path: Path) -> No
 
     assert app.stop_event.is_set()
     assert request.status is RestartStatus.RESTARTING
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ("restart", "rr"))
+async def test_restart_shortcuts_dispatch_pending_restart(tmp_path: Path, command: str) -> None:
+    app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
+    app._running_tasks.add(("master", "task-1"))
+    await app._source_changed(("core/loop.py",))
+
+    await app.handle_input(command)
+
+    assert app.stop_event.is_set()
+
+
+@pytest.mark.asyncio
+async def test_unrelated_input_does_not_dispatch_pending_restart(tmp_path: Path) -> None:
+    app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
+    app._running_tasks.add(("master", "task-1"))
+    await app._source_changed(("core/loop.py",))
+    app.master_router.route = AsyncMock(  # type: ignore[method-assign]
+        return_value=MasterDecision((MasterRoute(MasterIntent.NO_ACTION),))
+    )
+
+    await app.handle_input("restart later")
+
+    assert not app.stop_event.is_set()
+    app.master_router.route.assert_awaited_once()
 
 
 @pytest.mark.asyncio
