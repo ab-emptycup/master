@@ -30,6 +30,8 @@ UpdateVoiceDraft = Callable[[str], None]
 SubmitVoiceDraft = Callable[[str], Awaitable[None]]
 CancelVoiceDraft = Callable[[], Awaitable[None]]
 SubmitReferencedInput = Callable[[str, ReplyReference], Awaitable[bool]]
+SetReplyReference = Callable[[ReplyReference | None], None]
+ReplyReferenceGetter = Callable[[], ReplyReference | None]
 
 ANSI_SEQUENCE = re.compile(r"\x1b(?:\][^\x07]*(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~]|[@-_])")
 CONTROL_CHARACTER = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
@@ -336,6 +338,8 @@ class MasterTUI(App[None]):
         cancel_voice_draft: CancelVoiceDraft | None = None,
         show_task_updates: Callable[[], bool] | None = None,
         submit_referenced_input: SubmitReferencedInput | None = None,
+        set_reply_reference: SetReplyReference | None = None,
+        reply_reference: ReplyReferenceGetter | None = None,
     ) -> None:
         super().__init__()
         self.notifications = notifications
@@ -353,6 +357,8 @@ class MasterTUI(App[None]):
         self.cancel_voice_draft = cancel_voice_draft
         self.show_task_updates = show_task_updates or (lambda: False)
         self.submit_referenced_input = submit_referenced_input
+        self.set_reply_reference = set_reply_reference or (lambda _: None)
+        self.reply_reference = reply_reference or (lambda: None)
         self._notification_task: asyncio.Task[None] | None = None
         self._queue_snapshot: tuple[ManagerQueueView, ...] | None = None
         self._rendered_ids: set[str] = set()
@@ -501,6 +507,7 @@ class MasterTUI(App[None]):
         if notification is None:
             return False
         self._reply_reference = ReplyReference.from_notification(notification)
+        self.set_reply_reference(self._reply_reference)
         self._sync_reply_reference()
         return True
 
@@ -508,6 +515,7 @@ class MasterTUI(App[None]):
         if self._reply_reference is None:
             return
         self._reply_reference = None
+        self.set_reply_reference(None)
         self._sync_reply_reference()
 
     async def _notification_loop(self) -> None:
@@ -592,6 +600,9 @@ class MasterTUI(App[None]):
         self.save_stream_position(*position)
 
     def _sync_status(self) -> None:
+        if self._reply_reference != self.reply_reference():
+            self._reply_reference = self.reply_reference()
+            self._sync_reply_reference()
         self._sync_stream_history()
         self._sync_pending()
         self._sync_manager_queues()

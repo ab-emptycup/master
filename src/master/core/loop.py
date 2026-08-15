@@ -184,6 +184,7 @@ class MasterApplication:
         )
         self._voice_task: asyncio.Task[None] | None = None
         self._voice_draft_task: asyncio.Task[None] | None = None
+        self._voice_reply_reference: ReplyReference | None = None
         self._pending_route_task: asyncio.Task[None] | None = None
         self._voice_lock = asyncio.Lock()
         self._running_tasks: set[tuple[str, str]] = set()
@@ -3264,20 +3265,27 @@ class MasterApplication:
         self.state.voice_draft = None
         self.save_state()
         if submitted:
+            reference = reply_reference or self._voice_reply_reference
             await self.notifications.publish(
                 Notification("master", submitted, input_source=InputSource.VOICE)
             )
             await self.inputs.put(
                 submitted,
                 InputSource.VOICE,
-                reply_reference=reply_reference.to_dict() if reply_reference else None,
+                reply_reference=reference.to_dict() if reference else None,
             )
+            self._voice_reply_reference = None
 
     async def submit_referenced_input(self, text: str, reference: ReplyReference) -> bool:
-        input_id = f"interactive-{InputSource.TYPED.value}-{uuid4().hex}"
-        await self.handle_input(text, input_id, InputSource.TYPED, reference.to_dict())
-        record = self.state.input_records.get(input_id)
-        return record is None or record.status is not InputStatus.FAILED
+        await self.inputs.put(text, InputSource.TYPED, reply_reference=reference.to_dict())
+        return True
+
+    def set_reply_reference(self, reference: ReplyReference | None) -> None:
+        self._voice_reply_reference = reference
+
+    @property
+    def reply_reference(self) -> ReplyReference | None:
+        return self._voice_reply_reference
 
     async def cancel_voice_draft(self) -> None:
         if self._voice_draft_task is not None:
@@ -3308,6 +3316,8 @@ class MasterApplication:
             self.cancel_voice_draft,
             self.show_task_updates,
             self.submit_referenced_input,
+            self.set_reply_reference,
+            lambda: self.reply_reference,
         )
         await tui.run_async()
 

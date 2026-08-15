@@ -23,6 +23,7 @@ from master.core.models import (
     PendingInput,
     PendingInputKind,
     PendingInputStatus,
+    ReplyReference,
     RuntimeState,
     SessionRecord,
     SessionRole,
@@ -131,11 +132,15 @@ async def test_referenced_input_preserves_stream_metadata_in_routing_context(
         "data": {"extra": "metadata"},
     }
 
-    await app.handle_input("Do that", "input-1", InputSource.TYPED, reference)
+    await app.submit_referenced_input("Do that", ReplyReference(**reference))
+    envelope = await app.inputs.get_envelope()
+    assert envelope.text == "Do that"
+    assert envelope.reply_reference == reference
+    await app.handle_input(envelope.text, envelope.id, envelope.source, envelope.reply_reference)
 
     snapshot = app.master_router.route.await_args.args[1]  # type: ignore[union-attr]
     assert snapshot["reply_reference"] == reference
-    assert app.state.input_records["input-1"].reply_reference == reference
+    assert app.state.input_records[envelope.id].reply_reference == reference
 
 
 @pytest.mark.asyncio
@@ -491,6 +496,32 @@ async def test_actionable_voice_is_rendered_before_its_task_status(tmp_path: Pat
         "update the footer",
         f"queued {app.backlogs.for_project('project-0').load()[0].id}: Update footer",
     ]
+
+
+@pytest.mark.asyncio
+async def test_automatic_voice_submission_consumes_active_reply_reference(tmp_path: Path) -> None:
+    app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
+    reference = ReplyReference(
+        notification_id="note-1",
+        project="project-0",
+        message="Adjust this",
+        task_id="task-1",
+        worker_id="worker-1",
+        author="Ada",
+        context_id="task-1",
+        category="decision",
+        level="info",
+        created_at="2026-08-15T00:00:00+00:00",
+        data={"extra": "metadata"},
+    )
+    app.set_reply_reference(reference)
+    app._set_voice_draft("Do that", VoiceDraftStatus.PAUSED)
+
+    await app.submit_voice_draft()
+
+    envelope = await app.inputs.get_envelope()
+    assert envelope.reply_reference == reference.to_dict()
+    assert app.reply_reference is None
 
 
 @pytest.mark.asyncio
