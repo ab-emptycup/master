@@ -67,6 +67,14 @@ def safe_display_text(value: object, *, single_line: bool = False) -> str:
     return " ".join(text.split()) if single_line else text
 
 
+def _format_tokens(count: int) -> str:
+    if count >= 1_000_000:
+        return f"{count / 1_000_000:.1f}M"
+    if count >= 1000:
+        return f"{count / 1000:.1f}K"
+    return str(count)
+
+
 def lifecycle_style(value: str, fallback: str = "") -> str:
     token = safe_display_text(value, single_line=True).casefold().partition(" ")[0]
     fallback_token = safe_display_text(fallback, single_line=True).casefold().partition(" ")[0]
@@ -81,6 +89,7 @@ class TaskQueueView:
     activity: str
     feedback: tuple[tuple[str, str], ...] = ()
     workers: tuple[WorkerQueueView, ...] = ()
+    token_count: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -780,14 +789,15 @@ class MasterTUI(App[None]):
                 marker = "▶ " if selected else "  "
                 title_style = "bold reverse" if selected and log.has_focus else "bold"
                 activity = safe_display_text(task.activity, single_line=True)
-                log.write(
-                    Text.assemble(
-                        (marker, "bold #88c0d0" if selected else "#4c566a"),
-                        ("├─ ", "#4c566a"),
-                        (safe_display_text(task.title, single_line=True), title_style),
-                        (f"  {activity}", lifecycle_style(task.activity, task.state)),
-                    )
-                )
+                parts: list[tuple[str, str]] = [
+                    (marker, "bold #88c0d0" if selected else "#4c566a"),
+                    ("├─ ", "#4c566a"),
+                    (safe_display_text(task.title, single_line=True), title_style),
+                    (f"  {activity}", lifecycle_style(task.activity, task.state)),
+                ]
+                if task.token_count >= 1000:
+                    parts.append((f"  {_format_tokens(task.token_count)}", "#5f6b78"))
+                log.write(Text.assemble(*parts))
                 for feedback_status, feedback_text in task.feedback:
                     if feedback_status in {"manager", "worker"}:
                         continue
