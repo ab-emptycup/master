@@ -119,10 +119,7 @@ async def test_restart_prompt_is_concise_and_includes_choices_and_warning(tmp_pa
     request = app.state.restart_request
     assert request is not None and request.pending_input_id is not None
     prompt = app.state.pending_inputs[request.pending_input_id].prompt
-    assert prompt == (
-        "Source changed (core/restart.py): restart now (may interrupt model requests; waits for "
-        "repository checkpoint), restart when idle, or cancel."
-    )
+    assert prompt == "Source changed: Restart / Wait / Cancel?"
 
 
 @pytest.mark.asyncio

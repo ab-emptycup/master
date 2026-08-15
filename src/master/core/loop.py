@@ -1146,10 +1146,11 @@ class MasterApplication:
             )
             if route.task_id in self.state.active_tasks.get(route.project, []):
                 await self._preempt_task(route.project, route.task_id)
+            task_title = backlog.get(route.task_id).title
             await self.notifications.publish(
                 Notification(
                     route.project,
-                    f"manager accepted feedback for {route.task_id}",
+                    f"Feedback accepted: {task_title}",
                     NotificationLevel.DECISION,
                     category=NotificationCategory.DECISION,
                     task_id=route.task_id,
@@ -2514,8 +2515,8 @@ class MasterApplication:
             Notification(
                 gate.current_task_ref.project,
                 f"Released repository gate for {gate.root_path}: {reason}.",
-                NotificationLevel.DECISION,
-                category=NotificationCategory.DECISION,
+                NotificationLevel.INFO,
+                category=NotificationCategory.REPOSITORY_STATE,
                 pending_id=pending.id if pending else None,
             )
         )
@@ -3016,7 +3017,7 @@ class MasterApplication:
         await self.notifications.publish(
             Notification(
                 project,
-                f"manager accepted feedback for {task_id}",
+                f"Feedback accepted: {task.title}",
                 NotificationLevel.DECISION,
                 category=NotificationCategory.DECISION,
                 task_id=task_id,
@@ -3772,12 +3773,8 @@ class MasterApplication:
             await asyncio.sleep(0.1)
 
     def _restart_prompt(self, request: RestartRequest) -> str:
-        paths = ", ".join(request.changed_paths)
-        error = f" Previous replacement failed: {request.error}." if request.error else ""
-        return (
-            f"Source changed ({paths}): restart now (may interrupt model requests; waits for "
-            f"repository checkpoint), restart when idle, or cancel.{error}"
-        )
+        error = f" (previous attempt failed: {request.error})" if request.error else ""
+        return f"Source changed: Restart / Wait / Cancel?{error}"
 
     async def _publish_restart_prompt(self, request: RestartRequest) -> None:
         if request.pending_input_id is None:
@@ -3797,17 +3794,17 @@ class MasterApplication:
                 options=(
                     {
                         "key": "restart now",
-                        "label": "Restart now",
+                        "label": "Restart",
                         "aliases": "now,restart",
                     },
                     {
                         "key": "restart when idle",
-                        "label": "Restart when idle",
-                        "aliases": "when idle,idle",
+                        "label": "Wait",
+                        "aliases": "when idle,idle,wait",
                     },
                     {
                         "key": "cancel",
-                        "label": "Cancel this restart",
+                        "label": "Cancel",
                         "aliases": "cancel restart",
                     },
                 ),

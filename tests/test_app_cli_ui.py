@@ -557,7 +557,7 @@ async def test_voice_feedback_fragments_are_coalesced_before_replanning(
     accepted = [
         item
         for item in app.notifications.history
-        if item.message == f"manager accepted feedback for {task.id}"
+        if item.message == f"Feedback accepted: {task.title}"
     ]
     assert len(accepted) == 1
 
@@ -1344,7 +1344,7 @@ async def test_feedback_attaches_to_exact_router_target(tmp_path: Path) -> None:
     assert feedback[0].text == "instead show worker status inline"
     assert feedback[0].status is FeedbackStatus.MANAGER
     assert any(
-        "manager accepted feedback" in item.message for item in app.notifications.history
+        "Feedback accepted:" in item.message for item in app.notifications.history
     )
 
 

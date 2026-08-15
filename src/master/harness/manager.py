@@ -1195,7 +1195,7 @@ class ProjectManager:
             )
             response = await self._send_manager(
                 "User input routed to this project. Act autonomously. Respond with only JSON using "
-                '{"notification":"1-2 sentences","needs_input":false,"target_task_id":null,'
+                '{"notification":"under 10 words","needs_input":false,"target_task_id":null,'
                 '"discovered_tasks":[]}. Set target_task_id when this input is feedback for one of '
                 "the candidate tasks. Ask a concise question only when the target is genuinely "
                 "ambiguous. Put every actionable implementation request in discovered_tasks, "
@@ -2501,7 +2501,7 @@ Worker results:
 {json.dumps(result_data, indent=2)}
 
 Respond with only JSON:
-{{"approved":true,"findings":"","notification":"1-2 sentence compressed outcome"}}
+{{"approved":true,"findings":"","notification":"under 10 words"}}
 Set approved=false and include actionable findings when revision is required.
 """
 
@@ -2523,7 +2523,7 @@ Approved branches:
 {json.dumps(branches, indent=2)}
 
 Respond with only JSON:
-{{"completed":true,"needs_input":false,"notification":"1-2 sentence compressed outcome"}}
+{{"completed":true,"needs_input":false,"notification":"under 10 words"}}
 Set completed=false when integration or verification fails.
 """
 
