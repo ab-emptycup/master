@@ -100,19 +100,16 @@ ROUTE_EFFECT_TAG = "master-route-effect"
 
 
 def review_tool_policy(roots: tuple[Path, ...]) -> PermissionPolicy:
-    paths: dict[str, str] = {"*": "deny"}
     external: dict[str, str] = {"*": "deny"}
     for root in dict.fromkeys(path.resolve() for path in roots):
-        paths[str(root)] = "allow"
-        paths[f"{root}/**"] = "allow"
         external[str(root)] = "allow"
         external[f"{root}/**"] = "allow"
     return {
         "*": "deny",
-        "read": paths,
-        "glob": paths,
-        "grep": paths,
-        "bash": paths,
+        "read": "allow",
+        "glob": "allow",
+        "grep": "allow",
+        "bash": "allow",
         "edit": "deny",
         "write": "deny",
         "external_directory": external,

@@ -574,7 +574,8 @@ async def test_project_manager_uses_independent_reviewer_and_integrator(tmp_path
         )
         assert isinstance(policy, dict)
         assert policy["*"] == "deny"
-        assert isinstance(policy["bash"], dict)
+        assert policy["bash"] == "allow"
+        assert policy["read"] == "allow"
         assert policy["edit"] == "deny"
         assert policy["write"] == "deny"
 
