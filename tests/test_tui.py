@@ -8,6 +8,7 @@ from textual.widgets import RichLog, Static
 from master.core.models import Notification, NotificationLevel, VoiceDraft, VoiceDraftStatus
 from master.core.queue import NotificationBus
 from master.ui.tui import (
+    TASK_STATUS_PRESENTATIONS,
     AdaptiveComposer,
     ManagerQueueView,
     MasterTUI,
@@ -637,10 +638,14 @@ async def test_tui_renders_explicit_canonical_status_for_each_task_state(tmp_pat
         rendered = "\n".join(line.text for line in tui.query_one("#task-queues", RichLog).lines)
 
         assert "Working task  working  workers 1/1" in rendered
-        assert "Planning task  planning  planning" in rendered
-        assert "Queued task  queued  queued" in rendered
-        assert "Done task  done  completed" in rendered
-        assert "Failed task  failed  failed" in rendered
+        assert "Planning task  planning" in rendered
+        assert "planning  planning" not in rendered
+        assert "Queued task  queued" in rendered
+        assert "queued  queued" not in rendered
+        assert "Done task  done" in rendered
+        assert "done  completed" not in rendered
+        assert "Failed task  failed" in rendered
+        assert "failed  failed" not in rendered
 
 
 @pytest.mark.asyncio
@@ -777,7 +782,12 @@ async def test_tui_preserves_status_for_tasks_without_active_workers(
         rendered = "\n".join(line.text for line in tui.query_one("#task-queues", RichLog).lines)
 
         label = "working" if state == "started" else state
-        assert f"No active worker  {label}  {activity}" in rendered
+        activity_token = activity.casefold().partition(" ")[0]
+        if activity_token in TASK_STATUS_PRESENTATIONS:
+            assert f"No active worker  {label}" in rendered
+            assert f"{label}  {activity}" not in rendered
+        else:
+            assert f"No active worker  {label}  {activity}" in rendered
 
 
 @pytest.mark.asyncio

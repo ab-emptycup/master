@@ -802,17 +802,22 @@ class MasterTUI(App[None]):
                     selected_line = len(log.lines)
                 marker = "▶ " if selected else "  "
                 title_style = "bold reverse" if selected and log.has_focus else "bold"
-                log.write(
-                    Text.assemble(
-                        (marker, "bold #88c0d0" if selected else "#4c566a"),
-                        ("├─ ", "#4c566a"),
-                        (safe_display_text(task.title, single_line=True), title_style),
-                        (f"  {status}", state_style),
-                        (
-                            f"  {safe_display_text(task.activity, single_line=True)}",
-                            lifecycle_style(task.activity, task.state),
-                        ),
-                    )
+                activity_token = safe_display_text(
+                    task.activity, single_line=True
+                ).casefold().partition(" ")[0]
+                activity_redundant = activity_token in TASK_STATUS_PRESENTATIONS
+                parts: list[tuple[str, str]] = [
+                    (marker, "bold #88c0d0" if selected else "#4c566a"),
+                    ("├─ ", "#4c566a"),
+                    (safe_display_text(task.title, single_line=True), title_style),
+                    (f"  {status}", state_style),
+                ]
+                if not activity_redundant:
+                    parts.append((
+                        f"  {safe_display_text(task.activity, single_line=True)}",
+                        lifecycle_style(task.activity, task.state),
+                    ))
+                log.write(Text.assemble(*parts)
                 )
                 for feedback_status, feedback_text in task.feedback:
                     if feedback_status in {"manager", "worker"}:
