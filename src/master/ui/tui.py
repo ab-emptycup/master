@@ -416,6 +416,11 @@ class MasterTUI(App[None]):
             notification, self._task_title, self.show_task_updates()
         )
         if rendered is not None:
+            stream.auto_scroll = (
+                stream.is_vertical_scroll_end
+                if self._stream_position_restored
+                else self.stream_at_end
+            )
             stream.write(rendered)
 
     def _restore_stream_position(self) -> None:

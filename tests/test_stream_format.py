@@ -428,6 +428,43 @@ async def test_tui_restores_history_once_in_order_and_restores_scroll_position(
     assert saved[-1] == (5.0, False)
 
 
+@pytest.mark.asyncio
+async def test_tui_stream_follows_new_entries_only_while_at_bottom(tmp_path: Path) -> None:
+    notifications = NotificationBus(tmp_path / "notifications.jsonl")
+    for index in range(40):
+        await notifications.publish(Notification("master", f"message {index}", id=f"id-{index}"))
+
+    async def ignore(_: object) -> None:
+        pass
+
+    tui = MasterTUI(notifications, ignore, ignore, lambda: False, lambda: None)
+    async with tui.run_test(size=(80, 16)) as pilot:
+        stream = tui.query_one("#stream", RichLog)
+        await pilot.pause(0.6)
+
+        tui._write_notification(stream, Notification("master", "while pinned"))
+        await pilot.pause()
+        assert stream.is_vertical_scroll_end
+
+        stream.scroll_to(y=5.0, animate=False, force=True)
+        await pilot.pause()
+        position = stream.scroll_y
+        assert not stream.is_vertical_scroll_end
+        notification = Notification("master", "while reading history")
+        tui._write_notification(stream, notification)
+        assert not stream.auto_scroll
+        await pilot.pause()
+        assert stream.scroll_y == position
+        assert not stream.auto_scroll
+
+        stream.scroll_end(animate=False, force=True)
+        await pilot.pause()
+        tui._write_notification(stream, Notification("master", "pinned again"))
+        await pilot.pause()
+        assert stream.is_vertical_scroll_end
+        assert stream.auto_scroll
+
+
 @pytest.mark.parametrize(
     ("status", "style"),
     [
