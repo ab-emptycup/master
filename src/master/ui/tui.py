@@ -41,13 +41,25 @@ NOTIFICATION_STYLES = {
 LIFECYCLE_STYLES = {
     "active": "bold #88c0d0",
     "started": "bold #88c0d0",
-    "planning": "bold #88c0d0",
+    "working": "bold #88c0d0",
+    "planning": "bold #d08770",
     "workers": "bold #88c0d0",
     "reviewing": "bold #88c0d0",
     "queued": "bold #ebcb8b",
     "waiting": "bold #ebcb8b",
     "done": "bold #a3be8c",
+    "completed": "bold #a3be8c",
     "failed": "bold #bf616a",
+}
+
+TASK_STATUS_PRESENTATIONS = {
+    "working": ("working", LIFECYCLE_STYLES["working"]),
+    "started": ("working", LIFECYCLE_STYLES["started"]),
+    "done": ("done", LIFECYCLE_STYLES["done"]),
+    "completed": ("done", LIFECYCLE_STYLES["completed"]),
+    "failed": ("failed", LIFECYCLE_STYLES["failed"]),
+    "planning": ("planning", LIFECYCLE_STYLES["planning"]),
+    "queued": ("queued", LIFECYCLE_STYLES["queued"]),
 }
 
 
@@ -61,6 +73,17 @@ def lifecycle_style(value: str, fallback: str = "") -> str:
     token = safe_display_text(value, single_line=True).casefold().partition(" ")[0]
     fallback_token = safe_display_text(fallback, single_line=True).casefold().partition(" ")[0]
     return LIFECYCLE_STYLES.get(token, LIFECYCLE_STYLES.get(fallback_token, "#7b8794"))
+
+
+def task_status_presentation(state: str, activity: str = "") -> tuple[str, str]:
+    state_token = safe_display_text(state, single_line=True).casefold().partition(" ")[0]
+    activity_token = safe_display_text(activity, single_line=True).casefold().partition(" ")[0]
+    if activity_token == "planning" and state_token == "queued":
+        state_token = activity_token
+    return TASK_STATUS_PRESENTATIONS.get(
+        state_token,
+        (state_token or "unknown", lifecycle_style(state_token)),
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -628,8 +651,7 @@ class MasterTUI(App[None]):
                 log.write(Text("  └─ queue empty", style="#5f6b78"))
                 continue
             for task in manager.tasks:
-                status = task.activity
-                state_style = lifecycle_style(status, task.state)
+                status, state_style = task_status_presentation(task.state, task.activity)
                 selected = (manager.project, task.id) == self._selected_task
                 if selected:
                     selected_line = len(log.lines)
@@ -640,7 +662,11 @@ class MasterTUI(App[None]):
                         (marker, "bold #88c0d0" if selected else "#4c566a"),
                         ("├─ ", "#4c566a"),
                         (safe_display_text(task.title, single_line=True), title_style),
-                        (f"  {safe_display_text(status, single_line=True)}", state_style),
+                        (f"  {status}", state_style),
+                        (
+                            f"  {safe_display_text(task.activity, single_line=True)}",
+                            lifecycle_style(task.activity, task.state),
+                        ),
                     )
                 )
                 for feedback_status, feedback_text in task.feedback:

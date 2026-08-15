@@ -15,6 +15,7 @@ from master.ui.tui import (
     TaskQueueView,
     WorkerQueueView,
     safe_display_text,
+    task_status_presentation,
 )
 
 
@@ -28,6 +29,25 @@ def test_safe_display_text_removes_terminal_hyperlinks() -> None:
     linked = "\x1b]8;;https://example.test\x07visible\x1b]8;;\x07"
 
     assert safe_display_text(linked) == "visible"
+
+
+@pytest.mark.parametrize(
+    ("state", "activity", "label", "style"),
+    [
+        ("working", "", "working", "bold #88c0d0"),
+        ("started", "waiting", "working", "bold #88c0d0"),
+        ("done", "", "done", "bold #a3be8c"),
+        ("completed", "", "done", "bold #a3be8c"),
+        ("failed", "", "failed", "bold #bf616a"),
+        ("planning", "", "planning", "bold #d08770"),
+        ("queued", "planning", "planning", "bold #d08770"),
+        ("queued", "", "queued", "bold #ebcb8b"),
+    ],
+)
+def test_task_status_presentation_normalizes_labels_and_colors(
+    state: str, activity: str, label: str, style: str
+) -> None:
+    assert task_status_presentation(state, activity) == (label, style)
 
 
 def queue(project: str, *states: str) -> ManagerQueueView:
@@ -434,13 +454,51 @@ async def test_tui_excludes_acknowledged_and_forwarded_feedback_from_task_queue(
     async with tui.run_test(size=(100, 30)):
         rendered = "\n".join(line.text for line in tui.query_one("#task-queues", RichLog).lines)
 
-        assert "Improve the task queue  manager working" in rendered
+        assert "Improve the task queue  working  manager working" in rendered
         assert "Keep this visible" in rendered
         assert "feedback received" in rendered
         assert "Hide this acknowledgement" not in rendered
         assert "manager acknowledged" not in rendered
         assert "Hide this worker message" not in rendered
         assert "sent to worker" not in rendered
+
+
+@pytest.mark.asyncio
+async def test_tui_renders_explicit_canonical_status_for_each_task_state(tmp_path: Path) -> None:
+    notifications = NotificationBus(tmp_path / "notifications.jsonl")
+
+    async def ignore(_: object) -> None:
+        pass
+
+    queues = (
+        ManagerQueueView(
+            "alpha",
+            "idle",
+            (
+                TaskQueueView("working", "Working task", "started", "workers 1/1"),
+                TaskQueueView("planning", "Planning task", "queued", "planning"),
+                TaskQueueView("queued", "Queued task", "queued", "queued"),
+            ),
+        ),
+        ManagerQueueView(
+            "beta",
+            "idle",
+            (
+                TaskQueueView("done", "Done task", "completed", "completed"),
+                TaskQueueView("failed", "Failed task", "failed", "failed"),
+            ),
+        ),
+    )
+    tui = MasterTUI(notifications, ignore, ignore, lambda: False, lambda: None, lambda: queues)
+
+    async with tui.run_test(size=(100, 30)):
+        rendered = "\n".join(line.text for line in tui.query_one("#task-queues", RichLog).lines)
+
+        assert "Working task  working  workers 1/1" in rendered
+        assert "Planning task  planning  planning" in rendered
+        assert "Queued task  queued  queued" in rendered
+        assert "Done task  done  completed" in rendered
+        assert "Failed task  failed  failed" in rendered
 
 
 @pytest.mark.asyncio
@@ -471,14 +529,14 @@ async def test_tui_hides_active_worker_detail_and_preserves_task_activity(
 
     async with tui.run_test(size=(100, 30)):
         rendered = "\n".join(line.text for line in tui.query_one("#task-queues", RichLog).lines)
-        assert "Inspect progress  workers 1/1" in rendered
+        assert "Inspect progress  working  workers 1/1" in rendered
         assert "busy" not in rendered
         assert "worker:1" not in rendered
 
         worker_status.update(state="idle", stale=True)
         tui._sync_manager_queues()
         rendered = "\n".join(line.text for line in tui.query_one("#task-queues", RichLog).lines)
-        assert "Inspect progress  workers 1/1" in rendered
+        assert "Inspect progress  working  workers 1/1" in rendered
         assert "idle stale" not in rendered
 
 
@@ -576,7 +634,8 @@ async def test_tui_preserves_status_for_tasks_without_active_workers(
     async with tui.run_test(size=(100, 30)):
         rendered = "\n".join(line.text for line in tui.query_one("#task-queues", RichLog).lines)
 
-        assert f"No active worker  {activity}" in rendered
+        label = "working" if state == "started" else state
+        assert f"No active worker  {label}  {activity}" in rendered
 
 
 @pytest.mark.asyncio
