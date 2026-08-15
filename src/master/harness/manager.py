@@ -2332,7 +2332,17 @@ class ProjectManager:
             self._set_activity(task.id, "waiting")
         else:
             self._retain_task_artifacts(task.id)
-            self._remove_failed_task(task.id, backlog)
+            current = None
+            with suppress(KeyError):
+                current = backlog.get(task.id)
+            if current is not None and current.source is TaskSource.USER:
+                if current.state is TaskState.STARTED:
+                    backlog.transition(task.id, TaskState.QUEUED)
+                self.registry.state.remove_active_task(self.project.name, task.id)
+                self.registry.state.remove_waiting_task(self.project.name, task.id)
+                self._remove_activity(task.id)
+            else:
+                self._remove_failed_task(task.id, backlog)
         self.registry.persist()
         level = (
             NotificationLevel.SUCCESS
@@ -2384,7 +2394,6 @@ class ProjectManager:
                 current = backlog.transition(task_id, TaskState.STARTED)
             if current.state is TaskState.STARTED:
                 backlog.transition(task_id, TaskState.FAILED)
-        backlog.remove_failed()
         self.registry.state.remove_active_task(self.project.name, task_id)
         self.registry.state.remove_waiting_task(self.project.name, task_id)
         self.registry.state.remove_planning_record(self.project.name, task_id)

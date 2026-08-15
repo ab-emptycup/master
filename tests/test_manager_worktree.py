@@ -610,7 +610,7 @@ async def test_project_manager_removes_failed_tasks(
     await manager.execute(task, backlog)
     await manager.await_reviews()
 
-    assert backlog.load() == []
+    assert backlog.get(task.id).state is TaskState.FAILED
     assert registry.state.active_tasks == {}
     assert registry.state.waiting_tasks == {}
     assert any(failure_message in item.message for item in notifications.history)
