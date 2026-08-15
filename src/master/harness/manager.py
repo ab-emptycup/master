@@ -657,13 +657,48 @@ class ProjectManager:
         await self._prune_unrecoverable_worker_records()
 
     async def review_terminal_retained_artifacts(self, backlog: Backlog) -> None:
+        normalized = 0
+        for artifact in self.registry.state.worker_artifacts.values():
+            if (
+                artifact.project == self.project.name
+                and artifact.status is WorkerArtifactStatus.AWAITING_REVIEW
+            ):
+                try:
+                    task = backlog.get(artifact.task_id)
+                except KeyError:
+                    task = None
+                if task is None or task.state not in {TaskState.QUEUED, TaskState.STARTED}:
+                    artifact.status = WorkerArtifactStatus.RETAINED
+                    artifact.error = "task ended before review"
+                    artifact.updated_at = now_iso()
+                    normalized += 1
+        self.registry.persist()
+        if normalized:
+            await self.notifications.publish(
+                Notification(
+                    self.project.name,
+                    f"normalized {normalized} orphaned awaiting-review artifact"
+                    f"{'s' if normalized != 1 else ''}",
+                    NotificationLevel.DECISION,
+                    category=NotificationCategory.RECOVERY,
+                )
+            )
         task_ids = {
             artifact.task_id
             for artifact in self.registry.state.worker_artifacts.values()
             if artifact.project == self.project.name
-            and artifact.status
-            in {WorkerArtifactStatus.RETAINED, WorkerArtifactStatus.AWAITING_REVIEW}
+            and artifact.status is WorkerArtifactStatus.RETAINED
         }
+        if task_ids:
+            await self.notifications.publish(
+                Notification(
+                    self.project.name,
+                    f"reviewing {len(task_ids)} retained worker branch"
+                    f"{'es' if len(task_ids) != 1 else ''}",
+                    NotificationLevel.ACTIVE,
+                    category=NotificationCategory.RECOVERY,
+                )
+            )
         for task_id in sorted(task_ids):
             try:
                 task = backlog.get(task_id)
