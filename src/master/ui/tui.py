@@ -11,9 +11,15 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.message import Message
-from textual.widgets import Footer, RichLog, Static, TextArea
+from textual.widgets import Button, Footer, RichLog, Static, TextArea
 
-from master.core.models import InputSource, Notification, NotificationLevel, VoiceDraft
+from master.core.models import (
+    InputSource,
+    Notification,
+    NotificationLevel,
+    ReplyReference,
+    VoiceDraft,
+)
 from master.core.queue import NotificationBus
 from master.ui.stream import present_notification
 
@@ -23,6 +29,7 @@ VoiceDraftGetter = Callable[[], VoiceDraft | None]
 UpdateVoiceDraft = Callable[[str], None]
 SubmitVoiceDraft = Callable[[str], Awaitable[None]]
 CancelVoiceDraft = Callable[[], Awaitable[None]]
+SubmitReferencedInput = Callable[[str, ReplyReference], Awaitable[bool]]
 
 ANSI_SEQUENCE = re.compile(r"\x1b(?:\][^\x07]*(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~]|[@-_])")
 CONTROL_CHARACTER = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
@@ -140,6 +147,22 @@ class AdaptiveComposer(TextArea):
         )
 
     async def _on_key(self, event: events.Key) -> None:
+        if event.key in {"up", "down"} and (not self.text or self.app.voice_draft() is not None):
+            event.stop()
+            event.prevent_default()
+            assert isinstance(self.app, MasterTUI)
+            self.app.move_stream_selection(-1 if event.key == "up" else 1)
+            return
+        if (
+            event.key == "right"
+            and not self.selected_text
+            and self.cursor_location == self.document.end
+        ):
+            assert isinstance(self.app, MasterTUI)
+            if self.app.attach_selected_stream_message():
+                event.stop()
+                event.prevent_default()
+                return
         if event.key == "enter":
             event.stop()
             event.prevent_default()
@@ -237,6 +260,28 @@ class MasterTUI(App[None]):
         border-left: thick $warning;
     }
 
+    #reply-reference {
+        display: none;
+        height: auto;
+        margin: 0;
+        padding: 0 1;
+        border-left: thick $primary;
+        color: $text-muted;
+    }
+
+    #reply-reference-text {
+        width: 1fr;
+    }
+
+    #remove-reference {
+        min-width: 8;
+        height: 1;
+        padding: 0 1;
+        border: none;
+        background: $background;
+        color: $text-muted;
+    }
+
     #task-queues {
         height: 2fr;
         overflow-x: hidden;
@@ -290,6 +335,7 @@ class MasterTUI(App[None]):
         submit_voice_draft: SubmitVoiceDraft | None = None,
         cancel_voice_draft: CancelVoiceDraft | None = None,
         show_task_updates: Callable[[], bool] | None = None,
+        submit_referenced_input: SubmitReferencedInput | None = None,
     ) -> None:
         super().__init__()
         self.notifications = notifications
@@ -306,6 +352,7 @@ class MasterTUI(App[None]):
         self.submit_voice_draft = submit_voice_draft
         self.cancel_voice_draft = cancel_voice_draft
         self.show_task_updates = show_task_updates or (lambda: False)
+        self.submit_referenced_input = submit_referenced_input
         self._notification_task: asyncio.Task[None] | None = None
         self._queue_snapshot: tuple[ManagerQueueView, ...] | None = None
         self._rendered_ids: set[str] = set()
@@ -316,6 +363,9 @@ class MasterTUI(App[None]):
         self._displayed_voice_draft: str | None = None
         self._queue_entries: tuple[tuple[str, TaskQueueView], ...] = ()
         self._selected_task: tuple[str, str] | None = None
+        self._stream_entries: list[Notification] = []
+        self._selected_stream_id: str | None = None
+        self._reply_reference: ReplyReference | None = None
 
     def compose(self) -> ComposeResult:
         with Horizontal(id="workspace"):
@@ -323,6 +373,9 @@ class MasterTUI(App[None]):
                 yield Static("STREAM", classes="section-heading")
                 yield RichLog(id="stream", wrap=True, highlight=False, markup=False)
                 yield Static(id="pending")
+                with Horizontal(id="reply-reference"):
+                    yield Static(id="reply-reference-text")
+                    yield Button("Remove", id="remove-reference", compact=True)
                 yield AdaptiveComposer(
                     placeholder="Give master a task, feedback, or answer...", id="task-input"
                 )
@@ -335,8 +388,7 @@ class MasterTUI(App[None]):
         stream = self.query_one("#stream", RichLog)
         self._stream = stream
         stream.auto_scroll = self.stream_at_end
-        for notification in self.notifications.history:
-            self._write_notification(stream, notification)
+        self._render_stream()
         self._notification_task = asyncio.create_task(self._notification_loop())
         self.set_interval(0.5, self._sync_status)
         self._sync_status()
@@ -354,16 +406,33 @@ class MasterTUI(App[None]):
         text = event.value.strip()
         if not text:
             return
-        event.text_area.clear()
+        reference = self._reply_reference
         if self.voice_draft() is not None and self.submit_voice_draft is not None:
-            await self.submit_voice_draft(text)
+            if reference is None:
+                await self.submit_voice_draft(text)
+            else:
+                await self.submit_voice_draft(text, reference)  # type: ignore[call-arg]
+                self.clear_reply_reference()
+            event.text_area.clear()
             self._displayed_voice_draft = None
             return
         await self.notifications.publish(
-            Notification("master", text, input_source=InputSource.TYPED)
+            Notification(
+                "master",
+                text,
+                input_source=InputSource.TYPED,
+                data={"reply_reference": reference.to_dict()} if reference else {},
+            )
         )
         self._persist_stream_position()
-        await self.submit_input(text)
+        submitted = (
+            await self.submit_referenced_input(text, reference)
+            if reference is not None and self.submit_referenced_input is not None
+            else await self.submit_input(text)
+        )
+        if reference is None or submitted is not False:
+            event.text_area.clear()
+            self.clear_reply_reference()
         self._sync_stream_history()
 
     async def on_text_area_changed(self, event: TextArea.Changed) -> None:
@@ -408,6 +477,39 @@ class MasterTUI(App[None]):
         self.query_one("#task-input", AdaptiveComposer).clear()
         self._displayed_voice_draft = None
 
+    async def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "remove-reference":
+            self.clear_reply_reference()
+
+    def move_stream_selection(self, offset: int) -> None:
+        if not self._stream_entries:
+            return
+        ids = [notification.id for notification in self._stream_entries]
+        try:
+            index = ids.index(self._selected_stream_id)
+        except ValueError:
+            index = len(ids) if offset < 0 else -1
+        target = max(0, min(len(ids) - 1, index + offset))
+        if self._selected_stream_id != ids[target]:
+            self._selected_stream_id = ids[target]
+            self._render_stream()
+
+    def attach_selected_stream_message(self) -> bool:
+        notification = next(
+            (item for item in self._stream_entries if item.id == self._selected_stream_id), None
+        )
+        if notification is None:
+            return False
+        self._reply_reference = ReplyReference.from_notification(notification)
+        self._sync_reply_reference()
+        return True
+
+    def clear_reply_reference(self) -> None:
+        if self._reply_reference is None:
+            return
+        self._reply_reference = None
+        self._sync_reply_reference()
+
     async def _notification_loop(self) -> None:
         while True:
             batch = await self.notifications.next_batch(0.05)
@@ -431,7 +533,36 @@ class MasterTUI(App[None]):
                 if self._stream_position_restored
                 else self.stream_at_end
             )
-            stream.write(rendered)
+            self._stream_entries.append(notification)
+            stream.write(self._selected_notification_text(notification, rendered))
+
+    def _render_stream(self) -> None:
+        stream = self.query_one("#stream", RichLog)
+        self._rendered_ids.clear()
+        self._stream_entries.clear()
+        stream.clear()
+        for notification in self.notifications.history:
+            self._write_notification(stream, notification)
+
+    def _selected_notification_text(self, notification: Notification, rendered: Text) -> Text:
+        if notification.id != self._selected_stream_id:
+            return rendered
+        selected = Text.assemble(("▶ ", "bold #88c0d0"), rendered)
+        selected.stylize("reverse", 2, len(selected))
+        return selected
+
+    def _sync_reply_reference(self) -> None:
+        container = self.query_one("#reply-reference", Horizontal)
+        text = self.query_one("#reply-reference-text", Static)
+        if self._reply_reference is None:
+            container.display = False
+            text.update("")
+            return
+        reference = self._reply_reference
+        label = reference.author or reference.worker_id or reference.project
+        preview = safe_display_text(reference.message, single_line=True)
+        text.update(f"Replying to {label}: {preview}  ")
+        container.display = True
 
     def _restore_stream_position(self) -> None:
         stream = self.query_one("#stream", RichLog)
@@ -472,8 +603,9 @@ class MasterTUI(App[None]):
             return
         self._history_revision = self.notifications.history_revision
         self._rendered_ids.clear()
+        self._selected_stream_id = None
+        self._render_stream()
         stream = self.query_one("#stream", RichLog)
-        stream.clear()
         stream.auto_scroll = True
         stream.scroll_end(animate=False, force=True)
         self._persist_stream_position()

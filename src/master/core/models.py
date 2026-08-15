@@ -436,6 +436,40 @@ class Notification:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class ReplyReference:
+    notification_id: str
+    project: str
+    message: str
+    task_id: str | None
+    worker_id: str | None
+    author: str | None
+    context_id: str | None
+    category: str
+    level: str
+    created_at: str
+    data: dict[str, Any]
+
+    @classmethod
+    def from_notification(cls, notification: Notification) -> ReplyReference:
+        return cls(
+            notification_id=notification.id,
+            project=notification.project,
+            message=notification.message,
+            task_id=notification.task_id,
+            worker_id=notification.worker_id,
+            author=_optional_string(notification.data.get("author")),
+            context_id=notification.context_id,
+            category=notification.category.value,
+            level=notification.level.value,
+            created_at=notification.created_at,
+            data=dict(notification.data),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
 @dataclass(slots=True)
 class PendingInput:
     id: str
@@ -573,6 +607,7 @@ class InputRecord:
     error_kind: str | None = None
     error: str | None = None
     retry_at: str | None = None
+    reply_reference: dict[str, Any] | None = None
     created_at: str = field(default_factory=now_iso)
     updated_at: str = field(default_factory=now_iso)
 
@@ -599,6 +634,11 @@ class InputRecord:
             error_kind=_optional_string(data.get("error_kind")),
             error=_optional_string(data.get("error")),
             retry_at=_optional_string(data.get("retry_at")),
+            reply_reference=(
+                _string_dict(data["reply_reference"])
+                if isinstance(data.get("reply_reference"), dict)
+                else None
+            ),
             created_at=str(data.get("created_at", now_iso())),
             updated_at=str(data.get("updated_at", now_iso())),
         )

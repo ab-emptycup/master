@@ -215,6 +215,130 @@ async def test_tui_submits_interrupts_and_toggles_voice_with_vv(tmp_path: Path) 
 
 
 @pytest.mark.asyncio
+async def test_stream_selection_attaches_and_removes_reply_reference(tmp_path: Path) -> None:
+    notifications = NotificationBus(tmp_path / "notifications.jsonl")
+    await notifications.publish(
+        Notification("alpha", "First", id="first", task_id="task-1", category="decision")
+    )
+    await notifications.publish(
+        Notification(
+            "beta",
+            "Second",
+            id="second",
+            worker_id="worker-2",
+            data={"author": "Ada"},
+            category="decision",
+        )
+    )
+    submitted: list[tuple[str, object]] = []
+
+    async def ignore(_: bool) -> None:
+        pass
+
+    async def submit_reference(text: str, reference: object) -> bool:
+        submitted.append((text, reference))
+        return True
+
+    tui = MasterTUI(
+        notifications,
+        lambda _: None,
+        ignore,
+        lambda: False,
+        lambda: None,
+        submit_referenced_input=submit_reference,  # type: ignore[arg-type]
+    )
+    async with tui.run_test(size=(100, 30)) as pilot:
+        composer = tui.query_one("#task-input", AdaptiveComposer)
+        await pilot.press("up", "up", "up", "down")
+        assert tui._selected_stream_id == "second"
+        assert tui.query_one("#stream", RichLog).lines[-1].text.startswith("▶ Second")
+
+        await pilot.press("right")
+        reference_text = tui.query_one("#reply-reference-text", Static)
+        assert "Replying to Ada: Second" in str(reference_text.render())
+
+        composer.load_text("Please revise it")
+        await pilot.press("enter")
+        assert submitted[0][0] == "Please revise it"
+        assert submitted[0][1].project == "beta"
+        assert tui.query_one("#reply-reference").display is False
+
+        await pilot.press("right")
+        assert tui.query_one("#reply-reference").display is True
+        await pilot.click("#remove-reference")
+        assert tui.query_one("#reply-reference").display is False
+
+
+@pytest.mark.asyncio
+async def test_stream_reference_keeps_composer_editing_and_survives_failed_submit(
+    tmp_path: Path,
+) -> None:
+    notifications = NotificationBus(tmp_path / "notifications.jsonl")
+    await notifications.publish(
+        Notification("alpha", "Reference", id="reference", category="decision")
+    )
+
+    async def ignore(_: bool) -> None:
+        pass
+
+    async def fail(_: str, __: object) -> bool:
+        return False
+
+    tui = MasterTUI(
+        notifications,
+        lambda _: None,
+        ignore,
+        lambda: False,
+        lambda: None,
+        submit_referenced_input=fail,  # type: ignore[arg-type]
+    )
+    async with tui.run_test(size=(100, 30)) as pilot:
+        composer = tui.query_one("#task-input", AdaptiveComposer)
+        composer.load_text("edit")
+        composer.cursor_location = (0, 0)
+        await pilot.press("right")
+        assert composer.cursor_location == (0, 1)
+        composer.clear()
+        await pilot.press("up", "right")
+        composer.load_text("Reply")
+        await pilot.press("enter")
+        assert composer.text == "Reply"
+        assert tui.query_one("#reply-reference").display is True
+
+
+@pytest.mark.asyncio
+async def test_stream_reference_is_consumed_by_voice_submission(tmp_path: Path) -> None:
+    notifications = NotificationBus(tmp_path / "notifications.jsonl")
+    await notifications.publish(
+        Notification("alpha", "Voice target", id="voice-target", category="decision")
+    )
+    draft = {"value": VoiceDraft("Voice reply", VoiceDraftStatus.PAUSED)}
+    submitted: list[tuple[str, object]] = []
+
+    async def ignore(_: object) -> None:
+        pass
+
+    async def submit_voice(text: str, reference: object) -> None:
+        submitted.append((text, reference))
+        draft["value"] = None
+
+    tui = MasterTUI(
+        notifications,
+        ignore,
+        ignore,
+        lambda: True,
+        lambda: None,
+        voice_draft=lambda: draft["value"],
+        submit_voice_draft=submit_voice,  # type: ignore[arg-type]
+    )
+    async with tui.run_test(size=(100, 30)) as pilot:
+        await pilot.press("up", "right", "enter")
+        assert submitted[0][0] == "Voice reply"
+        assert submitted[0][1].notification_id == "voice-target"
+        assert tui.query_one("#reply-reference").display is False
+
+
+@pytest.mark.asyncio
 async def test_adaptive_composer_wraps_grows_and_caps_at_ten_rows(tmp_path: Path) -> None:
     notifications = NotificationBus(tmp_path / "notifications.jsonl")
 

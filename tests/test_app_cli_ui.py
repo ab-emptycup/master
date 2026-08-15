@@ -112,6 +112,33 @@ async def test_router_failure_does_not_queue_from_keywords(tmp_path: Path) -> No
 
 
 @pytest.mark.asyncio
+async def test_referenced_input_preserves_stream_metadata_in_routing_context(
+    tmp_path: Path,
+) -> None:
+    app = MasterApplication(MasterConfig.load(config_file(tmp_path)))
+    route_task(app, "Referenced task")
+    reference = {
+        "notification_id": "note-1",
+        "project": "alpha",
+        "message": "Please adjust this",
+        "task_id": "task-1",
+        "worker_id": "worker-1",
+        "author": "Ada",
+        "context_id": "task-1",
+        "category": "decision",
+        "level": "info",
+        "created_at": "2026-08-15T00:00:00+00:00",
+        "data": {"extra": "metadata"},
+    }
+
+    await app.handle_input("Do that", "input-1", InputSource.TYPED, reference)
+
+    snapshot = app.master_router.route.await_args.args[1]  # type: ignore[union-attr]
+    assert snapshot["reply_reference"] == reference
+    assert app.state.input_records["input-1"].reply_reference == reference
+
+
+@pytest.mark.asyncio
 async def test_master_llm_composes_structured_task_and_preserves_request(tmp_path: Path) -> None:
     config = MasterConfig.load(config_file(tmp_path))
     app = MasterApplication(config)

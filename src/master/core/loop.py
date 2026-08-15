@@ -28,6 +28,7 @@ from master.core.models import (
     PendingInputKind,
     PendingInputStatus,
     PendingRoute,
+    ReplyReference,
     RepositoryAction,
     RepositoryActionKind,
     RepositoryActionStatus,
@@ -343,6 +344,7 @@ class MasterApplication:
         text: str,
         input_id: str | None = None,
         source: InputSource = InputSource.TYPED,
+        reply_reference: dict[str, object] | None = None,
     ) -> None:
         text = text.strip()
         if not text:
@@ -350,6 +352,8 @@ class MasterApplication:
         if input_id is None:
             input_id = f"interactive-{source.value}-{uuid4().hex}"
         existing = self.state.input_records.get(input_id)
+        if reply_reference is None and existing is not None:
+            reply_reference = existing.reply_reference
         if existing is not None:
             if existing.status in {InputStatus.ROUTED, InputStatus.FAILED}:
                 return
@@ -470,6 +474,8 @@ class MasterApplication:
 
         snapshot = self._routing_snapshot()
         snapshot["input_source"] = source.value
+        if reply_reference is not None:
+            snapshot["reply_reference"] = reply_reference
         routing_text = (
             f"Pending request: {pending_route.request}\n"
             f"Pending question: {pending_route.question}\nUser reply: {text}"
@@ -494,6 +500,7 @@ class MasterApplication:
                         source.value,
                         text,
                         InputStatus.ROUTING,
+                        reply_reference=reply_reference,
                     )
                     record.status = InputStatus.ROUTING
                     record.attempts += 1
@@ -505,6 +512,8 @@ class MasterApplication:
                 def refresh_snapshot() -> dict[str, object]:
                     current = self._routing_snapshot()
                     current["input_source"] = source.value
+                    if reply_reference is not None:
+                        current["reply_reference"] = reply_reference
                     return current
 
                 decision = await self.master_router.route(
@@ -2823,7 +2832,9 @@ class MasterApplication:
     async def _input_loop(self) -> None:
         while True:
             envelope = await self.inputs.get_envelope()
-            await self.handle_input(envelope.text, envelope.id, envelope.source)
+            await self.handle_input(
+                envelope.text, envelope.id, envelope.source, envelope.reply_reference
+            )
 
     async def _input_retry_loop(self) -> None:
         while True:
@@ -2838,7 +2849,7 @@ class MasterApplication:
                     source = InputSource(record.source)
                 except ValueError:
                     source = InputSource.TYPED
-                await self.handle_input(record.text, record.id, source)
+                await self.handle_input(record.text, record.id, source, record.reply_reference)
             await asyncio.sleep(0.25)
 
     async def _schedule_new_task(self, project: str, task: Task) -> bool:
@@ -3241,7 +3252,9 @@ class MasterApplication:
             return
         self._set_voice_draft(text, self.state.voice_draft.status)
 
-    async def submit_voice_draft(self, text: str | None = None) -> None:
+    async def submit_voice_draft(
+        self, text: str | None = None, reply_reference: ReplyReference | None = None
+    ) -> None:
         draft = self.state.voice_draft
         submitted = (text if text is not None else (draft.text if draft else "")).strip()
         current = asyncio.current_task()
@@ -3254,7 +3267,17 @@ class MasterApplication:
             await self.notifications.publish(
                 Notification("master", submitted, input_source=InputSource.VOICE)
             )
-            await self.inputs.put(submitted, InputSource.VOICE)
+            await self.inputs.put(
+                submitted,
+                InputSource.VOICE,
+                reply_reference=reply_reference.to_dict() if reply_reference else None,
+            )
+
+    async def submit_referenced_input(self, text: str, reference: ReplyReference) -> bool:
+        input_id = f"interactive-{InputSource.TYPED.value}-{uuid4().hex}"
+        await self.handle_input(text, input_id, InputSource.TYPED, reference.to_dict())
+        record = self.state.input_records.get(input_id)
+        return record is None or record.status is not InputStatus.FAILED
 
     async def cancel_voice_draft(self) -> None:
         if self._voice_draft_task is not None:
@@ -3284,6 +3307,7 @@ class MasterApplication:
             self.submit_voice_draft,
             self.cancel_voice_draft,
             self.show_task_updates,
+            self.submit_referenced_input,
         )
         await tui.run_async()
 
