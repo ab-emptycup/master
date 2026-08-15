@@ -196,6 +196,7 @@ class ProjectManager:
         self._manager_start_lock = asyncio.Lock()
         self._manager_lock = asyncio.Lock()
         self._planning_tasks: dict[str, asyncio.Task[None]] = {}
+        self._review_tasks: dict[str, asyncio.Task[None]] = {}
         self._task_activity: dict[str, TaskActivity] = {}
         self._processing_input = False
         persisted = self.registry.state.manager_activity.get(self.project.name)
@@ -273,6 +274,57 @@ class ProjectManager:
     def _remove_activity(self, task_id: str) -> None:
         self._task_activity.pop(task_id, None)
         self._persist_activity()
+
+    def _start_background_review(
+        self,
+        task: Task,
+        backlog: Backlog,
+        results: list[WorkerResult],
+        review_context: str | None = None,
+    ) -> None:
+        existing = self._review_tasks.get(task.id)
+        if existing is not None and not existing.done():
+            return
+        background = asyncio.create_task(
+            self._run_background_review(task, backlog, results, review_context)
+        )
+        self._review_tasks[task.id] = background
+
+        def finished(done: asyncio.Task[None]) -> None:
+            if self._review_tasks.get(task.id) is done:
+                self._review_tasks.pop(task.id, None)
+            if not done.cancelled():
+                done.exception()
+
+        background.add_done_callback(finished)
+
+    async def _run_background_review(
+        self,
+        task: Task,
+        backlog: Backlog,
+        results: list[WorkerResult],
+        review_context: str | None = None,
+    ) -> None:
+        try:
+            outcome = await self._review_and_integrate(task, results, review_context)
+            await self._apply_outcome(task, backlog, outcome, results)
+        except asyncio.CancelledError:
+            self._retain_task_artifacts(task.id)
+            self._remove_activity(task.id)
+            raise
+        except Exception as exc:
+            self._retain_task_artifacts(task.id)
+            self._remove_failed_task(task.id, backlog)
+            await self.notifications.publish(
+                Notification(
+                    self.project.name,
+                    f"review failed for {task.id}: {exc}",
+                    NotificationLevel.ERROR,
+                    category=NotificationCategory.FAILURE,
+                    task_id=task.id,
+                )
+            )
+            self._remove_activity(task.id)
 
     def _persist_activity(self) -> None:
         phase = ManagerPhase.IDLE
@@ -836,13 +888,19 @@ class ProjectManager:
             action.updated_at = now_iso()
         self.registry.persist()
 
+    async def await_reviews(self) -> None:
+        while self._review_tasks:
+            tasks = list(self._review_tasks.values())
+            await asyncio.gather(*tasks, return_exceptions=True)
+
     async def clear_planning(self) -> None:
-        tasks = list(self._planning_tasks.values())
+        tasks = list(self._planning_tasks.values()) + list(self._review_tasks.values())
         for task in tasks:
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         self._planning_tasks.clear()
+        self._review_tasks.clear()
         self._task_activity.clear()
         self.registry.state.planning.pop(self.project.name, None)
         self._persist_activity()
@@ -1048,7 +1106,8 @@ class ProjectManager:
                             result.worker_id for result in results if result.worker_id is not None
                         ),
                     )
-                    outcome = await self._review_and_integrate(task, results)
+                    self._start_background_review(task, backlog, results)
+                    return
                 await self._apply_outcome(task, backlog, outcome, results)
             except asyncio.CancelledError:
                 current = backlog.get(task.id)
@@ -1069,6 +1128,7 @@ class ProjectManager:
                 self._remove_activity(task.id)
                 raise
             except Exception as exc:
+                self._retain_task_artifacts(task.id)
                 self._remove_failed_task(task.id, backlog)
                 await self.notifications.publish(
                     Notification(
@@ -1256,7 +1316,8 @@ class ProjectManager:
                             result.worker_id for result in results if result.worker_id is not None
                         ),
                     )
-                    outcome = await self._review_and_integrate(task, results)
+                    self._start_background_review(task, backlog, results)
+                    return
                 await self._apply_outcome(task, backlog, outcome, results)
                 return
             results = await self._retained_results(task)
@@ -1274,12 +1335,12 @@ class ProjectManager:
                     result.worker_id for result in results if result.worker_id is not None
                 ),
             )
-            outcome = await self._review_and_integrate(
+            self._start_background_review(
                 task,
+                backlog,
                 results,
                 f"User answer: {text}\nRetained worker branches: {json.dumps(branches)}",
             )
-            await self._apply_outcome(task, backlog, outcome, results)
 
     async def preempt_waiting(self, task: Task, backlog: Backlog) -> None:
         async with self._task_lock(task.id):

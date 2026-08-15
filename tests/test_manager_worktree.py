@@ -536,6 +536,7 @@ async def test_project_manager_executes_task_end_to_end(tmp_path: Path) -> None:
     )
 
     await manager.execute(task, backlog)
+    await manager.await_reviews()
 
     assert backlog.get(task.id).state is TaskState.DONE
     assert registry.state.active_tasks == {}
@@ -559,6 +560,7 @@ async def test_project_manager_uses_independent_reviewer_and_integrator(tmp_path
     )
 
     await manager.execute(task, backlog)
+    await manager.await_reviews()
 
     roles = {record.role for record in registry.state.sessions.values()}
     assert SessionRole.REVIEWER in roles
@@ -605,6 +607,7 @@ async def test_project_manager_removes_failed_tasks(
     )
 
     await manager.execute(task, backlog)
+    await manager.await_reviews()
 
     assert backlog.load() == []
     assert registry.state.active_tasks == {}
@@ -632,6 +635,7 @@ async def test_project_manager_runs_independent_tasks_concurrently(tmp_path: Pat
     await asyncio.wait_for(
         asyncio.gather(manager.execute(first, backlog), manager.execute(second, backlog)), 2
     )
+    await asyncio.wait_for(manager.await_reviews(), 2)
 
     assert registry.worker_calls == 2
     assert backlog.get(first.id).state is TaskState.DONE
@@ -656,6 +660,7 @@ async def test_project_manager_rebases_and_rechecks_after_base_advances(tmp_path
     )
 
     await manager.execute(task, backlog)
+    await manager.await_reviews()
 
     assert backlog.get(task.id).state is TaskState.DONE
     assert worktrees.fast_forward_calls == 2
@@ -724,6 +729,7 @@ async def test_project_manager_serializes_tasks_without_worktrees(tmp_path: Path
     )
 
     await asyncio.gather(manager.execute(first, backlog), manager.execute(second, backlog))
+    await manager.await_reviews()
 
     assert registry.max_active_workers == 1
 
@@ -818,6 +824,7 @@ async def test_worker_escalation_waits_and_resumes_same_session(tmp_path: Path) 
     assert worker_id not in registry.stopped
 
     await manager.resume_waiting("Use SQLite", backlog.get(task.id), backlog)
+    await manager.await_reviews()
 
     assert backlog.get(task.id).state is TaskState.DONE
     assert registry.state.waiting_tasks == {}
@@ -854,6 +861,7 @@ async def test_multi_worker_resume_includes_completed_sibling_branch(tmp_path: P
         if record.role is SessionRole.WORKER
     }
     await manager.resume_waiting("Use SQLite", backlog.get(task.id), backlog)
+    await manager.await_reviews()
 
     assert backlog.get(task.id).state is TaskState.DONE
     assert len(branches) == 2

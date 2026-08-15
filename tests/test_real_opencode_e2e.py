@@ -59,6 +59,7 @@ async def test_real_manager_worker_integration(tmp_path: Path) -> None:
 
     try:
         await asyncio.wait_for(manager.execute(task, backlog), timeout=600)
+        await asyncio.wait_for(manager.await_reviews(), timeout=600)
     finally:
         await registry.stop_all()
 

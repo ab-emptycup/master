@@ -130,6 +130,7 @@ async def test_approved_review_dispatches_fast_forward_integration(tmp_path: Pat
     manager = make_manager(tmp_path, repo, registry)
 
     await manager.execute(task, backlog)
+    await manager.await_reviews()
 
     assert backlog.get(task.id).state is TaskState.DONE
     assert SessionRole.REVIEWER in registry.roles
@@ -157,6 +158,7 @@ async def test_requested_revisions_return_work_to_worker_without_integration(
     manager = make_manager(tmp_path, repo, registry)
 
     await manager.execute(task, backlog)
+    await manager.await_reviews()
 
     assert registry.worker_turns >= 2
     assert backlog.get(task.id).state is TaskState.DONE
@@ -196,6 +198,7 @@ async def test_rebase_failure_blocks_review_and_integration(
     monkeypatch.setattr(manager, "_prepare_worker_artifacts", advance_base_then_prepare)
 
     await manager.execute(task, backlog)
+    await manager.await_reviews()
 
     assert SessionRole.REVIEWER not in registry.roles
     assert SessionRole.INTEGRATOR not in registry.roles
@@ -236,6 +239,7 @@ async def test_base_advance_after_approval_requires_rebase_and_renewed_review(
     registry.send = advance_after_approval  # type: ignore[method-assign]
 
     await manager.execute(task, backlog)
+    await manager.await_reviews()
 
     reviewer_prompts = [prompt for role, prompt in registry.prompts if role is SessionRole.REVIEWER]
     assert len(reviewer_prompts) == 2
@@ -255,7 +259,6 @@ async def test_failed_review_revision_retains_artifacts(tmp_path: Path) -> None:
     )
     manager = make_manager(tmp_path, repo, registry)
 
-    # Kill the worker session before revision to trigger "no worker session" error
     original_send = registry.send
 
     async def stop_worker_before_revision(
@@ -271,6 +274,7 @@ async def test_failed_review_revision_retains_artifacts(tmp_path: Path) -> None:
     registry.send = stop_worker_before_revision  # type: ignore[method-assign]
 
     await manager.execute(task, backlog)
+    await manager.await_reviews()
 
     artifacts = [
         a
@@ -280,3 +284,25 @@ async def test_failed_review_revision_retains_artifacts(tmp_path: Path) -> None:
     assert len(artifacts) == 1
     assert artifacts[0].status.value == "retained"
     assert artifacts[0].error == "task failed before integration"
+
+
+@pytest.mark.asyncio
+async def test_execute_returns_before_review_completes(tmp_path: Path) -> None:
+    """execute() must not block on the reviewer — it fires review in background."""
+    repo = make_repo(tmp_path)
+    backlog = Backlog(tmp_path / "backlog.md", "alpha")
+    task = Task.create("Non-blocking review")
+    backlog.add(task)
+    registry = DelegatedLifecycleRegistry(['{"approved":true}'])
+    manager = make_manager(tmp_path, repo, registry)
+
+    await manager.execute(task, backlog)
+
+    assert backlog.get(task.id).state is TaskState.STARTED
+    assert SessionRole.REVIEWER not in registry.roles
+    assert manager._review_tasks
+
+    await manager.await_reviews()
+
+    assert backlog.get(task.id).state is TaskState.DONE
+    assert SessionRole.REVIEWER in registry.roles
