@@ -463,7 +463,9 @@ class ReplyReference:
             category=notification.category.value,
             level=notification.level.value,
             created_at=notification.created_at,
-            data=dict(notification.data),
+            data={
+                key: value for key, value in notification.data.items() if key != "reply_reference"
+            },
         )
 
     def to_dict(self) -> dict[str, Any]:

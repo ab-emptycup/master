@@ -263,6 +263,24 @@ async def test_stream_selection_attaches_and_removes_reply_reference(tmp_path: P
         assert submitted[0][1].project == "beta"
         assert tui.query_one("#reply-reference").display is False
 
+
+@pytest.mark.asyncio
+async def test_stream_history_refresh_preserves_existing_selection(tmp_path: Path) -> None:
+    notifications = NotificationBus(tmp_path / "notifications.jsonl")
+    await notifications.publish(Notification("master", "Selected", id="selected"))
+
+    async def ignore(_: object) -> None:
+        pass
+
+    tui = MasterTUI(notifications, ignore, ignore, lambda: False, lambda: None)
+    async with tui.run_test(size=(100, 30)) as pilot:
+        await pilot.press("up")
+        notifications.set_hidden_before("2000-01-01T00:00:00+00:00")
+        tui._sync_stream_history()
+
+        assert tui._selected_stream_id == "selected"
+        assert tui.query_one("#stream", RichLog).lines[0].text.startswith("▶ Selected")
+
         await pilot.press("right")
         assert tui.query_one("#reply-reference").display is True
         await pilot.click("#remove-reference")

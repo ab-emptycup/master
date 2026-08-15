@@ -18,6 +18,7 @@ from master.core.models import (
     PendingInput,
     PendingInputKind,
     PendingInputStatus,
+    ReplyReference,
     RepositoryAction,
     RepositoryActionKind,
     RepositoryActionStatus,
@@ -70,6 +71,18 @@ def test_pending_notification_refresh_preserves_resolving_claim() -> None:
 
     assert refreshed.status is PendingInputStatus.RESOLVING
     assert refreshed.claimed_response == "stash"
+
+
+def test_reply_reference_omits_nested_reply_metadata() -> None:
+    reference = ReplyReference.from_notification(
+        Notification(
+            "alpha",
+            "Original message",
+            data={"author": "Ada", "reply_reference": {"message": "older reply"}},
+        )
+    )
+
+    assert reference.data == {"author": "Ada"}
 
 
 def test_router_prefers_explicit_project(tmp_path: Path) -> None:

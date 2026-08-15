@@ -614,8 +614,10 @@ class MasterTUI(App[None]):
             return
         self._history_revision = self.notifications.history_revision
         self._rendered_ids.clear()
-        self._selected_stream_id = None
+        selected_id = self._selected_stream_id
         self._render_stream()
+        if selected_id not in {notification.id for notification in self._stream_entries}:
+            self._selected_stream_id = None
         stream = self.query_one("#stream", RichLog)
         stream.auto_scroll = True
         stream.scroll_end(animate=False, force=True)
