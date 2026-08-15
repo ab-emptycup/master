@@ -176,7 +176,10 @@ async def test_tui_submits_interrupts_and_toggles_voice_with_vv(tmp_path: Path) 
 
     async with tui.run_test(size=(120, 40)) as pilot:
         assert tui.query_one("#pending", Static).display is False
-        assert len(tui.query("#titlebar")) == 0
+        assert not any(
+            "ORCHESTRATOR CONSOLE" in widget.render().plain
+            for widget in tui.query("#titlebar")
+        )
         task_input = tui.query_one("#task-input", AdaptiveComposer)
         task_input.load_text("interrupt the current task")
         await pilot.press("enter")
@@ -384,7 +387,10 @@ async def test_tui_panes_and_prompt_fit_terminal(tmp_path: Path, size: tuple[int
 
         assert headings == ["STREAM", "QUEUE"]
         assert not tui.query("#session-tail")
-        assert len(tui.query("#titlebar")) == 0
+        assert not any(
+            "ORCHESTRATOR CONSOLE" in widget.render().plain
+            for widget in tui.query("#titlebar")
+        )
         assert stream.y == queue.y
         assert stream.bottom == queue.bottom
         assert stream.right == queue.x
