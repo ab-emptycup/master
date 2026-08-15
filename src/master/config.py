@@ -86,7 +86,7 @@ class MasterConfig:
     batch_window: float = 0.25
     backlog_poll_interval: float = 2.0
     idle_timeout: float = 900.0
-    max_total_workers: int = 6
+    max_total_workers: int = 12
     notification_history: int = 500
     auto_restart: bool = True
     use_worktrees: bool = True
@@ -148,6 +148,9 @@ class MasterConfig:
             integrator=model_row.get("integrator"),
         )
         data_dir = (base / str(settings.get("data_dir", "data"))).resolve()
+        max_total_workers = max(1, int(settings.get("max_total_workers", 12)))
+        if max_total_workers > 12:
+            raise ValueError("max_total_workers must be between 1 and 12")
         return cls(
             root=base,
             data_dir=data_dir,
@@ -157,7 +160,7 @@ class MasterConfig:
             batch_window=max(0.0, float(settings.get("batch_window", 0.25))),
             backlog_poll_interval=max(0.1, float(settings.get("backlog_poll_interval", 2.0))),
             idle_timeout=max(1.0, float(settings.get("idle_timeout", 900.0))),
-            max_total_workers=max(1, int(settings.get("max_total_workers", 6))),
+            max_total_workers=max_total_workers,
             notification_history=max(10, int(settings.get("notification_history", 500))),
             auto_restart=bool(settings.get("auto_restart", True)),
             use_worktrees=bool(settings.get("use_worktrees", True)),

@@ -47,6 +47,33 @@ def test_project_worker_limit_defaults_to_four(tmp_path: Path) -> None:
     assert config.project("alpha").max_workers == 4
 
 
+def test_global_worker_limit_allows_twelve_and_rejects_higher_values(tmp_path: Path) -> None:
+    allowed = MasterConfig.load(
+        write_config(tmp_path / "allowed.toml", tmp_path, "max_total_workers = 12")
+    )
+    rejected_path = write_config(
+        tmp_path / "rejected.toml", tmp_path, "max_total_workers = 13"
+    )
+
+    assert allowed.max_total_workers == 12
+    with pytest.raises(ValueError, match="max_total_workers must be between 1 and 12"):
+        MasterConfig.load(rejected_path)
+
+
+def test_global_worker_limit_defaults_to_twelve(tmp_path: Path) -> None:
+    config = MasterConfig.load(write_config(tmp_path / "master.toml", tmp_path))
+
+    assert config.max_total_workers == 12
+
+
+def test_global_worker_limit_preserves_minimum_of_one(tmp_path: Path) -> None:
+    config = MasterConfig.load(
+        write_config(tmp_path / "master.toml", tmp_path, "max_total_workers = 0")
+    )
+
+    assert config.max_total_workers == 1
+
+
 def test_task_update_visibility_defaults_off_and_can_be_configured(tmp_path: Path) -> None:
     default = MasterConfig.load(write_config(tmp_path / "default.toml", tmp_path))
     enabled = MasterConfig.load(

@@ -49,7 +49,7 @@ User input → InputQueue → MasterLLMRouter (LLM, tool-disabled)
 ## Config
 
 `master.toml` at project root. Key options:
-- `max_total_workers` (6), `use_worktrees` (true), `auto_restart` (true)
+- `max_total_workers` (12), `use_worktrees` (true), `auto_restart` (true)
 - `backlog_poll_interval` (2.0s), `idle_timeout` (900s), `batch_window` (0.25s)
 - `routing_timeout` (15.0s), `routing_confidence` (0.5)
 - Per-project: `name`, `path`, `aliases`, `max_workers` (4)

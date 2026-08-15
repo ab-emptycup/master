@@ -42,7 +42,7 @@ Relative paths in `master.toml` are resolved from the configuration file.
 ```toml
 [master]
 data_dir = "data"
-max_total_workers = 6
+max_total_workers = 12
 show_task_updates = false
 auto_restart = true
 use_worktrees = true
@@ -68,7 +68,8 @@ If `base_branch` is omitted, Master resolves and pins the base checkout's symbol
 Configured values must be valid local branch names and must resolve to a commit. Task lifecycle and
 worker progress events are hidden from the main stream by default; `show_task_updates = true` changes
 that initial preference. Restart a running Master process after changing `[[projects]]`; project
-managers are created from configuration at startup.
+managers are created from configuration at startup. `max_total_workers` accepts values from 1 through
+12.
 
 ## Run
 
