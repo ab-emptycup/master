@@ -176,6 +176,7 @@ async def test_tui_submits_interrupts_and_toggles_voice_with_vv(tmp_path: Path) 
 
     async with tui.run_test(size=(120, 40)) as pilot:
         assert tui.query_one("#pending", Static).display is False
+        assert len(tui.query("#titlebar")) == 0
         task_input = tui.query_one("#task-input", AdaptiveComposer)
         task_input.load_text("interrupt the current task")
         await pilot.press("enter")
@@ -379,19 +380,18 @@ async def test_tui_panes_and_prompt_fit_terminal(tmp_path: Path, size: tuple[int
         stream = tui.query_one("#stream-pane").region
         queue = tui.query_one("#queue-pane").region
         prompt = tui.query_one("#task-input").region
-        status = tui.query_one("#titlebar").region
         footer = tui.query_one("Footer").region
 
         assert headings == ["STREAM", "QUEUE"]
         assert not tui.query("#session-tail")
+        assert len(tui.query("#titlebar")) == 0
         assert stream.y == queue.y
         assert stream.bottom == queue.bottom
         assert stream.right == queue.x
         assert prompt.x > stream.x
         assert prompt.right < stream.right
         assert prompt.bottom < stream.bottom
-        assert status.y == stream.bottom
-        assert footer.y == status.bottom
+        assert footer.y == stream.bottom
         assert footer.bottom == size[1]
 
 
@@ -657,7 +657,6 @@ async def test_tui_uses_one_theme_background_and_minimal_dividers(
 
     async with tui.run_test(size=(100, 30)):
         selectors = (
-            "#titlebar",
             "#workspace",
             "#stream-pane",
             "#queue-pane",

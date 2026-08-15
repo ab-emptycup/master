@@ -169,16 +169,6 @@ class MasterTUI(App[None]):
         color: $text;
     }
 
-    #titlebar {
-        height: 2;
-        padding: 0 2;
-        background: $background;
-        color: $primary;
-        text-style: bold;
-        content-align: left middle;
-        border-top: solid $primary-muted;
-    }
-
     #workspace {
         height: 1fr;
         background: $background;
@@ -305,7 +295,6 @@ class MasterTUI(App[None]):
         self._selected_task: tuple[str, str] | None = None
 
     def compose(self) -> ComposeResult:
-        title = "MASTER  /  ORCHESTRATOR CONSOLE                        vv  voice"
         with Horizontal(id="workspace"):
             with Vertical(id="stream-pane"):
                 yield Static("STREAM", classes="section-heading")
@@ -317,7 +306,6 @@ class MasterTUI(App[None]):
             with Vertical(id="queue-pane"):
                 yield Static("QUEUE", classes="section-heading")
                 yield TaskQueueLog(id="task-queues", wrap=True, highlight=False, markup=False)
-        yield Static(title, id="titlebar")
         yield Footer()
 
     def on_mount(self) -> None:
@@ -374,7 +362,6 @@ class MasterTUI(App[None]):
     def action_request_quit(self) -> None:
         self._persist_stream_position()
         self.query_one("#task-input", AdaptiveComposer).disabled = True
-        self.query_one("#titlebar", Static).update("MASTER  /  SHUTTING DOWN")
         self.request_stop()
 
     async def action_toggle_voice(self) -> None:
@@ -479,20 +466,12 @@ class MasterTUI(App[None]):
                 widget.clear()
             self._displayed_voice_draft = None
             widget.placeholder = "Give master a task, feedback, or answer..."
-            state = "ON" if self.voice_enabled() else "OFF"
-            self.query_one("#titlebar", Static).update(
-                f"MASTER  /  ORCHESTRATOR CONSOLE                  MIC {state}  vv toggle"
-            )
             return
         if widget.text in {"", self._displayed_voice_draft or ""} and widget.text != draft.text:
             widget.load_text(draft.text)
             widget.cursor_location = widget.document.end
         self._displayed_voice_draft = widget.text
         widget.placeholder = "Voice draft — Enter send · Esc cancel"
-        self.query_one("#titlebar", Static).update(
-            f"MASTER  /  MIC {draft.status.value.upper()}"
-            "                        Enter send · Esc cancel"
-        )
 
     def _sync_pending(self) -> None:
         pending = tuple(
