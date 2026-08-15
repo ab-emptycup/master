@@ -572,7 +572,9 @@ async def test_project_manager_uses_independent_reviewer_and_integrator(tmp_path
         )
         assert isinstance(policy, dict)
         assert policy["*"] == "deny"
-        assert policy["bash"] == "deny"
+        assert isinstance(policy["bash"], dict)
+        assert policy["edit"] == "deny"
+        assert policy["write"] == "deny"
 
 
 @pytest.mark.asyncio

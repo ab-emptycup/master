@@ -112,8 +112,10 @@ def review_tool_policy(roots: tuple[Path, ...]) -> PermissionPolicy:
         "read": paths,
         "glob": paths,
         "grep": paths,
+        "bash": paths,
+        "edit": "deny",
+        "write": "deny",
         "external_directory": external,
-        "bash": "deny",
     }
 
 
