@@ -61,17 +61,6 @@ LIFECYCLE_STYLES = {
     "failed": "bold #bf616a",
 }
 
-TASK_STATUS_PRESENTATIONS = {
-    "working": ("working", LIFECYCLE_STYLES["working"]),
-    "started": ("working", LIFECYCLE_STYLES["started"]),
-    "done": ("done", LIFECYCLE_STYLES["done"]),
-    "completed": ("done", LIFECYCLE_STYLES["completed"]),
-    "failed": ("failed", LIFECYCLE_STYLES["failed"]),
-    "planning": ("planning", LIFECYCLE_STYLES["planning"]),
-    "queued": ("queued", LIFECYCLE_STYLES["queued"]),
-}
-
-
 def safe_display_text(value: object, *, single_line: bool = False) -> str:
     text = ANSI_SEQUENCE.sub("", str(value))
     text = CONTROL_CHARACTER.sub("", text)
@@ -82,17 +71,6 @@ def lifecycle_style(value: str, fallback: str = "") -> str:
     token = safe_display_text(value, single_line=True).casefold().partition(" ")[0]
     fallback_token = safe_display_text(fallback, single_line=True).casefold().partition(" ")[0]
     return LIFECYCLE_STYLES.get(token, LIFECYCLE_STYLES.get(fallback_token, "#7b8794"))
-
-
-def task_status_presentation(state: str, activity: str = "") -> tuple[str, str]:
-    state_token = safe_display_text(state, single_line=True).casefold().partition(" ")[0]
-    activity_token = safe_display_text(activity, single_line=True).casefold().partition(" ")[0]
-    if activity_token == "planning" and state_token == "queued":
-        state_token = activity_token
-    return TASK_STATUS_PRESENTATIONS.get(
-        state_token,
-        (state_token or "unknown", lifecycle_style(state_token)),
-    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -796,28 +774,19 @@ class MasterTUI(App[None]):
                 log.write(Text("  └─ queue empty", style="#5f6b78"))
                 continue
             for task in manager.tasks:
-                status, state_style = task_status_presentation(task.state, task.activity)
                 selected = (manager.project, task.id) == self._selected_task
                 if selected:
                     selected_line = len(log.lines)
                 marker = "▶ " if selected else "  "
                 title_style = "bold reverse" if selected and log.has_focus else "bold"
-                activity_token = safe_display_text(
-                    task.activity, single_line=True
-                ).casefold().partition(" ")[0]
-                activity_redundant = activity_token in TASK_STATUS_PRESENTATIONS
-                parts: list[tuple[str, str]] = [
-                    (marker, "bold #88c0d0" if selected else "#4c566a"),
-                    ("├─ ", "#4c566a"),
-                    (safe_display_text(task.title, single_line=True), title_style),
-                    (f"  {status}", state_style),
-                ]
-                if not activity_redundant:
-                    parts.append((
-                        f"  {safe_display_text(task.activity, single_line=True)}",
-                        lifecycle_style(task.activity, task.state),
-                    ))
-                log.write(Text.assemble(*parts)
+                activity = safe_display_text(task.activity, single_line=True)
+                log.write(
+                    Text.assemble(
+                        (marker, "bold #88c0d0" if selected else "#4c566a"),
+                        ("├─ ", "#4c566a"),
+                        (safe_display_text(task.title, single_line=True), title_style),
+                        (f"  {activity}", lifecycle_style(task.activity, task.state)),
+                    )
                 )
                 for feedback_status, feedback_text in task.feedback:
                     if feedback_status in {"manager", "worker"}:
