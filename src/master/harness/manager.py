@@ -2095,15 +2095,13 @@ class ProjectManager:
         for index, result in enumerate(results, 1):
             artifact = self._artifact_for_result(result)
             worker_id = artifact.session_record_id if artifact is not None else result.worker_id
-            if not worker_id:
-                raise RuntimeError(
-                    f"no worker session is available to revise {result.worktree.branch}"
-                )
-            worker = self.registry.handles.get(worker_id)
+            worker = self.registry.handles.get(worker_id) if worker_id else None
             if worker is None and artifact is not None:
                 worker = await self._artifact_worker(artifact)
             if worker is None:
-                raise RuntimeError(f"worker session is unavailable for {result.worktree.branch}")
+                raise RuntimeError(
+                    f"no worker session is available to revise {result.worktree.branch}"
+                )
             response = await self.registry.send(
                 worker,
                 f"Independent reviewer findings:\n{findings}\n\nRevise the current branch, run "
