@@ -53,12 +53,28 @@ LIFECYCLE_STYLES = {
     "working": "bold #88c0d0",
     "planning": "bold #d08770",
     "workers": "bold #88c0d0",
-    "reviewing": "bold #88c0d0",
+    "reviewing": "bold #ebcb8b",
     "queued": "bold #ebcb8b",
     "waiting": "bold #ebcb8b",
     "done": "bold #a3be8c",
     "completed": "bold #a3be8c",
     "failed": "bold #bf616a",
+}
+
+# Colors applied to the task title line itself (not the activity text).
+TASK_LINE_COLORS: dict[str, str] = {
+    "workers": "#88c0d0",
+    "working": "#88c0d0",
+    "started": "#88c0d0",
+    "active": "#88c0d0",
+    "reviewing": "#ebcb8b",
+    "integrating": "#ebcb8b",
+    "planning": "#d08770",
+    "done": "#a3be8c",
+    "completed": "#a3be8c",
+    "failed": "#bf616a",
+    "queued": "#ebcb8b",
+    "waiting": "#ebcb8b",
 }
 
 def safe_display_text(value: object, *, single_line: bool = False) -> str:
@@ -79,6 +95,12 @@ def lifecycle_style(value: str, fallback: str = "") -> str:
     token = safe_display_text(value, single_line=True).casefold().partition(" ")[0]
     fallback_token = safe_display_text(fallback, single_line=True).casefold().partition(" ")[0]
     return LIFECYCLE_STYLES.get(token, LIFECYCLE_STYLES.get(fallback_token, "#7b8794"))
+
+
+def _task_line_color(activity: str, state: str) -> str:
+    token = safe_display_text(activity, single_line=True).casefold().partition(" ")[0]
+    fallback = safe_display_text(state, single_line=True).casefold().partition(" ")[0]
+    return TASK_LINE_COLORS.get(token, TASK_LINE_COLORS.get(fallback, "#7b8794"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -787,13 +809,15 @@ class MasterTUI(App[None]):
                 if selected:
                     selected_line = len(log.lines)
                 marker = "▶ " if selected else "  "
-                title_style = "bold reverse" if selected and log.has_focus else "bold"
-                activity = safe_display_text(task.activity, single_line=True)
+                color = _task_line_color(task.activity, task.state)
+                title_style = (
+                    f"bold reverse {color}" if selected and log.has_focus
+                    else f"bold {color}"
+                )
                 parts: list[tuple[str, str]] = [
                     (marker, "bold #88c0d0" if selected else "#4c566a"),
-                    ("├─ ", "#4c566a"),
+                    ("├─ ", color),
                     (safe_display_text(task.title, single_line=True), title_style),
-                    (f"  {activity}", lifecycle_style(task.activity, task.state)),
                 ]
                 if task.token_count >= 1000:
                     parts.append((f"  {_format_tokens(task.token_count)}", "#5f6b78"))

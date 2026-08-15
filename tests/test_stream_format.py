@@ -471,7 +471,7 @@ async def test_tui_stream_follows_new_entries_only_while_at_bottom(tmp_path: Pat
         ("active", "bold #88c0d0"),
         ("planning", "bold #d08770"),
         ("workers 1/2", "bold #88c0d0"),
-        ("reviewing", "bold #88c0d0"),
+        ("reviewing", "bold #ebcb8b"),
         ("queued", "bold #ebcb8b"),
         ("waiting", "bold #ebcb8b"),
         ("done", "bold #a3be8c"),
