@@ -735,33 +735,6 @@ async def test_tui_labels_genuinely_empty_manager_as_queue_empty(tmp_path: Path)
 
 
 @pytest.mark.asyncio
-async def test_tui_shows_only_reviewed_worker_detail(tmp_path: Path) -> None:
-    notifications = NotificationBus(tmp_path / "notifications.jsonl")
-
-    async def ignore(_: object) -> None:
-        pass
-
-    reviewed = WorkerQueueView("reviewed", "worker:reviewed", "reviewing", 100)
-    unrelated = WorkerQueueView("unrelated", "worker:unrelated", "busy", 100)
-    task = TaskQueueView(
-        "task-1",
-        "Review result",
-        "started",
-        "reviewing",
-        workers=(reviewed, unrelated),
-    )
-    queues = (ManagerQueueView("master", "reviewing", (task,)),)
-    tui = MasterTUI(notifications, ignore, ignore, lambda: False, lambda: None, lambda: queues)
-
-    async with tui.run_test(size=(100, 30)):
-        rendered = "\n".join(line.text for line in tui.query_one("#task-queues", RichLog).lines)
-
-        assert "MASTER  reviewing" in rendered
-        assert "worker:reviewed  reviewing" in rendered
-        assert "worker:unrelated" not in rendered
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("state", "activity"),
     [("queued", "queued"), ("started", "waiting"), ("done", "done")],

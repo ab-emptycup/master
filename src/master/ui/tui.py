@@ -829,16 +829,6 @@ class MasterTUI(App[None]):
                             safe_display_text(feedback_text, single_line=True),
                         )
                     )
-                for worker in task.workers:
-                    if worker.state != "reviewing":
-                        continue
-                    log.write(
-                        Text.assemble(
-                            ("     └─ ", "#4c566a"),
-                            (safe_display_text(worker.assignment, single_line=True), "bold"),
-                            ("  reviewing", lifecycle_style("reviewing")),
-                        )
-                    )
             if manager.hidden_task_count:
                 count = manager.hidden_task_count
                 noun = "task" if count == 1 else "tasks"
