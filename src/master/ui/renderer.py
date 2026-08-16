@@ -54,7 +54,7 @@ class StreamRenderer:
 
         icon, label, message = result
         color = self.color_for(event)
-        task_label = (event.task_id or "system").ljust(_TASK_COL)
+        task_label = (label or event.task_id or "system").ljust(_TASK_COL)
         return f"{color}{icon} {task_label}: {message}{_RESET}"
 
     def color_for(self, event: EventRecord) -> str:
@@ -159,6 +159,60 @@ def _learning_rejected(e: EventRecord) -> tuple[str, str, str]:
     return "▸", e.task_id or "system", "learning rejected"
 
 
+def _hygiene_session_reaped(e: EventRecord) -> tuple[str, str, str]:
+    count = e.data.get("count", 1)
+    return "▸", "hygiene", f"reaped {count} idle sessions"
+
+
+def _hygiene_task_diagnosed(e: EventRecord) -> tuple[str, str, str]:
+    task = e.data.get("task_summary", e.task_id or "?")
+    cause = e.data.get("root_cause", "unknown")
+    return "?", "hygiene", f'task "{task}" stuck — {cause}'
+
+
+def _hygiene_worker_diagnosed(e: EventRecord) -> tuple[str, str, str]:
+    worker = e.worker_id or "?"
+    cause = e.data.get("root_cause", "unknown")
+    return "?", "hygiene", f"worker {worker} stuck — {cause}"
+
+
+def _hygiene_inbox_expired(e: EventRecord) -> tuple[str, str, str]:
+    count = e.data.get("count", 1)
+    return "▸", "hygiene", f"expired {count} unanswered inbox cards"
+
+
+def _hygiene_branch_cleaned(e: EventRecord) -> tuple[str, str, str]:
+    count = e.data.get("count", 1)
+    return "▸", "hygiene", f"deleted {count} orphaned branches"
+
+
+def _hygiene_worktree_cleaned(e: EventRecord) -> tuple[str, str, str]:
+    count = e.data.get("count", 1)
+    return "▸", "hygiene", f"removed {count} orphaned worktrees"
+
+
+def _hygiene_events_pruned(e: EventRecord) -> tuple[str, str, str]:
+    count = e.data.get("count", 0)
+    return "▸", "hygiene", f"pruned {count:,} old events"
+
+
+def _hygiene_completed_pruned(e: EventRecord) -> tuple[str, str, str]:
+    count = e.data.get("count", 0)
+    return "▸", "hygiene", f"archived {count} completed tasks"
+
+
+def _hygiene_uncommitted_rescued(e: EventRecord) -> tuple[str, str, str]:
+    branch = e.data.get("rescue_branch", "?")
+    return "▸", "hygiene", f"rescued uncommitted work → branch {branch}"
+
+
+def _hygiene_auto_action(e: EventRecord) -> tuple[str, str, str]:
+    action = e.data.get("action", "?")
+    cause = e.data.get("root_cause", "?")
+    task = e.data.get("task_summary", e.task_id or "?")
+    return "▸", "hygiene", f"auto-{action} {task} ({cause}, policy)"
+
+
 _HANDLERS: dict[EventType, callable] = {
     EventType.TASK_COMPLETED: _task_completed,
     EventType.TASK_FAILED: _task_failed,
@@ -178,6 +232,17 @@ _HANDLERS: dict[EventType, callable] = {
     EventType.REWORK_REQUESTED: _rework_requested,
     EventType.LEARNING_CONFIRMED: _learning_confirmed,
     EventType.LEARNING_REJECTED: _learning_rejected,
+    # Hygiene
+    EventType.HYGIENE_SESSION_REAPED: _hygiene_session_reaped,
+    EventType.HYGIENE_TASK_DIAGNOSED: _hygiene_task_diagnosed,
+    EventType.HYGIENE_WORKER_DIAGNOSED: _hygiene_worker_diagnosed,
+    EventType.HYGIENE_INBOX_EXPIRED: _hygiene_inbox_expired,
+    EventType.HYGIENE_BRANCH_CLEANED: _hygiene_branch_cleaned,
+    EventType.HYGIENE_WORKTREE_CLEANED: _hygiene_worktree_cleaned,
+    EventType.HYGIENE_EVENTS_PRUNED: _hygiene_events_pruned,
+    EventType.HYGIENE_COMPLETED_PRUNED: _hygiene_completed_pruned,
+    EventType.HYGIENE_UNCOMMITTED_RESCUED: _hygiene_uncommitted_rescued,
+    EventType.HYGIENE_AUTO_ACTION: _hygiene_auto_action,
 }
 
 _COLOR_MAP: dict[EventType, str] = {
@@ -204,4 +269,15 @@ _COLOR_MAP: dict[EventType, str] = {
     EventType.INPUT_ROUTED: _DIM,
     EventType.LEARNING_CONFIRMED: _DIM,
     EventType.LEARNING_REJECTED: _DIM,
+    # Hygiene — dim for routine, yellow for attention, cyan for auto-actions
+    EventType.HYGIENE_SESSION_REAPED: _DIM,
+    EventType.HYGIENE_BRANCH_CLEANED: _DIM,
+    EventType.HYGIENE_WORKTREE_CLEANED: _DIM,
+    EventType.HYGIENE_EVENTS_PRUNED: _DIM,
+    EventType.HYGIENE_COMPLETED_PRUNED: _DIM,
+    EventType.HYGIENE_INBOX_EXPIRED: _DIM,
+    EventType.HYGIENE_UNCOMMITTED_RESCUED: _YELLOW,
+    EventType.HYGIENE_TASK_DIAGNOSED: _YELLOW,
+    EventType.HYGIENE_WORKER_DIAGNOSED: _YELLOW,
+    EventType.HYGIENE_AUTO_ACTION: _CYAN,
 }

@@ -53,6 +53,17 @@ class EventType(StrEnum):
     LEARNING_EXTRACTED = "learning_extracted"
     LEARNING_CONFIRMED = "learning_confirmed"
     LEARNING_REJECTED = "learning_rejected"
+    # Hygiene
+    HYGIENE_SESSION_REAPED = "hygiene_session_reaped"
+    HYGIENE_TASK_DIAGNOSED = "hygiene_task_diagnosed"
+    HYGIENE_WORKER_DIAGNOSED = "hygiene_worker_diagnosed"
+    HYGIENE_INBOX_EXPIRED = "hygiene_inbox_expired"
+    HYGIENE_BRANCH_CLEANED = "hygiene_branch_cleaned"
+    HYGIENE_WORKTREE_CLEANED = "hygiene_worktree_cleaned"
+    HYGIENE_EVENTS_PRUNED = "hygiene_events_pruned"
+    HYGIENE_COMPLETED_PRUNED = "hygiene_completed_pruned"
+    HYGIENE_UNCOMMITTED_RESCUED = "hygiene_uncommitted_rescued"
+    HYGIENE_AUTO_ACTION = "hygiene_auto_action"
 
 
 @dataclass(frozen=True, slots=True)

@@ -199,3 +199,123 @@ def test_worker_progress_hidden_file_paths() -> None:
 def _strip_ansi(s: str) -> str:
     import re
     return re.sub(r"\033\[[0-9;]*m", "", s)
+
+
+# --- Hygiene event tests ---
+
+
+def test_hygiene_session_reaped_dim() -> None:
+    r = StreamRenderer()
+    e = _event(EventType.HYGIENE_SESSION_REAPED, task_id=None, data={"count": 3})
+    result = r.render(e)
+    assert result is not None
+    assert "reaped 3 idle sessions" in _strip_ansi(result)
+    assert result.startswith("\033[2m")  # dim
+
+
+def test_hygiene_task_diagnosed_yellow() -> None:
+    r = StreamRenderer()
+    e = _event(
+        EventType.HYGIENE_TASK_DIAGNOSED,
+        data={"task_summary": "auth-refactor", "root_cause": "planner_crashed"},
+    )
+    result = r.render(e)
+    assert result is not None
+    plain = _strip_ansi(result)
+    assert 'task "auth-refactor" stuck' in plain
+    assert "planner_crashed" in plain
+    assert result.startswith("\033[33m")  # yellow
+
+
+def test_hygiene_worker_diagnosed_yellow() -> None:
+    r = StreamRenderer()
+    e = _event(
+        EventType.HYGIENE_WORKER_DIAGNOSED,
+        worker_id="w2",
+        data={"root_cause": "process_hung"},
+    )
+    result = r.render(e)
+    assert result is not None
+    plain = _strip_ansi(result)
+    assert "worker w2 stuck" in plain
+    assert result.startswith("\033[33m")  # yellow
+
+
+def test_hygiene_branch_cleaned_dim() -> None:
+    r = StreamRenderer()
+    e = _event(EventType.HYGIENE_BRANCH_CLEANED, task_id=None, data={"count": 5})
+    result = r.render(e)
+    assert result is not None
+    assert "deleted 5 orphaned branches" in _strip_ansi(result)
+    assert result.startswith("\033[2m")  # dim
+
+
+def test_hygiene_worktree_cleaned_dim() -> None:
+    r = StreamRenderer()
+    e = _event(EventType.HYGIENE_WORKTREE_CLEANED, task_id=None, data={"count": 2})
+    result = r.render(e)
+    assert result is not None
+    assert "removed 2 orphaned worktrees" in _strip_ansi(result)
+
+
+def test_hygiene_uncommitted_rescued_yellow() -> None:
+    r = StreamRenderer()
+    e = _event(
+        EventType.HYGIENE_UNCOMMITTED_RESCUED,
+        task_id=None,
+        data={"rescue_branch": "hygiene/rescued/a3f2"},
+    )
+    result = r.render(e)
+    assert result is not None
+    plain = _strip_ansi(result)
+    assert "rescued uncommitted work" in plain
+    assert "hygiene/rescued/a3f2" in plain
+    assert result.startswith("\033[33m")  # yellow
+
+
+def test_hygiene_auto_action_cyan() -> None:
+    r = StreamRenderer()
+    e = _event(
+        EventType.HYGIENE_AUTO_ACTION,
+        data={"action": "retried", "root_cause": "planner crash", "task_summary": "auth"},
+    )
+    result = r.render(e)
+    assert result is not None
+    plain = _strip_ansi(result)
+    assert "auto-retried auth" in plain
+    assert "policy" in plain
+    assert result.startswith("\033[36m")  # cyan
+
+
+def test_hygiene_events_pruned_dim() -> None:
+    r = StreamRenderer()
+    e = _event(EventType.HYGIENE_EVENTS_PRUNED, task_id=None, data={"count": 1204})
+    result = r.render(e)
+    assert result is not None
+    assert "1,204" in _strip_ansi(result)
+
+
+def test_hygiene_completed_pruned_dim() -> None:
+    r = StreamRenderer()
+    e = _event(EventType.HYGIENE_COMPLETED_PRUNED, task_id=None, data={"count": 8})
+    result = r.render(e)
+    assert result is not None
+    assert "archived 8 completed tasks" in _strip_ansi(result)
+
+
+def test_hygiene_inbox_expired_dim() -> None:
+    r = StreamRenderer()
+    e = _event(EventType.HYGIENE_INBOX_EXPIRED, task_id=None, data={"count": 2})
+    result = r.render(e)
+    assert result is not None
+    assert "expired 2 unanswered inbox cards" in _strip_ansi(result)
+
+
+def test_hygiene_uses_hygiene_label() -> None:
+    """All hygiene events use 'hygiene' as the task label, colon-aligned."""
+    r = StreamRenderer()
+    e = _event(EventType.HYGIENE_BRANCH_CLEANED, task_id=None, data={"count": 1})
+    result = r.render(e)
+    plain = _strip_ansi(result)
+    assert "hygiene" in plain
+    assert ": " in plain

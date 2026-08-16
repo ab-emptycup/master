@@ -97,6 +97,11 @@ async def test_event_type_enum_has_all_spec_types() -> None:
         "session_created", "session_released", "session_failed", "session_reaped",
         "experience_recorded", "learning_extracted", "learning_confirmed",
         "learning_rejected",
+        "hygiene_session_reaped", "hygiene_task_diagnosed",
+        "hygiene_worker_diagnosed", "hygiene_inbox_expired",
+        "hygiene_branch_cleaned", "hygiene_worktree_cleaned",
+        "hygiene_events_pruned", "hygiene_completed_pruned",
+        "hygiene_uncommitted_rescued", "hygiene_auto_action",
     }
     actual = {e.value for e in EventType}
     assert actual == expected
