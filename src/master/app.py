@@ -9,6 +9,8 @@ logger = logging.getLogger(__name__)
 
 from master.cli.socket import LiveServer
 from master.config import MasterConfig
+from master.hygiene.policy import HygieneConfig
+from master.hygiene.service import HygieneService
 from master.db.schema import initialize
 from master.db.store import Store
 from master.events.bus import EventBus
@@ -40,6 +42,7 @@ class MasterApp:
         self._learnings: LearningExtractor | None = None
         self._tui: MasterTUI | None = None
         self._live_server: LiveServer | None = None
+        self._hygiene: HygieneService | None = None
         self._planner_tasks: set[asyncio.Task] = set()
 
     async def start(self) -> None:
@@ -73,9 +76,17 @@ class MasterApp:
         recovery = StartupRecovery(
             self._store, self._bus, self._pool, self._worktrees,
         )
+        await recovery.clean_stale_sessions()
         actions = await recovery.scan()
         if actions:
             await recovery.apply(actions)
+
+        hygiene_config = HygieneConfig()
+        self._hygiene = HygieneService(
+            self._store, self._bus, self._pool,
+            self._worktrees, self._inbox, hygiene_config,
+        )
+        await self._hygiene.start()
 
         renderer = StreamRenderer()
         self._tui = MasterTUI(
@@ -88,6 +99,8 @@ class MasterApp:
         await self._live_server.start()
 
     async def stop(self) -> None:
+        if self._hygiene:
+            await self._hygiene.stop()
         if self._live_server:
             await self._live_server.stop()
         if self._router:

@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -145,3 +146,97 @@ async def test_apply_discard_cleans_worktree(
     await _insert_task(store, "t1", "running")
     await recovery.apply([RecoveryAction(task_id="t1", action="discard", reason="lost")])
     mock_worktrees.cleanup.assert_called_once_with("t1")
+
+
+# --- Task 10: Startup Recovery Additions ---
+
+
+@pytest.mark.asyncio
+async def test_recovery_cleans_stale_sessions(store: Store, bus: EventBus, mock_pool, mock_worktrees) -> None:
+    await store.execute(
+        "INSERT INTO sessions (id, role, pid, port, status) VALUES (?, ?, ?, ?, ?)",
+        ("s1", "worker", 99999, 8080, "active"),
+    )
+    recovery = StartupRecovery(store, bus, mock_pool, mock_worktrees)
+    with patch("master.recovery.startup._pid_alive", return_value=False):
+        cleaned = await recovery.clean_stale_sessions()
+    assert cleaned == 1
+    row = await store.fetch_one("SELECT * FROM sessions WHERE id = 's1'")
+    assert row is None
+
+
+@pytest.mark.asyncio
+async def test_recovery_keeps_alive_sessions(store: Store, bus: EventBus, mock_pool, mock_worktrees) -> None:
+    await store.execute(
+        "INSERT INTO sessions (id, role, pid, port, status) VALUES (?, ?, ?, ?, ?)",
+        ("s1", "worker", 99999, 8080, "active"),
+    )
+    recovery = StartupRecovery(store, bus, mock_pool, mock_worktrees)
+    with patch("master.recovery.startup._pid_alive", return_value=True):
+        cleaned = await recovery.clean_stale_sessions()
+    assert cleaned == 0
+    row = await store.fetch_one("SELECT * FROM sessions WHERE id = 's1'")
+    assert row is not None
+
+
+@pytest.mark.asyncio
+async def test_recovery_detects_dirty_worktree(store: Store, bus: EventBus, mock_pool, tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", str(repo)], capture_output=True, check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "commit", "--allow-empty", "-m", "init"],
+        capture_output=True, check=True,
+    )
+
+    wm = WorktreeManager(store, bus)
+    wt_path = await wm.create(repo, "dirty1")
+    (wt_path / "uncommitted.txt").write_text("work in progress")
+
+    await store.execute(
+        "INSERT INTO tasks (id, project, status, kind, summary, worktree_path) VALUES (?, ?, ?, ?, ?, ?)",
+        ("dirty1", "myapp", "running", "feature", "test", str(wt_path)),
+    )
+
+    recovery = StartupRecovery(store, bus, mock_pool, wm)
+    actions = await recovery.scan()
+    rescue_actions = [a for a in actions if a.action == "rescue"]
+    assert len(rescue_actions) == 1
+    assert "uncommitted" in rescue_actions[0].reason
+
+
+@pytest.mark.asyncio
+async def test_recovery_apply_rescue_creates_branch(store: Store, bus: EventBus, mock_pool, tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", str(repo)], capture_output=True, check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "commit", "--allow-empty", "-m", "init"],
+        capture_output=True, check=True,
+    )
+
+    wm = WorktreeManager(store, bus)
+    wt_path = await wm.create(repo, "rescue1")
+    (wt_path / "important.txt").write_text("must not be lost")
+
+    await store.execute(
+        "INSERT INTO tasks (id, project, status, kind, summary, worktree_path) VALUES (?, ?, ?, ?, ?, ?)",
+        ("rescue1", "myapp", "running", "feature", "test", str(wt_path)),
+    )
+
+    recovery = StartupRecovery(store, bus, mock_pool, wm)
+    await recovery.apply([RecoveryAction(
+        task_id="rescue1", action="rescue",
+        reason="worktree has uncommitted changes",
+    )])
+
+    # Task should be requeued
+    row = await store.fetch_one("SELECT status FROM tasks WHERE id = ?", ("rescue1",))
+    assert row["status"] == TaskStatus.QUEUED.value
+
+    # Rescue branch should exist
+    result = subprocess.run(
+        ["git", "-C", str(repo), "branch", "--list", "hygiene/rescued/rescue1"],
+        capture_output=True, text=True,
+    )
+    assert "hygiene/rescued/rescue1" in result.stdout
