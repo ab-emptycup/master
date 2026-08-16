@@ -15,7 +15,6 @@ from master.cli.commands import (
     audit_events,
     list_experiences,
     list_learnings,
-    hygiene_report,
 )
 from master.cli.socket import LiveServer
 
@@ -160,23 +159,6 @@ async def test_list_learnings_confirmed_only(populated_store: Store) -> None:
 async def test_list_learnings_all(populated_store: Store) -> None:
     result = await list_learnings(populated_store, confirmed_only=False)
     assert len(result) == 2
-
-
-async def test_hygiene_report_empty(store: Store) -> None:
-    result = await hygiene_report(store)
-    assert "sessions" in result
-    assert "tasks" in result
-    assert "workers" in result
-    assert "inbox" in result
-    assert result["events_total"] == 0
-
-
-async def test_hygiene_report_with_data(populated_store: Store) -> None:
-    result = await hygiene_report(populated_store)
-    assert result["tasks"]["done"] == 1
-    assert result["tasks"]["running"] == 1
-    assert result["tasks"]["queued"] == 1
-    assert result["events_total"] == 3
 
 
 async def test_live_server_lifecycle() -> None:

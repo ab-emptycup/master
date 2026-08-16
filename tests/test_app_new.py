@@ -69,7 +69,6 @@ async def test_app_start_runs_recovery(app: MasterApp) -> None:
         mock_live = AsyncMock()
         mock_live_cls.return_value = mock_live
         mock_recovery = MagicMock()
-        mock_recovery.clean_stale_sessions = AsyncMock(return_value=0)
         mock_recovery.scan = AsyncMock(return_value=[])
         mock_recovery.apply = AsyncMock()
         mock_recovery_cls.return_value = mock_recovery
@@ -219,25 +218,3 @@ async def test_app_planner_crash_logged(app: MasterApp, caplog) -> None:
         assert any("planner exploded" in r.message for r in caplog.records)
 
         await app.stop()
-
-
-@pytest.mark.asyncio
-async def test_app_starts_hygiene_loop(app: MasterApp, config: MasterConfig) -> None:
-    with patch("master.app.MasterTUI") as mock_tui_cls, \
-         patch("master.app.SessionPool") as mock_pool_cls, \
-         patch("master.app.OpenCodeClient") as mock_client_cls, \
-         patch("master.app.LiveServer") as mock_live_cls, \
-         patch("master.app.HygieneService") as mock_hygiene_cls:
-        mock_pool = AsyncMock()
-        mock_pool_cls.return_value = mock_pool
-        mock_client_cls.return_value = MagicMock()
-        mock_tui_cls.return_value = MagicMock()
-        mock_live = AsyncMock()
-        mock_live_cls.return_value = mock_live
-        mock_hygiene = AsyncMock()
-        mock_hygiene_cls.return_value = mock_hygiene
-
-        await app.start()
-        mock_hygiene.start.assert_called_once()
-        await app.stop()
-        mock_hygiene.stop.assert_called_once()

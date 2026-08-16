@@ -105,29 +105,6 @@ async def list_experiences(
     return [dict(r) for r in rows]
 
 
-async def hygiene_report(store: Store) -> dict[str, Any]:
-    sessions = await store.fetch_all(
-        "SELECT status, COUNT(*) as count FROM sessions GROUP BY status"
-    )
-    tasks = await store.fetch_all(
-        "SELECT status, COUNT(*) as count FROM tasks GROUP BY status"
-    )
-    workers = await store.fetch_all(
-        "SELECT status, COUNT(*) as count FROM workers GROUP BY status"
-    )
-    inbox = await store.fetch_all(
-        "SELECT status, COUNT(*) as count FROM inbox GROUP BY status"
-    )
-    events_total = await store.fetch_val("SELECT COUNT(*) FROM events")
-    return {
-        "sessions": {r["status"]: r["count"] for r in sessions},
-        "tasks": {r["status"]: r["count"] for r in tasks},
-        "workers": {r["status"]: r["count"] for r in workers},
-        "inbox": {r["status"]: r["count"] for r in inbox},
-        "events_total": events_total or 0,
-    }
-
-
 async def list_learnings(
     store: Store, confirmed_only: bool = True
 ) -> list[dict[str, Any]]:
