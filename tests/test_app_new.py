@@ -146,3 +146,75 @@ async def test_app_subsystems_wired(app: MasterApp) -> None:
         assert app._experiences is not None
         assert app._learnings is not None
         await app.stop()
+
+
+@pytest.mark.asyncio
+async def test_app_tracks_planner_tasks(app: MasterApp) -> None:
+    with patch("master.app.MasterTUI") as mock_tui_cls, \
+         patch("master.app.SessionPool") as mock_pool_cls, \
+         patch("master.app.OpenCodeClient") as mock_client_cls, \
+         patch("master.app.LiveServer") as mock_live_cls, \
+         patch("master.app.Planner") as mock_planner_cls:
+        mock_pool = AsyncMock()
+        mock_pool_cls.return_value = mock_pool
+        mock_client_cls.return_value = MagicMock()
+        mock_tui_cls.return_value = MagicMock()
+        mock_live = AsyncMock()
+        mock_live_cls.return_value = mock_live
+
+        planner_done = asyncio.Event()
+
+        async def fake_run(task):
+            planner_done.set()
+            return MagicMock(success=True)
+
+        mock_planner_cls.return_value.run = fake_run
+
+        await app.start()
+        app._router.route = AsyncMock(return_value=MagicMock(
+            project="myapp", kind="feature", summary="test task"
+        ))
+
+        await app._handle_input("test task")
+        assert len(app._planner_tasks) == 1
+
+        await asyncio.wait_for(planner_done.wait(), timeout=2.0)
+        await asyncio.sleep(0.05)
+        assert len(app._planner_tasks) == 0
+
+        await app.stop()
+
+
+@pytest.mark.asyncio
+async def test_app_planner_crash_logged(app: MasterApp, caplog) -> None:
+    import logging
+    with patch("master.app.MasterTUI") as mock_tui_cls, \
+         patch("master.app.SessionPool") as mock_pool_cls, \
+         patch("master.app.OpenCodeClient") as mock_client_cls, \
+         patch("master.app.LiveServer") as mock_live_cls, \
+         patch("master.app.Planner") as mock_planner_cls:
+        mock_pool = AsyncMock()
+        mock_pool_cls.return_value = mock_pool
+        mock_client_cls.return_value = MagicMock()
+        mock_tui_cls.return_value = MagicMock()
+        mock_live = AsyncMock()
+        mock_live_cls.return_value = mock_live
+
+        async def crashing_run(task):
+            raise RuntimeError("planner exploded")
+
+        mock_planner_cls.return_value.run = crashing_run
+
+        await app.start()
+        app._router.route = AsyncMock(return_value=MagicMock(
+            project="myapp", kind="feature", summary="crash task"
+        ))
+
+        with caplog.at_level(logging.ERROR, logger="master.app"):
+            await app._handle_input("crash task")
+            await asyncio.sleep(0.1)
+
+        assert len(app._planner_tasks) == 0
+        assert any("planner exploded" in r.message for r in caplog.records)
+
+        await app.stop()

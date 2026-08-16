@@ -157,3 +157,32 @@ async def test_get_status(wm: WorkerManager, brief: WorkerBrief, store: Store) -
     await wm.spawn(brief, Path("/tmp/wt"))
     status = await wm.get_status("w1")
     assert status == WorkerStatus.STARTING
+
+
+@pytest.mark.asyncio
+async def test_run_writes_session_id_to_db(wm: WorkerManager, brief: WorkerBrief, store: Store) -> None:
+    worker = await wm.spawn(brief, Path("/tmp/wt"))
+    await wm.run(worker)
+    row = await store.fetch_one("SELECT session_id FROM workers WHERE id = ?", ("w1",))
+    assert row["session_id"] == "sess-1"
+
+
+@pytest.mark.asyncio
+async def test_run_failure_returns_session_id(
+    wm: WorkerManager, brief: WorkerBrief, mock_pool: SessionPool,
+) -> None:
+    mock_pool.send = AsyncMock(side_effect=RuntimeError("session died"))
+    worker = await wm.spawn(brief, Path("/tmp/wt"))
+    result = await wm.run(worker)
+    assert result.success is False
+    assert result.session_id == "sess-1"
+
+
+@pytest.mark.asyncio
+async def test_send_message_uses_db_session_id(wm: WorkerManager, brief: WorkerBrief, mock_pool: SessionPool) -> None:
+    worker = await wm.spawn(brief, Path("/tmp/wt"))
+    await wm.run(worker)
+    mock_pool.send = AsyncMock(return_value="ok")
+    resp = await wm.send_message("w1", "continue")
+    mock_pool.send.assert_called_once_with("sess-1", "continue")
+    assert resp == "ok"
