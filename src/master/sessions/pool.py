@@ -1,0 +1,104 @@
+from __future__ import annotations
+
+from uuid import uuid4
+
+from master.core.enums import Role, SessionStatus
+from master.core.entities import Session
+from master.db.store import Store
+from master.events.bus import EventBus
+from master.events.types import EventType
+from master.sessions.client import OpenCodeClient
+
+
+class SessionPool:
+    def __init__(
+        self,
+        store: Store,
+        bus: EventBus,
+        client: OpenCodeClient,
+        warmup_count: int = 2,
+    ) -> None:
+        self._store = store
+        self._bus = bus
+        self._client = client
+        self._warmup_count = warmup_count
+
+    async def warmup(self) -> None:
+        for _ in range(self._warmup_count):
+            await self._create_session()
+
+    async def acquire(self, role: Role, task_id: str | None = None) -> Session:
+        row = await self._store.fetch_one(
+            "SELECT * FROM sessions WHERE status = ? ORDER BY created_at ASC LIMIT 1",
+            (SessionStatus.IDLE.value,),
+        )
+        if row:
+            session_id = row["id"]
+        else:
+            session_id = await self._create_session()
+
+        await self._store.execute(
+            "UPDATE sessions SET role = ?, task_id = ?, status = ?, "
+            "updated_at = strftime('%Y-%m-%dT%H:%M:%f', 'now') WHERE id = ?",
+            (role.value, task_id, SessionStatus.ACTIVE.value, session_id),
+        )
+
+        await self._bus.emit(
+            EventType.SESSION_CREATED, data={"role": role.value, "session_id": session_id},
+        )
+
+        row = await self._store.fetch_one("SELECT * FROM sessions WHERE id = ?", (session_id,))
+        return Session(
+            id=row["id"],
+            role=Role(row["role"]),
+            pid=row["pid"],
+            port=row["port"],
+            status=SessionStatus(row["status"]),
+            task_id=row["task_id"],
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+        )
+
+    async def release(self, session_id: str) -> None:
+        await self._store.execute(
+            "UPDATE sessions SET status = ?, task_id = NULL, "
+            "updated_at = strftime('%Y-%m-%dT%H:%M:%f', 'now') WHERE id = ?",
+            (SessionStatus.IDLE.value, session_id),
+        )
+        await self._bus.emit(
+            EventType.SESSION_RELEASED, data={"session_id": session_id},
+        )
+
+    async def send(self, session_id: str, prompt: str, *, system: str | None = None) -> str:
+        row = await self._store.fetch_one("SELECT * FROM sessions WHERE id = ?", (session_id,))
+        if not row:
+            raise ValueError(f"session {session_id} not found")
+        return await self._client.send(row["port"], session_id, prompt, system=system)
+
+    async def reap_idle(self, timeout: float) -> int:
+        rows = await self._store.fetch_all(
+            "SELECT * FROM sessions WHERE status = ? "
+            "AND julianday('now') - julianday(updated_at) > ?",
+            (SessionStatus.IDLE.value, timeout / 86400),
+        )
+        for row in rows:
+            await self._client.stop_server(row["pid"])
+            await self._store.execute("DELETE FROM sessions WHERE id = ?", (row["id"],))
+            await self._bus.emit(EventType.SESSION_REAPED, data={"session_id": row["id"]})
+        return len(rows)
+
+    async def shutdown(self) -> None:
+        rows = await self._store.fetch_all("SELECT * FROM sessions")
+        for row in rows:
+            if row["pid"]:
+                await self._client.stop_server(row["pid"])
+        await self._store.execute("DELETE FROM sessions")
+
+    async def _create_session(self) -> str:
+        session_id = uuid4().hex[:12]
+        pid, port = await self._client.start_server()
+        await self._store.execute(
+            "INSERT INTO sessions (id, role, pid, port, status) VALUES (?, ?, ?, ?, ?)",
+            (session_id, Role.WORKER.value, pid, port, SessionStatus.IDLE.value),
+        )
+        return session_id
