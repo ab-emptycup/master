@@ -413,3 +413,63 @@ async def test_planner_releases_session_on_failure(
     await planner.run(task)
 
     mock_pool.release.assert_called_once_with("sess-1")
+
+
+@pytest.mark.asyncio
+async def test_planner_rejects_invalid_state_transition(
+    store, bus, mock_pool, mock_worktrees, mock_worker_mgr, inbox, project,
+):
+    """_set_status rejects invalid transitions like DONE -> RUNNING."""
+    task = _make_task()
+    await _insert_task(store, task)
+
+    planner = Planner(store, bus, mock_pool, mock_worktrees, mock_worker_mgr, inbox, project)
+
+    await store.execute(
+        "UPDATE tasks SET status = ? WHERE id = ?",
+        (TaskStatus.DONE.value, task.id),
+    )
+
+    with pytest.raises(ValueError, match="invalid transition"):
+        await planner._set_status(task.id, TaskStatus.RUNNING)
+
+
+@pytest.mark.asyncio
+async def test_planner_allows_valid_state_transitions(
+    store, bus, mock_pool, mock_worktrees, mock_worker_mgr, inbox, project,
+):
+    """_set_status allows valid transitions like QUEUED -> PLANNING."""
+    task = _make_task()
+    await _insert_task(store, task)
+
+    planner = Planner(store, bus, mock_pool, mock_worktrees, mock_worker_mgr, inbox, project)
+
+    await planner._set_status(task.id, TaskStatus.PLANNING)
+    row = await store.fetch_one("SELECT status FROM tasks WHERE id = ?", (task.id,))
+    assert row["status"] == TaskStatus.PLANNING.value
+
+
+@pytest.mark.asyncio
+async def test_planner_cleans_worktree_on_failure(
+    store, bus, mock_pool, mock_worktrees, mock_worker_mgr, inbox, project, tmp_path,
+):
+    """Worktree is cleaned up when task fails."""
+    task = _make_task()
+    await _insert_task(store, task)
+
+    plan_response = json.dumps({
+        "self_execute": False,
+        "briefs": [{"summary": "work", "files": ["a.py"]}],
+    })
+    worker_response = json.dumps({"status": "done", "summary": "ok", "files": ["a.py"]})
+    mock_pool.send = AsyncMock(side_effect=[plan_response, worker_response, RuntimeError("review crash")])
+
+    wt_dir = tmp_path / ".worktrees" / "t1"
+    wt_dir.mkdir(parents=True)
+    mock_worktrees.create = AsyncMock(return_value=wt_dir)
+
+    planner = Planner(store, bus, mock_pool, mock_worktrees, mock_worker_mgr, inbox, project)
+    result = await planner.run(task)
+
+    assert not result.success
+    mock_worktrees.cleanup.assert_called()

@@ -100,6 +100,7 @@ class InboxManager:
         )
         if card_id in self._waiters:
             self._waiters[card_id].set()
+            self._waiters.pop(card_id, None)
 
     async def pending(self, task_id: str | None = None) -> list[CompoundCard]:
         if task_id:
@@ -133,8 +134,14 @@ class InboxManager:
             "SELECT status, answers FROM inbox WHERE id = ?", (card_id,)
         )
         if row and row["status"] == InboxStatus.ANSWERED.value and row["answers"]:
+            self._waiters.pop(card_id, None)
             return list(_answers_from_json(row["answers"]))
-        await asyncio.wait_for(event.wait(), timeout=timeout)
+        try:
+            await asyncio.wait_for(event.wait(), timeout=timeout)
+        except asyncio.TimeoutError:
+            self._waiters.pop(card_id, None)
+            raise
+        self._waiters.pop(card_id, None)
         row = await self._store.fetch_one(
             "SELECT answers FROM inbox WHERE id = ?", (card_id,)
         )

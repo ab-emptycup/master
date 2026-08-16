@@ -66,11 +66,25 @@ class WorktreeManager:
             if not row or not row["worktree_path"]:
                 return
             worktree_path = Path(row["worktree_path"])
+        cwd = project_path or worktree_path.parent.parent
         if worktree_path.exists():
-            # Find the main repo to run git worktree remove from
-            cwd = project_path or worktree_path.parent.parent
             async with self._lock:
                 await run_git("worktree", "remove", str(worktree_path), "--force", cwd=cwd)
+        # Delete task branches
+        async with self._lock:
+            try:
+                branches_output = await run_git(
+                    "branch", "--list", f"m/{task_id}/*", cwd=cwd,
+                )
+                for branch in branches_output.strip().splitlines():
+                    branch = branch.strip().lstrip("* ")
+                    if branch:
+                        try:
+                            await run_git("branch", "-D", branch, cwd=cwd)
+                        except RuntimeError:
+                            pass
+            except RuntimeError:
+                pass
         await self._bus.emit(EventType.CLEANUP_COMPLETE, task_id=task_id)
 
     async def rebase(self, worktree_path: Path, task_id: str, onto: str = "main") -> RebaseResult:

@@ -98,7 +98,17 @@ class MasterRouter:
                 f'Return JSON: {{"project": "<name>", "kind": "<feature|bug|investigation|chore>", "summary": "<text>"}}'
             )
             response = await self._pool.send(session.id, context)
-            data = json.loads(response)
+            try:
+                data = json.loads(response)
+            except json.JSONDecodeError:
+                await self._bus.emit(
+                    EventType.ROUTE_FAILED,
+                    data={"text": text, "reason": "llm_returned_invalid_json"},
+                )
+                return RouteResult(
+                    project=self._projects[0].name,
+                    summary=text,
+                )
             return RouteResult(
                 project=data["project"],
                 kind=TaskKind(data.get("kind", "feature")),
