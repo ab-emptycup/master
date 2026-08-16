@@ -1,0 +1,328 @@
+from __future__ import annotations
+
+import asyncio
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from master.core.enums import EscalationType, Role, TaskKind, TaskStatus, WorkerStatus
+from master.core.entities import Answer, Question, Task, WorkerBrief, make_worker_id
+from master.db.store import Store
+from master.events.bus import EventBus
+from master.events.types import EventType
+from master.inbox.manager import InboxManager
+from master.roles.worker import WorkerManager, WorkerResult
+from master.sessions.pool import SessionPool
+from master.worktree.manager import WorktreeManager
+
+
+@dataclass(frozen=True, slots=True)
+class TaskResult:
+    task_id: str
+    success: bool
+    summary: str
+    files_changed: list[str] = field(default_factory=list)
+    error: str | None = None
+
+
+@dataclass
+class ProjectConfig:
+    name: str
+    path: Path
+    aliases: tuple[str, ...] = ()
+    max_workers: int = 4
+
+
+class Planner:
+    def __init__(
+        self,
+        store: Store,
+        bus: EventBus,
+        pool: SessionPool,
+        worktrees: WorktreeManager,
+        workers: WorkerManager,
+        inbox: InboxManager,
+        project: ProjectConfig,
+    ) -> None:
+        self._store = store
+        self._bus = bus
+        self._pool = pool
+        self._worktrees = worktrees
+        self._workers = workers
+        self._inbox = inbox
+        self._project = project
+        self._session_id: str | None = None
+
+    async def run(self, task: Task) -> TaskResult:
+        try:
+            await self._set_status(task.id, TaskStatus.PLANNING)
+
+            session = await self._pool.acquire(Role.PLANNER, task_id=task.id)
+            self._session_id = session.id
+
+            # Phase 1: Research
+            plan = await self._research_and_plan(task)
+
+            if plan.get("self_execute"):
+                # Planner handles trivial changes directly
+                result = await self._self_execute(task, plan)
+                await self._set_status(task.id, TaskStatus.REVIEWING)
+                await self._bus.emit(
+                    EventType.PLANNER_SELF_EXECUTED, task_id=task.id,
+                    data={"summary": result.summary, "files": result.files_changed},
+                )
+            else:
+                # Phase 2: Design (questions if needed)
+                if plan.get("questions"):
+                    await self._gather_input(task, plan["questions"])
+
+                # Phase 3: Plan + Phase 4: Execute
+                await self._set_status(task.id, TaskStatus.RUNNING)
+                briefs = plan.get("briefs", [])
+
+                await self._bus.emit(
+                    EventType.PLAN_CREATED, task_id=task.id,
+                    data={"briefs": len(briefs), "choices": plan.get("choices", [])},
+                )
+
+                # Create worktree
+                wt_path = await self._worktrees.create(
+                    self._project.path, task.id,
+                )
+                await self._store.execute(
+                    "UPDATE tasks SET worktree_path = ? WHERE id = ?",
+                    (str(wt_path), task.id),
+                )
+
+                results = await self._execute_workers(task, briefs, wt_path)
+
+                # Phase 5: Review
+                await self._set_status(task.id, TaskStatus.REVIEWING)
+                review = await self._review(task, results)
+
+                if review.get("issues"):
+                    await self._bus.emit(
+                        EventType.REVIEW_FAILED, task_id=task.id,
+                        data={"findings": review["issues"]},
+                    )
+                    await self._bus.emit(
+                        EventType.REWORK_REQUESTED, task_id=task.id,
+                        data={"findings": review["issues"]},
+                    )
+                    await self._set_status(task.id, TaskStatus.RUNNING)
+                    rework_results = await self._rework(task, results, review["issues"], wt_path)
+                    results = rework_results
+                    await self._set_status(task.id, TaskStatus.REVIEWING)
+
+                await self._bus.emit(EventType.REVIEW_PASSED, task_id=task.id)
+
+                result = TaskResult(
+                    task_id=task.id,
+                    success=True,
+                    summary=f"completed {len(results)} subtasks",
+                    files_changed=[f for r in results for f in r.files_changed],
+                )
+
+            # Phase 6: Integrate
+            await self._set_status(task.id, TaskStatus.INTEGRATING)
+            await self._integrate(task)
+            await self._set_status(task.id, TaskStatus.DONE)
+            await self._bus.emit(EventType.TASK_COMPLETED, task_id=task.id)
+
+            if self._session_id:
+                await self._pool.release(self._session_id)
+
+            return result
+
+        except Exception as exc:
+            await self._set_status(task.id, TaskStatus.FAILED)
+            await self._bus.emit(
+                EventType.TASK_FAILED, task_id=task.id,
+                data={"error": str(exc)},
+            )
+            if self._session_id:
+                await self._pool.release(self._session_id)
+            return TaskResult(
+                task_id=task.id, success=False,
+                summary="", error=str(exc),
+            )
+
+    async def _research_and_plan(self, task: Task) -> dict:
+        await self._bus.emit(EventType.RESEARCH_STARTED, task_id=task.id)
+        prompt = (
+            f"Task: {task.summary}\n"
+            f"Kind: {task.kind.value}\n"
+            f"Project: {task.project}\n\n"
+            f"Research and plan this task. Return JSON:\n"
+            f'{{"self_execute": bool, "briefs": [{{"summary": str, "files": [str]}}], '
+            f'"questions": [{{"text": str, "options": [str], "recommended": int}}], '
+            f'"choices": [str]}}'
+        )
+        response = await self._pool.send(self._session_id, prompt)
+        await self._bus.emit(EventType.RESEARCH_COMPLETE, task_id=task.id)
+
+        try:
+            return json.loads(response)
+        except json.JSONDecodeError:
+            return {"self_execute": False, "briefs": [{"summary": task.summary, "files": []}]}
+
+    async def _self_execute(self, task: Task, plan: dict) -> TaskResult:
+        prompt = (
+            f"Self-execute this trivial change:\n{task.summary}\n"
+            f"Return JSON: {{\"summary\": str, \"files\": [str]}}"
+        )
+        response = await self._pool.send(self._session_id, prompt)
+        try:
+            data = json.loads(response)
+        except json.JSONDecodeError:
+            data = {"summary": response, "files": []}
+        return TaskResult(
+            task_id=task.id, success=True,
+            summary=data.get("summary", ""),
+            files_changed=data.get("files", []),
+        )
+
+    async def _gather_input(self, task: Task, raw_questions: list[dict]) -> None:
+        questions = [
+            Question(
+                text=q["text"],
+                options=tuple(q.get("options", ())),
+                recommended=q.get("recommended", 0),
+                followups=q.get("followups", {}),
+            )
+            for q in raw_questions
+        ]
+        card_id = await self._inbox.create_card(task.id, questions)
+        answers = await self._inbox.wait_for_answer(card_id, timeout=600)
+        # Feed answers back to the planner session for context
+        if answers:
+            answer_text = ", ".join(
+                f"Q{a.question_index}: option {a.selected_option}" + (
+                    f" ({a.clarification})" if a.clarification else ""
+                )
+                for a in answers
+            )
+            await self._pool.send(
+                self._session_id,
+                f"User answered: {answer_text}. Adjust the plan accordingly.",
+            )
+
+    async def _execute_workers(
+        self, task: Task, briefs: list[dict], wt_path: Path,
+    ) -> list[WorkerResult]:
+        # Group briefs by file overlap
+        independent: list[WorkerBrief] = []
+        for i, b in enumerate(briefs):
+            worker_id = make_worker_id(task.id, i)
+            independent.append(WorkerBrief(
+                worker_id=worker_id,
+                task_id=task.id,
+                summary=b.get("summary", ""),
+                files=tuple(b.get("files", ())),
+            ))
+
+        # Detect file conflicts
+        parallel, serial = self._partition_by_conflict(independent)
+
+        results: list[WorkerResult] = []
+
+        # Run parallel workers concurrently
+        if parallel:
+            tasks = []
+            for brief in parallel:
+                worker = await self._workers.spawn(brief, wt_path)
+                tasks.append(self._workers.run(worker))
+            results.extend(await asyncio.gather(*tasks))
+
+        # Run serial workers sequentially
+        for brief in serial:
+            worker = await self._workers.spawn(brief, wt_path)
+            result = await self._workers.run(worker)
+            results.append(result)
+
+        return results
+
+    def _partition_by_conflict(
+        self, briefs: list[WorkerBrief],
+    ) -> tuple[list[WorkerBrief], list[WorkerBrief]]:
+        seen_files: set[str] = set()
+        parallel: list[WorkerBrief] = []
+        serial: list[WorkerBrief] = []
+
+        for brief in briefs:
+            files = set(brief.files)
+            if files & seen_files:
+                serial.append(brief)
+            else:
+                parallel.append(brief)
+                seen_files |= files
+
+        return parallel, serial
+
+    async def _review(self, task: Task, results: list[WorkerResult]) -> dict:
+        await self._bus.emit(EventType.REVIEW_STARTED, task_id=task.id)
+        summary = "\n".join(
+            f"Worker {r.worker_id}: {r.summary} (files: {r.files_changed})"
+            for r in results if r.success
+        )
+        prompt = (
+            f"Review these worker results for plan adherence, correctness, security:\n"
+            f"{summary}\n"
+            f"Return JSON: {{\"approved\": bool, \"issues\": [str]}}"
+        )
+        response = await self._pool.send(self._session_id, prompt)
+        try:
+            data = json.loads(response)
+        except json.JSONDecodeError:
+            data = {"approved": True, "issues": []}
+
+        if data.get("approved", True):
+            return {"issues": []}
+        return {"issues": data.get("issues", ["unspecified issue"])}
+
+    async def _rework(
+        self, task: Task, original_results: list[WorkerResult],
+        issues: list[str], wt_path: Path,
+    ) -> list[WorkerResult]:
+        # Re-engage existing workers with fix instructions
+        rework_briefs = []
+        for i, issue in enumerate(issues):
+            worker_id = make_worker_id(task.id, len(original_results) + i)
+            rework_briefs.append(WorkerBrief(
+                worker_id=worker_id,
+                task_id=task.id,
+                summary=f"Fix: {issue}",
+            ))
+
+        results = list(original_results)
+        for brief in rework_briefs:
+            worker = await self._workers.spawn(brief, wt_path)
+            result = await self._workers.run(worker)
+            results.append(result)
+
+        return results
+
+    async def _integrate(self, task: Task) -> None:
+        row = await self._store.fetch_one(
+            "SELECT worktree_path FROM tasks WHERE id = ?", (task.id,),
+        )
+        if row and row["worktree_path"]:
+            wt_path = Path(row["worktree_path"])
+            # Rebase then fast-forward
+            rebase_result = await self._worktrees.rebase(wt_path, task.id)
+            if not rebase_result.success:
+                # Attempt to resolve or raise
+                raise RuntimeError(f"rebase failed: {rebase_result.conflicts}")
+
+            await self._worktrees.fast_forward(
+                self._project.path, wt_path, task.id,
+            )
+            await self._worktrees.cleanup(
+                task.id, project_path=self._project.path, worktree_path=wt_path,
+            )
+
+    async def _set_status(self, task_id: str, status: TaskStatus) -> None:
+        await self._store.execute(
+            "UPDATE tasks SET status = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%f', 'now') WHERE id = ?",
+            (status.value, task_id),
+        )
