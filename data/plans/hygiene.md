@@ -142,9 +142,13 @@ for each dir in {project}/.worktrees/*:
   task = SELECT status FROM tasks WHERE id = task_id
   if task is NULL or task.status in (done, failed, cancelled):
     if git_status_dirty(dir):
-      git stash push -m "hygiene-{task_id}-{timestamp}" in dir
-      record experience (category: uncommitted_stash, content: stash ref)
-      emit hygiene_uncommitted_stashed
+      rescue_branch = "hygiene/rescued/{task_id}"
+      git add -A in dir
+      git commit -m "hygiene: rescue uncommitted work from {task_id}" in dir
+      git branch rescue_branch HEAD in dir
+      record experience (category: uncommitted_rescue, content: rescue_branch)
+      emit hygiene_uncommitted_rescued
+      stream: ▸ hygiene : rescued uncommitted work → branch {rescue_branch}
     git worktree remove --force dir
     emit hygiene_worktree_cleaned
 ```
@@ -179,66 +183,85 @@ AND julianday('now') - julianday(updated_at) > completed_retention / 86400
 
 Emit `hygiene_completed_pruned` with counts.
 
-## Evolving Policy
+## Policy
 
-Hygiene actions feed the experience/learning system. Repeating patterns
-become automatic policy.
+Hygiene policies are **config, not learned behavior**. The root causes
+and responses are enumerable. The learning system can suggest config
+changes, but policies are deterministic.
 
-### Recording
+### Config
 
-When the user responds to a hygiene inbox card:
-
-```
-experience.record(
-  project=task.project,
-  role="hygiene",
-  category="stuck_{resource_type}",
-  content="root_cause={cause}, action={user_choice}",
-  source_task_id=task.id,
-)
+```toml
+[hygiene.policy]
+on_planner_crash = "retry"      # retry | fail | ask
+on_process_hung = "kill"        # kill | ask
+on_awaiting_user = "renotify"   # renotify | ask
+on_deadlock = "fail"            # retry | fail | ask
+on_uncommitted = "rescue"       # rescue | ask | preserve
 ```
 
-### Extraction
-
-On every new hygiene experience, the learning extractor checks:
-
-```
-similar = experiences.similar(role="hygiene", category=same_category)
-matches = [e for e in similar if same root_cause AND same action]
-if len(matches) >= 3:
-  candidate = "When {root_cause}, auto-{action}"
-  inbox.create_card(task_id=None, questions=[
-    Question(
-      text=f"You've chosen '{action}' for '{root_cause}' {len(matches)} times. Auto-apply in future?",
-      options=("Yes, auto-apply", "No, keep asking"),
-      recommended=0,
-    )
-  ])
-```
+- `retry` — re-queue the task, start a fresh planner
+- `fail` — mark failed, clean up resources
+- `kill` — kill the hung process, then apply `on_deadlock` policy
+- `ask` — create inbox card with diagnosis + options
+- `renotify` — re-emit the inbox question notification
+- `rescue` — commit uncommitted changes to orphan branch, then clean
+- `preserve` — leave the worktree untouched
 
 ### Application
 
 When `diagnose_tasks()` or `diagnose_workers()` finds a stuck resource:
 
 ```
-learning = learnings.active_for_prompt(role="hygiene")
-for policy in parse_policies(learning):
-  if policy.root_cause == diagnosed_cause:
-    apply(policy.action)
-    bus.emit(hygiene_auto_action, data={
-      "task_id": task.id,
-      "root_cause": cause,
-      "action": policy.action,
-      "policy": policy.content,
-    })
-    return  # skip inbox card
+cause = diagnose(task)
+action = config.hygiene.policy[cause]
+if action == "ask":
+  create inbox card with diagnosis + recommended action
+else:
+  apply(action)
+  bus.emit(hygiene_auto_action, data={
+    "task_id": task.id,
+    "root_cause": cause,
+    "action": action,
+  })
+```
+
+### Learning integration
+
+The learning system can *suggest* policy changes:
+
+```
+When the user responds "retry" to an "ask" inbox card 3+ times
+for the same root cause:
+  → inbox: "You always retry on planner crash. Set on_planner_crash = retry?"
+  → User confirms → update config
 ```
 
 Stream output for auto-actions:
 
 ```
-▸ hygiene       : auto-retried auth (planner crash, learned policy)
+▸ hygiene       : auto-retried auth (planner crash, policy)
 ```
+
+## Safety Rules
+
+Hygiene NEVER destroys work. Every action must be provably safe.
+
+| Action | Safe when | Unsafe when | Guard |
+|---|---|---|---|
+| Kill session | PID is dead (OS check) | Process still running and assigned to active task | Check PID alive AND task terminal |
+| Fail task | Planner PID dead AND no recent events | Task has events < 5 min old | Check last event timestamp |
+| Remove worktree | No uncommitted changes AND task terminal | Dirty worktree | Always check `git status --porcelain` first |
+| Delete branch | Fully merged into main AND task terminal | Branch has unmerged commits | Check `git branch --merged` |
+| Expire inbox card | Card age > threshold AND no planner waiting | Planner is `await wait_for_answer()` | Check if any waiter exists |
+| Prune events | Event age > retention | Events needed for active task recovery | Only prune events for terminal tasks |
+| Archive task rows | Task done/failed/cancelled AND age > retention | Task has active workers or sessions | Check workers and sessions tables |
+
+**If any guard fails → skip that resource, log why, move on.**
+
+Uncommitted changes are always rescued to `hygiene/rescued/{task_id}` orphan
+branches before cleaning. These branches are never auto-deleted — the user
+must explicitly remove them after review.
 
 ## Startup Recovery Additions
 
@@ -274,9 +297,9 @@ Before discarding a worktree:
 
 ```
 if git_status_dirty(worktree_path):
-  stash changes
+  rescue to orphan branch hygiene/rescued/{task_id}
   record experience
-  add to inbox: "task {id} had uncommitted changes (stashed). Review?"
+  add to inbox: "task {id} had uncommitted changes → rescued to branch hygiene/rescued/{id}"
 ```
 
 ## Configuration
@@ -312,7 +335,7 @@ Add to `EventType` enum:
 | `hygiene_worktree_cleaned` | `clean_worktrees()` |
 | `hygiene_events_pruned` | `prune_events()` |
 | `hygiene_completed_pruned` | `prune_completed()` |
-| `hygiene_uncommitted_stashed` | `clean_worktrees()`, startup recovery |
+| `hygiene_uncommitted_rescued` | `clean_worktrees()`, startup recovery |
 | `hygiene_auto_action` | `diagnose_tasks()`, `diagnose_workers()` |
 
 ## Stream Format
@@ -322,7 +345,7 @@ Add to `EventType` enum:
 | Sessions reaped | `▸ hygiene       : reaped 3 idle sessions` | dim |
 | Branches cleaned | `▸ hygiene       : deleted 5 orphaned branches` | dim |
 | Worktrees cleaned | `▸ hygiene       : removed 2 orphaned worktrees` | dim |
-| Uncommitted stashed | `▸ hygiene       : stashed uncommitted changes for task a3f2` | yellow |
+| Uncommitted rescued | `▸ hygiene       : rescued uncommitted work → branch hygiene/rescued/a3f2` | yellow |
 | Events pruned | `▸ hygiene       : pruned 1,204 events older than 7d` | dim |
 | Completed pruned | `▸ hygiene       : archived 8 completed tasks` | dim |
 | Inbox expired | `▸ hygiene       : expired 2 unanswered inbox cards` | dim |
@@ -361,5 +384,5 @@ src/master/
     __init__.py
     service.py    — HygieneService class, background loop, CLI entry
     diagnosis.py  — stuck-task and stuck-worker diagnosis logic
-    policy.py     — learning-based auto-action resolution
+    policy.py     — config-driven policy resolution
 ```
