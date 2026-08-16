@@ -810,10 +810,7 @@ class MasterTUI(App[None]):
                     selected_line = len(log.lines)
                 marker = "▶ " if selected else "  "
                 color = _task_line_color(task.activity, task.state)
-                title_style = (
-                    f"bold reverse {color}" if selected and log.has_focus
-                    else f"bold {color}"
-                )
+                title_style = f"bold {color}"
                 parts: list[tuple[str, str]] = [
                     (marker, "bold #88c0d0" if selected else "#4c566a"),
                     ("├─ ", color),

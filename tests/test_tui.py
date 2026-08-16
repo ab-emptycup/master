@@ -786,8 +786,18 @@ async def test_queue_navigation_is_bounded_and_does_not_capture_input_keys(tmp_p
         queue = tui.query_one("#task-queues", TaskQueueLog)
         await pilot.press("tab")
         assert queue.has_focus
+        assert all(
+            style is None or not style.reverse
+            for line in queue.lines
+            for _, style, _ in line._segments
+        )
         await pilot.press("k", "j", "j", "j")
         assert tui._selected_task == ("master", "two")
+        assert all(
+            style is None or not style.reverse
+            for line in queue.lines
+            for _, style, _ in line._segments
+        )
         await pilot.press("up", "up")
         assert tui._selected_task == ("master", "one")
 
