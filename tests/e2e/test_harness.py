@@ -143,7 +143,7 @@ async def test_harness_stream_capture(tmp_path):
             EventType.TASK_COMPLETED, project="myapp", task_id="t1",
             data={"summary": "done"},
         )
-        h.assert_stream("myapp")
+        h.assert_stream("t1")
     finally:
         await h.teardown()
 
