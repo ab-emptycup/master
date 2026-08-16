@@ -686,6 +686,32 @@ async def test_tui_hides_active_worker_detail_and_preserves_task_activity(
 
 
 @pytest.mark.asyncio
+async def test_tui_displays_task_token_total(tmp_path: Path) -> None:
+    notifications = NotificationBus(tmp_path / "notifications.jsonl")
+
+    async def ignore(_: object) -> None:
+        pass
+
+    queues = (
+        ManagerQueueView(
+            "master",
+            "workers",
+            (
+                TaskQueueView(
+                    "task-1", "Cache-aware task", "started", "workers 2/2", token_count=2_100
+                ),
+            ),
+        ),
+    )
+    tui = MasterTUI(notifications, ignore, ignore, lambda: False, lambda: None, lambda: queues)
+
+    async with tui.run_test(size=(100, 30)):
+        rendered = "\n".join(line.text for line in tui.query_one("#task-queues", RichLog).lines)
+
+        assert "Cache-aware task  2.1K" in rendered
+
+
+@pytest.mark.asyncio
 async def test_tui_labels_tasks_hidden_by_overflow_instead_of_queue_empty(tmp_path: Path) -> None:
     notifications = NotificationBus(tmp_path / "notifications.jsonl")
 

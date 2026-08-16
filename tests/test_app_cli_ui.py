@@ -1749,6 +1749,40 @@ def test_manager_queue_snapshot_tracks_worker_progress_and_staleness(tmp_path: P
     assert [item.id for item in workers] == [worker.id, stopped.id]
 
 
+def test_manager_queue_snapshot_excludes_cached_worker_input_tokens(tmp_path: Path) -> None:
+    config = MasterConfig.load(config_file(tmp_path))
+    app = MasterApplication(config)
+    backlog = app.backlogs.for_project("project-0")
+    task = Task.create("Show cache-excluded task tokens")
+    backlog.add(task)
+    backlog.transition(task.id, TaskState.STARTED)
+    app.state.sessions["cached-worker"] = SessionRecord(
+        "cached-worker",
+        SessionRole.WORKER,
+        "project-0",
+        "http://example.test",
+        1234,
+        SessionStatus.BUSY,
+        task_id=task.id,
+        token_count=2_000,
+        latest_cache_read_tokens=1_500,
+    )
+    app.state.sessions["uncached-worker"] = SessionRecord(
+        "uncached-worker",
+        SessionRole.WORKER,
+        "project-0",
+        "http://example.test",
+        1235,
+        SessionStatus.IDLE,
+        task_id=task.id,
+        token_count=1_600,
+    )
+
+    queue_task = app.manager_queue_snapshot()[0].tasks[0]
+
+    assert queue_task.token_count == 2_100
+
+
 def test_manager_queue_snapshot_marks_manager_and_reviewed_worker(tmp_path: Path) -> None:
     config = MasterConfig.load(config_file(tmp_path))
     app = MasterApplication(config)

@@ -3459,9 +3459,8 @@ class MasterApplication:
             for record in ordered_workers
         )
         task_tokens = sum(
-            record.token_count
-            for record in self.state.sessions.values()
-            if record.task_id == task.id
+            max(0, record.token_count - record.latest_cache_read_tokens)
+            for record in worker_records
         )
         return TaskQueueView(
             task.id, task.title, task.state.value, activity, feedback, worker_views, task_tokens
