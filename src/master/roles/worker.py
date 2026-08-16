@@ -18,6 +18,7 @@ class WorkerResult:
     worker_id: str
     success: bool
     summary: str
+    session_id: str | None = None
     files_changed: list[str] = field(default_factory=list)
     deviations: list[str] = field(default_factory=list)
     error: str | None = None
@@ -83,6 +84,7 @@ class WorkerManager:
                 await self._update_status(worker.id, WorkerStatus.BLOCKED)
                 return WorkerResult(
                     worker_id=worker.id, success=False,
+                    session_id=session.id,
                     summary=data.get("message", "escalation"),
                 )
 
@@ -94,6 +96,7 @@ class WorkerManager:
             )
             return WorkerResult(
                 worker_id=worker.id, success=True,
+                session_id=session.id,
                 summary=data.get("summary", ""),
                 files_changed=data.get("files", []),
                 deviations=data.get("deviations", []),

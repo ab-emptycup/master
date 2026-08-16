@@ -59,6 +59,7 @@ class Planner:
 
             session = await self._pool.acquire(Role.PLANNER, task_id=task.id)
             self._session_id = session.id
+            self._worker_session_ids: list[str] = []
 
             # Phase 1: Research
             plan = await self._research_and_plan(task)
@@ -95,6 +96,9 @@ class Planner:
                 )
 
                 results = await self._execute_workers(task, briefs, wt_path)
+                self._worker_session_ids.extend(
+                    r.session_id for r in results if r.session_id
+                )
 
                 # Phase 5: Review
                 await self._set_status(task.id, TaskStatus.REVIEWING)
@@ -129,9 +133,6 @@ class Planner:
             await self._set_status(task.id, TaskStatus.DONE)
             await self._bus.emit(EventType.TASK_COMPLETED, task_id=task.id)
 
-            if self._session_id:
-                await self._pool.release(self._session_id)
-
             return result
 
         except Exception as exc:
@@ -140,12 +141,15 @@ class Planner:
                 EventType.TASK_FAILED, task_id=task.id,
                 data={"error": str(exc)},
             )
-            if self._session_id:
-                await self._pool.release(self._session_id)
             return TaskResult(
                 task_id=task.id, success=False,
                 summary="", error=str(exc),
             )
+        finally:
+            for wid in self._worker_session_ids:
+                await self._pool.release(wid)
+            if self._session_id:
+                await self._pool.release(self._session_id)
 
     async def _research_and_plan(self, task: Task) -> dict:
         await self._bus.emit(EventType.RESEARCH_STARTED, task_id=task.id)
