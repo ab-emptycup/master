@@ -73,6 +73,10 @@ class FakeOpenCodeServer:
     def set_upstream(self, url: str) -> None:
         self._upstream = url
 
+    def register_session(self, session_id: str, role: str) -> None:
+        """Directly register a session with a known role (for harness use)."""
+        self._sessions[session_id] = {"id": session_id, "title": f"{role} session", "role": role}
+
     def _capture(self, method: str, path: str, body: dict | None,
                  session_id: str | None = None) -> None:
         role = self._sessions.get(session_id, {}).get("role") if session_id else None
@@ -103,7 +107,7 @@ class FakeOpenCodeServer:
 
     async def _create_session(self, request: web.Request) -> web.Response:
         body = await request.json()
-        sid = f"fake-{uuid.uuid4().hex[:8]}"
+        sid = body.get("id") or f"fake-{uuid.uuid4().hex[:8]}"
         role = self._infer_role(body.get("title", ""))
         self._sessions[sid] = {"id": sid, "title": body.get("title", ""), "role": role}
         self._capture("POST", "/session", body)

@@ -23,8 +23,10 @@ from master.ui.renderer import StreamRenderer
 class FakeOpenCodeClient:
     """Replaces OpenCodeClient, routing to FakeOpenCodeServer via HTTP."""
 
-    def __init__(self, server_url: str) -> None:
+    def __init__(self, server_url: str, store: Store | None = None) -> None:
         self._url = server_url
+        self._store = store
+        self._registered: set[str] = set()
 
     async def start_server(self) -> tuple[int, int]:
         return (0, 0)
@@ -42,9 +44,30 @@ class FakeOpenCodeClient:
         result = await asyncio.to_thread(self._urlopen_json, req)
         return result["id"]
 
+    async def _ensure_registered(self, session_id: str) -> None:
+        """Lazily register session on fake server with role from DB."""
+        if session_id in self._registered:
+            return
+        title = session_id
+        if self._store:
+            row = await self._store.fetch_one(
+                "SELECT role FROM sessions WHERE id = ?", (session_id,),
+            )
+            if row:
+                title = f"{row['role']} session {session_id}"
+        import urllib.request
+        data = json.dumps({"title": title, "id": session_id}).encode()
+        req = urllib.request.Request(
+            f"{self._url}/session", data=data,
+            headers={"Content-Type": "application/json"}, method="POST",
+        )
+        await asyncio.to_thread(self._urlopen_json, req)
+        self._registered.add(session_id)
+
     async def send(
         self, port: int, session_id: str, prompt: str, *, system: str | None = None,
     ) -> str:
+        await self._ensure_registered(session_id)
         import urllib.request
         body: dict[str, Any] = {"parts": [{"type": "text", "text": prompt}]}
         if system:
@@ -126,7 +149,7 @@ class TestHarness:
         self._bus = EventBus(self._store)
         self._bus.subscribe(self._on_event)
 
-        client = FakeOpenCodeClient(self._server.url)
+        client = FakeOpenCodeClient(self._server.url, self._store)
         self._pool = SessionPool(self._store, self._bus, client, warmup_count=0)
         self._inbox = InboxManager(self._store, self._bus)
 
