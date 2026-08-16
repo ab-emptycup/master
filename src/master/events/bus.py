@@ -1,0 +1,105 @@
+from __future__ import annotations
+
+import json
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from master.db.store import Store
+from master.events.types import EventRecord, EventType
+
+Unsubscribe = Callable[[], None]
+
+
+class EventBus:
+    def __init__(self, store: Store) -> None:
+        self._store = store
+        self._subscribers: list[Callable[[EventRecord], Awaitable[None]]] = []
+
+    async def emit(
+        self,
+        event_type: EventType,
+        *,
+        task_id: str | None = None,
+        worker_id: str | None = None,
+        project: str | None = None,
+        data: dict[str, Any] | None = None,
+    ) -> EventRecord:
+        data = data or {}
+        data_json = json.dumps(data)
+        await self._store.db.execute(
+            "INSERT INTO events (type, task_id, worker_id, project, data) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (event_type.value, task_id, worker_id, project, data_json),
+        )
+        await self._store.db.commit()
+        row_id = await self._store.fetch_val("SELECT last_insert_rowid()")
+
+        full = await self._store.fetch_one("SELECT * FROM events WHERE id = ?", (row_id,))
+        record = EventRecord(
+            id=full["id"],
+            timestamp=full["timestamp"],
+            type=EventType(full["type"]),
+            task_id=full["task_id"],
+            worker_id=full["worker_id"],
+            project=full["project"],
+            data=json.loads(full["data"]) if full["data"] else {},
+        )
+
+        for callback in self._subscribers[:]:
+            await callback(record)
+
+        return record
+
+    async def query(
+        self,
+        *,
+        types: list[EventType] | None = None,
+        task_id: str | None = None,
+        since: str | None = None,
+        limit: int | None = None,
+    ) -> list[EventRecord]:
+        clauses: list[str] = []
+        params: list[Any] = []
+
+        if types:
+            placeholders = ",".join("?" for _ in types)
+            clauses.append(f"type IN ({placeholders})")
+            params.extend(t.value for t in types)
+        if task_id:
+            clauses.append("task_id = ?")
+            params.append(task_id)
+        if since:
+            clauses.append("timestamp > ?")
+            params.append(since)
+
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        order = "ORDER BY id DESC"
+        limit_clause = f"LIMIT {limit}" if limit else ""
+
+        rows = await self._store.fetch_all(
+            f"SELECT * FROM events {where} {order} {limit_clause}",
+            tuple(params),
+        )
+        return [
+            EventRecord(
+                id=r["id"],
+                timestamp=r["timestamp"],
+                type=EventType(r["type"]),
+                task_id=r["task_id"],
+                worker_id=r["worker_id"],
+                project=r["project"],
+                data=json.loads(r["data"]) if r["data"] else {},
+            )
+            for r in rows
+        ]
+
+    def subscribe(
+        self, callback: Callable[[EventRecord], Awaitable[None]]
+    ) -> Unsubscribe:
+        self._subscribers.append(callback)
+
+        def unsub() -> None:
+            if callback in self._subscribers:
+                self._subscribers.remove(callback)
+
+        return unsub
