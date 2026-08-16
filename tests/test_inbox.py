@@ -171,3 +171,20 @@ async def test_get_card_returns_full_card(inbox: InboxManager) -> None:
     assert card.questions[0].text == "Session storage?"
     assert card.questions[0].options == ("JWT", "opaque", "other")
     assert card.questions[0].recommended == 0
+
+
+async def test_answer_cleans_waiter(inbox: InboxManager) -> None:
+    """Answering a card removes its waiter entry."""
+    card_id = await inbox.create_card("task-1", _make_questions())
+    assert card_id in inbox._waiters
+    await inbox.answer(card_id, [Answer(question_index=0, selected_option=0)])
+    assert card_id not in inbox._waiters
+
+
+async def test_wait_for_answer_timeout_cleans_waiter(inbox: InboxManager) -> None:
+    """Timing out on wait_for_answer removes the waiter entry."""
+    card_id = await inbox.create_card("task-1", _make_questions())
+    assert card_id in inbox._waiters
+    with pytest.raises(asyncio.TimeoutError):
+        await inbox.wait_for_answer(card_id, timeout=0.05)
+    assert card_id not in inbox._waiters

@@ -137,3 +137,17 @@ async def test_llm_fallback_releases_on_error(
     with pytest.raises(RuntimeError):
         await router.route("vague thing")
     mock_pool.release.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_llm_fallback_json_error_returns_first_project(
+    router: MasterRouter, mock_pool: SessionPool, bus: EventBus,
+) -> None:
+    """When LLM returns non-JSON, router falls back to first project."""
+    mock_pool.send = AsyncMock(return_value="not valid json at all")
+    result = await router.route("vague thing")
+    assert result.project == "myapp"
+    assert result.summary == "vague thing"
+    events = await bus.query(types=[EventType.ROUTE_FAILED])
+    assert len(events) == 1
+    assert events[0].data["reason"] == "llm_returned_invalid_json"

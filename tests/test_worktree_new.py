@@ -9,7 +9,7 @@ from master.db.store import Store
 from master.db.schema import initialize
 from master.events.bus import EventBus
 from master.events.types import EventType
-from master.worktree.manager import WorktreeManager, RebaseResult
+from master.worktree.manager import WorktreeManager, RebaseResult, run_git
 
 
 def git(repo: Path, *args: str) -> str:
@@ -159,3 +159,19 @@ async def test_cleanup_emits_event(wt: WorktreeManager, tmp_path: Path, bus: Eve
     events = await bus.query(types=[EventType.CLEANUP_COMPLETE])
     assert len(events) == 1
     assert events[0].task_id == "t1"
+
+
+@pytest.mark.asyncio
+async def test_cleanup_deletes_branches(wt: WorktreeManager, tmp_path: Path) -> None:
+    """Cleanup removes task branches after removing the worktree."""
+    repo = make_repo(tmp_path)
+    wt_path = await wt.create(repo, "t1")
+    # Verify branch exists
+    branches = await run_git("branch", "--list", "m/t1/*", cwd=repo)
+    assert "m/t1/0" in branches
+
+    await wt.cleanup("t1", project_path=repo, worktree_path=wt_path)
+
+    # Branch should be gone
+    branches = await run_git("branch", "--list", "m/t1/*", cwd=repo)
+    assert "m/t1/0" not in branches

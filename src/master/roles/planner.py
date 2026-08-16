@@ -5,7 +5,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from master.core.enums import EscalationType, Role, TaskKind, TaskStatus, WorkerStatus
+from master.core.enums import EscalationType, Role, TaskKind, TaskStatus, VALID_TASK_TRANSITIONS, WorkerStatus
 from master.core.entities import Answer, Question, Task, WorkerBrief, make_worker_id
 from master.db.store import Store
 from master.events.bus import EventBus
@@ -52,6 +52,8 @@ class Planner:
         self._inbox = inbox
         self._project = project
         self._session_id: str | None = None
+        self._worktree_path: Path | None = None
+        self._worker_session_ids: list[str] = []
 
     async def run(self, task: Task) -> TaskResult:
         try:
@@ -59,7 +61,6 @@ class Planner:
 
             session = await self._pool.acquire(Role.PLANNER, task_id=task.id)
             self._session_id = session.id
-            self._worker_session_ids: list[str] = []
 
             # Phase 1: Research
             plan = await self._research_and_plan(task)
@@ -90,6 +91,7 @@ class Planner:
                 wt_path = await self._worktrees.create(
                     self._project.path, task.id,
                 )
+                self._worktree_path = wt_path
                 await self._store.execute(
                     "UPDATE tasks SET worktree_path = ? WHERE id = ?",
                     (str(wt_path), task.id),
@@ -150,6 +152,20 @@ class Planner:
                 await self._pool.release(wid)
             if self._session_id:
                 await self._pool.release(self._session_id)
+            # Clean up worktree on failure (success path cleans in _integrate)
+            if self._worktree_path and self._worktree_path.exists():
+                row = await self._store.fetch_one(
+                    "SELECT status FROM tasks WHERE id = ?", (task.id,),
+                )
+                if row and row["status"] == TaskStatus.FAILED.value:
+                    try:
+                        await self._worktrees.cleanup(
+                            task.id,
+                            project_path=self._project.path,
+                            worktree_path=self._worktree_path,
+                        )
+                    except Exception:
+                        pass
 
     async def _research_and_plan(self, task: Task) -> dict:
         await self._bus.emit(EventType.RESEARCH_STARTED, task_id=task.id)
@@ -326,6 +342,16 @@ class Planner:
             )
 
     async def _set_status(self, task_id: str, status: TaskStatus) -> None:
+        row = await self._store.fetch_one(
+            "SELECT status FROM tasks WHERE id = ?", (task_id,),
+        )
+        if row:
+            current = TaskStatus(row["status"])
+            allowed = VALID_TASK_TRANSITIONS.get(current, set())
+            if status not in allowed:
+                raise ValueError(
+                    f"invalid transition: {current.value} → {status.value}"
+                )
         await self._store.execute(
             "UPDATE tasks SET status = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%f', 'now') WHERE id = ?",
             (status.value, task_id),
