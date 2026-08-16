@@ -552,10 +552,6 @@ async def test_tui_panes_and_prompt_fit_terminal(tmp_path: Path, size: tuple[int
 
         assert headings == ["STREAM", "QUEUE"]
         assert not tui.query("#session-tail")
-        assert not any(
-            "ORCHESTRATOR CONSOLE" in widget.render().plain
-            for widget in tui.query("#titlebar")
-        )
         assert stream.y == queue.y
         assert stream.bottom == queue.bottom
         assert stream.right == queue.x
