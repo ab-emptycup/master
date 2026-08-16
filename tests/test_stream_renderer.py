@@ -1,0 +1,201 @@
+from __future__ import annotations
+
+from master.events.types import EventType, EventRecord
+from master.ui.renderer import StreamRenderer
+
+
+def _event(
+    event_type: EventType,
+    task_id: str | None = "auth",
+    worker_id: str | None = None,
+    project: str | None = "myapp",
+    data: dict | None = None,
+) -> EventRecord:
+    return EventRecord(
+        id=1,
+        timestamp="2026-08-16T12:00:00.000",
+        type=event_type,
+        task_id=task_id,
+        worker_id=worker_id,
+        project=project,
+        data=data or {},
+    )
+
+
+def test_hidden_events_return_none() -> None:
+    r = StreamRenderer()
+    hidden = [
+        EventType.SESSION_CREATED,
+        EventType.SESSION_RELEASED,
+        EventType.SESSION_FAILED,
+        EventType.SESSION_REAPED,
+        EventType.CLEANUP_COMPLETE,
+        EventType.REBASE_STARTED,
+        EventType.REBASE_RESOLVED,
+        EventType.RESEARCH_STARTED,
+        EventType.RESEARCH_COMPLETE,
+        EventType.REVIEW_STARTED,
+    ]
+    for et in hidden:
+        assert r.render(_event(et)) is None, f"{et} should be hidden"
+
+
+def test_task_completed_green() -> None:
+    r = StreamRenderer()
+    e = _event(EventType.TASK_COMPLETED, data={"summary": "auth refactor"})
+    line = r.render(e)
+    assert line is not None
+    assert "✓" in line
+    assert "auth" in line
+    assert "done" in line.lower() or "completed" in line.lower() or "auth" in line
+
+
+def test_task_failed_red() -> None:
+    r = StreamRenderer()
+    e = _event(EventType.TASK_FAILED, data={"reason": "review found security issue"})
+    line = r.render(e)
+    assert line is not None
+    assert "✗" in line
+    assert "auth" in line
+    assert "security" in line.lower()
+
+
+def test_merge_complete_few_files() -> None:
+    r = StreamRenderer()
+    e = _event(EventType.MERGE_COMPLETE, data={"files": ["routes.py", "models.py", "config.py"]})
+    line = r.render(e)
+    assert line is not None
+    assert "✓" in line
+    assert "routes.py" in line
+    assert "models.py" in line
+
+
+def test_merge_complete_many_files() -> None:
+    r = StreamRenderer()
+    files = ["a.py", "b.py", "c.py", "d.py", "e.py", "f.py", "g.py"]
+    e = _event(EventType.MERGE_COMPLETE, data={"files": files})
+    line = r.render(e)
+    assert line is not None
+    assert "7 files" in line
+    assert "a.py" not in line
+
+
+def test_plan_created_cyan() -> None:
+    r = StreamRenderer()
+    e = _event(EventType.PLAN_CREATED, data={"choices": "using JWT, session table, 15min expiry"})
+    line = r.render(e)
+    assert line is not None
+    assert "auth" in line
+    assert "JWT" in line
+
+
+def test_worker_started() -> None:
+    r = StreamRenderer()
+    e = _event(EventType.WORKER_STARTED, data={"count": 3})
+    line = r.render(e)
+    assert line is not None
+    assert "3" in line
+    assert "worker" in line.lower()
+
+
+def test_worker_escalation_deviation() -> None:
+    r = StreamRenderer()
+    e = _event(
+        EventType.WORKER_ESCALATION,
+        worker_id="w2",
+        data={"type": "scope_larger_than_expected", "message": "circular import in models, refactored"},
+    )
+    line = r.render(e)
+    assert line is not None
+    assert "circular" in line.lower()
+
+
+def test_worker_failed_tests() -> None:
+    r = StreamRenderer()
+    e = _event(
+        EventType.WORKER_FAILED,
+        worker_id="w3",
+        data={"reason": "2 tests failing in test_session.py"},
+    )
+    line = r.render(e)
+    assert line is not None
+    assert "test" in line.lower()
+
+
+def test_rebase_conflict() -> None:
+    r = StreamRenderer()
+    e = _event(
+        EventType.REBASE_CONFLICT,
+        data={"ours": "add sessions", "theirs": "refactor config"},
+    )
+    line = r.render(e)
+    assert line is not None
+    assert "add sessions" in line
+    assert "refactor config" in line
+
+
+def test_questions_queued() -> None:
+    r = StreamRenderer()
+    e = _event(EventType.QUESTIONS_QUEUED, data={"count": 2})
+    line = r.render(e)
+    assert line is not None
+    assert "?" in line
+    assert "2" in line
+
+
+def test_colon_alignment() -> None:
+    r = StreamRenderer()
+    e1 = _event(EventType.TASK_COMPLETED, task_id="auth")
+    e2 = _event(EventType.TASK_COMPLETED, task_id="api-v2")
+    line1 = r.render(e1)
+    line2 = r.render(e2)
+    assert line1 is not None and line2 is not None
+    # Strip ANSI codes to find colon position
+    clean1 = _strip_ansi(line1)
+    clean2 = _strip_ansi(line2)
+    pos1 = clean1.index(":")
+    pos2 = clean2.index(":")
+    assert pos1 == pos2, f"Colons not aligned: {pos1} vs {pos2}"
+
+
+def test_color_codes_present() -> None:
+    r = StreamRenderer()
+    # Green for completion
+    e = _event(EventType.TASK_COMPLETED)
+    line = r.render(e)
+    assert line is not None
+    assert "\033[" in line  # ANSI escape present
+
+    # Red for failure
+    e = _event(EventType.TASK_FAILED, data={"reason": "boom"})
+    line = r.render(e)
+    assert line is not None
+    assert "\033[" in line
+
+
+def test_no_line_wrapping() -> None:
+    r = StreamRenderer()
+    e = _event(
+        EventType.PLAN_CREATED,
+        data={"choices": "a" * 200},
+    )
+    line = r.render(e)
+    assert line is not None
+    assert "\n" not in line
+
+
+def test_worker_progress_hidden_file_paths() -> None:
+    r = StreamRenderer()
+    e = _event(
+        EventType.WORKER_PROGRESS,
+        worker_id="w1",
+        data={"message": "editing file", "file": "/some/path/to/file.py"},
+    )
+    result = r.render(e)
+    # Worker progress is hidden (internal detail)
+    assert result is None
+
+
+def _strip_ansi(s: str) -> str:
+    import re
+    return re.sub(r"\033\[[0-9;]*m", "", s)

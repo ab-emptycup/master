@@ -1,0 +1,142 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from master.config import MasterConfig
+
+
+def write_config(path: Path, project_path: Path, extra: str = "") -> Path:
+    path.write_text(
+        f"""[master]
+data_dir = "runtime-data"
+opencode_command = "true"
+{extra}
+
+[voice]
+enabled = false
+
+[[projects]]
+name = "alpha"
+path = "{project_path}"
+aliases = ["a"]
+max_workers = 3
+""",
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_load_config_resolves_paths(tmp_path: Path) -> None:
+    config = MasterConfig.load(write_config(tmp_path / "master.toml", tmp_path))
+
+    assert config.root == tmp_path
+    assert config.data_dir == tmp_path / "runtime-data"
+    assert config.project("a").name == "alpha"
+    assert config.project("alpha").max_workers == 3
+    assert config.validate_runtime() == []
+
+
+def test_project_worker_limit_defaults_to_four(tmp_path: Path) -> None:
+    path = tmp_path / "master.toml"
+    path.write_text(f'[[projects]]\nname = "alpha"\npath = "{tmp_path}"\n', encoding="utf-8")
+
+    config = MasterConfig.load(path)
+
+    assert config.project("alpha").max_workers == 4
+
+
+def test_global_worker_limit_allows_twelve_and_rejects_higher_values(tmp_path: Path) -> None:
+    allowed = MasterConfig.load(
+        write_config(tmp_path / "allowed.toml", tmp_path, "max_total_workers = 12")
+    )
+    rejected_path = write_config(
+        tmp_path / "rejected.toml", tmp_path, "max_total_workers = 13"
+    )
+
+    assert allowed.max_total_workers == 12
+    with pytest.raises(ValueError, match="max_total_workers must be between 1 and 12"):
+        MasterConfig.load(rejected_path)
+
+
+def test_global_worker_limit_defaults_to_twelve(tmp_path: Path) -> None:
+    config = MasterConfig.load(write_config(tmp_path / "master.toml", tmp_path))
+
+    assert config.max_total_workers == 12
+
+
+def test_global_worker_limit_preserves_minimum_of_one(tmp_path: Path) -> None:
+    config = MasterConfig.load(
+        write_config(tmp_path / "master.toml", tmp_path, "max_total_workers = 0")
+    )
+
+    assert config.max_total_workers == 1
+
+
+def test_task_update_visibility_defaults_off_and_can_be_configured(tmp_path: Path) -> None:
+    default = MasterConfig.load(write_config(tmp_path / "default.toml", tmp_path))
+    enabled = MasterConfig.load(
+        write_config(tmp_path / "enabled.toml", tmp_path, "show_task_updates = true")
+    )
+
+    assert default.show_task_updates is False
+    assert enabled.show_task_updates is True
+
+
+@pytest.mark.parametrize(
+    ("configured", "expected"),
+    [("main", "refs/heads/main"), ("refs/heads/release/v1", "refs/heads/release/v1")],
+)
+def test_project_base_branch_is_normalized(
+    tmp_path: Path, configured: str, expected: str
+) -> None:
+    path = write_config(tmp_path / "master.toml", tmp_path)
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write(f'base_branch = "{configured}"\n')
+
+    assert MasterConfig.load(path).project("alpha").base_branch == expected
+
+
+@pytest.mark.parametrize(
+    "configured", ["", "HEAD", "refs/tags/v1", "bad..branch", "bad branch"]
+)
+def test_project_base_branch_rejects_invalid_refs(tmp_path: Path, configured: str) -> None:
+    path = write_config(tmp_path / "master.toml", tmp_path)
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write(f'base_branch = "{configured}"\n')
+
+    with pytest.raises(ValueError, match="invalid project base_branch"):
+        MasterConfig.load(path)
+
+
+def test_config_requires_projects(tmp_path: Path) -> None:
+    path = tmp_path / "master.toml"
+    path.write_text("[master]\ndata_dir = 'data'\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="at least one"):
+        MasterConfig.load(path)
+
+
+def test_config_rejects_missing_project_path(tmp_path: Path) -> None:
+    path = write_config(tmp_path / "master.toml", tmp_path / "missing")
+
+    with pytest.raises(ValueError, match="do not exist"):
+        MasterConfig.load(path)
+
+
+def test_config_rejects_duplicate_names(tmp_path: Path) -> None:
+    path = write_config(tmp_path / "master.toml", tmp_path)
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write(f'\n[[projects]]\nname = "alpha"\npath = "{tmp_path}"\n')
+
+    with pytest.raises(ValueError, match="unique"):
+        MasterConfig.load(path)
+
+
+def test_runtime_validation_reports_missing_commands(tmp_path: Path) -> None:
+    path = write_config(tmp_path / "master.toml", tmp_path)
+    config = MasterConfig.load(path)
+    object.__setattr__(config, "opencode_command", "definitely-not-a-real-command")
+
+    assert "OpenCode executable not found" in config.validate_runtime()[0]

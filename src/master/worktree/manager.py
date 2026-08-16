@@ -1,0 +1,100 @@
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+from pathlib import Path
+
+from master.db.store import Store
+from master.events.bus import EventBus
+from master.events.types import EventType
+
+
+@dataclass(frozen=True, slots=True)
+class RebaseResult:
+    success: bool
+    conflicts: list[str]
+
+
+async def run_git(*args: str, cwd: Path | None = None) -> str:
+    proc = await asyncio.create_subprocess_exec(
+        "git", *args,
+        cwd=cwd,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    stdout, stderr = await proc.communicate()
+    if proc.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args)} failed: {stderr.decode().strip()}")
+    return stdout.decode().strip()
+
+
+class WorktreeManager:
+    def __init__(self, store: Store, bus: EventBus) -> None:
+        self._store = store
+        self._bus = bus
+        self._lock = asyncio.Lock()
+
+    def branch_name(self, task_id: str, worker_index: int) -> str:
+        return f"m/{task_id}/{worker_index}"
+
+    def worktree_path(self, project_path: Path, task_id: str) -> Path:
+        return project_path / ".worktrees" / task_id
+
+    async def create(self, project_path: Path, task_id: str, base_ref: str = "HEAD") -> Path:
+        wt_path = self.worktree_path(project_path, task_id)
+        branch = self.branch_name(task_id, 0)
+        async with self._lock:
+            await run_git(
+                "worktree", "add", "-b", branch, str(wt_path), base_ref,
+                cwd=project_path,
+            )
+        return wt_path
+
+    async def exists(self, task_id: str) -> bool:
+        row = await self._store.fetch_one(
+            "SELECT worktree_path FROM tasks WHERE id = ?", (task_id,),
+        )
+        if not row or not row["worktree_path"]:
+            return False
+        return Path(row["worktree_path"]).exists()
+
+    async def cleanup(self, task_id: str, project_path: Path | None = None, worktree_path: Path | None = None) -> None:
+        if worktree_path is None:
+            row = await self._store.fetch_one(
+                "SELECT worktree_path FROM tasks WHERE id = ?", (task_id,),
+            )
+            if not row or not row["worktree_path"]:
+                return
+            worktree_path = Path(row["worktree_path"])
+        if worktree_path.exists():
+            # Find the main repo to run git worktree remove from
+            cwd = project_path or worktree_path.parent.parent
+            async with self._lock:
+                await run_git("worktree", "remove", str(worktree_path), "--force", cwd=cwd)
+        await self._bus.emit(EventType.CLEANUP_COMPLETE, task_id=task_id)
+
+    async def rebase(self, worktree_path: Path, task_id: str, onto: str = "main") -> RebaseResult:
+        await self._bus.emit(EventType.REBASE_STARTED, task_id=task_id)
+        try:
+            await run_git("rebase", onto, cwd=worktree_path)
+            return RebaseResult(success=True, conflicts=[])
+        except RuntimeError as exc:
+            await run_git("rebase", "--abort", cwd=worktree_path)
+            await self._bus.emit(
+                EventType.REBASE_CONFLICT, task_id=task_id,
+                data={"error": str(exc)},
+            )
+            return RebaseResult(success=False, conflicts=[str(exc)])
+
+    async def fast_forward(self, project_path: Path, worktree_path: Path, task_id: str) -> list[str]:
+        branch = await run_git("rev-parse", "--abbrev-ref", "HEAD", cwd=worktree_path)
+        diff_output = await run_git(
+            "diff", "--name-only", "main...HEAD", cwd=worktree_path,
+        )
+        changed = [f for f in diff_output.split("\n") if f.strip()]
+        await run_git("merge", "--ff-only", branch, cwd=project_path)
+        await self._bus.emit(
+            EventType.MERGE_COMPLETE, task_id=task_id,
+            data={"files": changed, "count": len(changed)},
+        )
+        return changed
