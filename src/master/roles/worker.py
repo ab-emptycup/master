@@ -58,8 +58,14 @@ class WorkerManager:
             data={"summary": worker.brief_summary},
         )
 
+        session_id: str | None = None
         try:
             session = await self._pool.acquire(Role.WORKER, task_id=worker.task_id)
+            session_id = session.id
+            await self._store.execute(
+                "UPDATE workers SET session_id = ? WHERE id = ?",
+                (session_id, worker.id),
+            )
             prompt = (
                 f"Task: {worker.brief_summary}\n"
                 f"Execute this task. Run tests and lint when done.\n"
@@ -111,6 +117,7 @@ class WorkerManager:
             )
             return WorkerResult(
                 worker_id=worker.id, success=False,
+                session_id=session_id,
                 summary="", error=str(exc),
             )
 

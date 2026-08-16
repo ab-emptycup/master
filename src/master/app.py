@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 from master.cli.socket import LiveServer
 from master.config import MasterConfig
@@ -37,6 +40,7 @@ class MasterApp:
         self._learnings: LearningExtractor | None = None
         self._tui: MasterTUI | None = None
         self._live_server: LiveServer | None = None
+        self._planner_tasks: set[asyncio.Task] = set()
 
     async def start(self) -> None:
         self._config.data_dir.mkdir(parents=True, exist_ok=True)
@@ -135,11 +139,21 @@ class MasterApp:
             "INSERT INTO tasks (id, project, status, kind, summary) VALUES (?, ?, ?, ?, ?)",
             (task.id, task.project, task.status.value, task.kind.value, task.summary),
         )
-        asyncio.create_task(planner.run(task))
+        t = asyncio.create_task(planner.run(task), name=f"planner:{task.id}")
+        self._planner_tasks.add(t)
+        t.add_done_callback(self._on_planner_done)
 
     async def _handle_answer(self, card_id: str, answers: list) -> None:
         if self._inbox:
             await self._inbox.answer(card_id, answers)
+
+    def _on_planner_done(self, task: asyncio.Task) -> None:
+        self._planner_tasks.discard(task)
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc:
+            logger.error("planner %s crashed: %s", task.get_name(), exc, exc_info=exc)
 
     def _find_project(self, name: str) -> Any:
         for p in self._config.projects:
