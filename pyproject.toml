@@ -19,6 +19,7 @@ dev = [
   "ruff>=0.6",
   "aiohttp>=3.9",
   "aiosqlite>=0.20",
+  "pytest-timeout>=2.3",
 ]
 
 [project.scripts]
@@ -30,6 +31,7 @@ packages = ["src/master"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+timeout = 10
 markers = [
   "integration: requires external runtime services",
   "real_opencode: manual tests that invoke a real OpenCode model",
