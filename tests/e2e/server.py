@@ -3,6 +3,7 @@ import asyncio
 import json
 import time
 import uuid
+from pathlib import Path
 from aiohttp import web
 from tests.e2e.scenarios import ScriptedResponse, CapturedRequest
 
@@ -17,6 +18,10 @@ class FakeOpenCodeServer:
         self._scripts: dict[str, list[ScriptedResponse]] = {}
         self._sessions: dict[str, dict] = {}
         self._requests: list[CapturedRequest] = []
+        self._recording: Path | None = None
+        self._recorded_pairs: list = []
+        self._upstream: str | None = None
+        self._upstream_sid_map: dict[str, str] = {}
         self._setup_routes()
 
     def _setup_routes(self) -> None:
@@ -60,6 +65,14 @@ class FakeOpenCodeServer:
     def add_scripts(self, role: str, responses: list[ScriptedResponse]) -> None:
         self._scripts.setdefault(role, []).extend(responses)
 
+    def set_recording(self, path: Path) -> None:
+        from tests.e2e.recorder import Recorder
+        self._recording = path
+        self._recorded_pairs = Recorder(path).load()
+
+    def set_upstream(self, url: str) -> None:
+        self._upstream = url
+
     def _capture(self, method: str, path: str, body: dict | None,
                  session_id: str | None = None) -> None:
         role = self._sessions.get(session_id, {}).get("role") if session_id else None
@@ -69,6 +82,12 @@ class FakeOpenCodeServer:
         ))
 
     def _find_response(self, role: str | None, prompt: str) -> dict:
+        if self._mode == "replay" and self._recorded_pairs:
+            from tests.e2e.recorder import Recorder
+            prompt_hash = Recorder.hash_prompt(prompt)
+            for pair in self._recorded_pairs:
+                if pair.prompt_hash == prompt_hash and (role is None or pair.role == role):
+                    return pair.response
         if role and role in self._scripts:
             for i, sr in enumerate(self._scripts[role]):
                 if sr.matches(prompt):
@@ -88,6 +107,16 @@ class FakeOpenCodeServer:
         role = self._infer_role(body.get("title", ""))
         self._sessions[sid] = {"id": sid, "title": body.get("title", ""), "role": role}
         self._capture("POST", "/session", body)
+
+        if self._mode == "record" and self._upstream:
+            import aiohttp as aio
+            async with aio.ClientSession() as cs:
+                async with cs.post(
+                    f"{self._upstream}/session", json=body,
+                ) as resp:
+                    upstream_data = await resp.json()
+                    self._upstream_sid_map[sid] = upstream_data["id"]
+
         return web.json_response({"id": sid})
 
     async def _message(self, request: web.Request) -> web.Response:
@@ -99,6 +128,25 @@ class FakeOpenCodeServer:
             if part.get("type") == "text":
                 prompt += part.get("text", "")
         role = self._sessions.get(sid, {}).get("role")
+
+        if self._mode == "record" and self._upstream:
+            import aiohttp as aio
+            upstream_sid = self._upstream_sid_map.get(sid, sid)
+            async with aio.ClientSession() as cs:
+                async with cs.post(
+                    f"{self._upstream}/session/{upstream_sid}/message", json=body,
+                ) as upstream_resp:
+                    response = await upstream_resp.json()
+            if self._recording:
+                from tests.e2e.recorder import Recorder
+                Recorder(self._recording).write(
+                    role=role or "unknown",
+                    prompt_hash=Recorder.hash_prompt(prompt),
+                    request=body,
+                    response=response,
+                )
+            return web.json_response(response)
+
         response = self._find_response(role, prompt)
         return web.json_response(response)
 
