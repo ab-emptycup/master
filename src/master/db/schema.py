@@ -1,0 +1,112 @@
+from __future__ import annotations
+
+from master.db.store import Store
+
+SCHEMA_VERSION = 1
+
+_TABLES = """
+CREATE TABLE IF NOT EXISTS events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    timestamp TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f', 'now')),
+    type TEXT NOT NULL,
+    task_id TEXT,
+    worker_id TEXT,
+    project TEXT,
+    data TEXT
+);
+
+CREATE TABLE IF NOT EXISTS tasks (
+    id TEXT PRIMARY KEY,
+    project TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'queued',
+    kind TEXT NOT NULL DEFAULT 'feature',
+    summary TEXT NOT NULL DEFAULT '',
+    planner_session TEXT,
+    worktree_path TEXT,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f', 'now')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f', 'now'))
+);
+
+CREATE TABLE IF NOT EXISTS workers (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES tasks(id),
+    status TEXT NOT NULL DEFAULT 'starting',
+    brief_summary TEXT NOT NULL DEFAULT '',
+    session_id TEXT,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f', 'now')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f', 'now'))
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    id TEXT PRIMARY KEY,
+    role TEXT NOT NULL,
+    pid INTEGER,
+    port INTEGER,
+    status TEXT NOT NULL DEFAULT 'warming',
+    task_id TEXT,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f', 'now')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f', 'now'))
+);
+
+CREATE TABLE IF NOT EXISTS inbox (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES tasks(id),
+    questions TEXT NOT NULL DEFAULT '[]',
+    answers TEXT,
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f', 'now')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f', 'now'))
+);
+
+CREATE TABLE IF NOT EXISTS experiences (
+    id TEXT PRIMARY KEY,
+    project TEXT NOT NULL,
+    role TEXT NOT NULL,
+    category TEXT NOT NULL,
+    content TEXT NOT NULL,
+    source_task_id TEXT,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f', 'now'))
+);
+
+CREATE TABLE IF NOT EXISTS learnings (
+    id TEXT PRIMARY KEY,
+    project TEXT,
+    role TEXT,
+    content TEXT NOT NULL,
+    confirmed INTEGER NOT NULL DEFAULT 0,
+    source_experience_ids TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f', 'now'))
+);
+
+CREATE TABLE IF NOT EXISTS schema_version (
+    version INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_events_type ON events(type);
+CREATE INDEX IF NOT EXISTS idx_events_task_id ON events(task_id);
+CREATE INDEX IF NOT EXISTS idx_events_timestamp ON events(timestamp);
+CREATE INDEX IF NOT EXISTS idx_workers_task_id ON workers(task_id);
+CREATE INDEX IF NOT EXISTS idx_inbox_task_id ON inbox(task_id);
+CREATE INDEX IF NOT EXISTS idx_inbox_status ON inbox(status);
+CREATE INDEX IF NOT EXISTS idx_experiences_project ON experiences(project);
+CREATE INDEX IF NOT EXISTS idx_experiences_role ON experiences(role);
+CREATE INDEX IF NOT EXISTS idx_learnings_confirmed ON learnings(confirmed);
+"""
+
+
+async def initialize(store: Store) -> None:
+    for statement in _TABLES.strip().split(";"):
+        statement = statement.strip()
+        if statement:
+            await store.db.execute(statement)
+    existing = await store.fetch_val("SELECT version FROM schema_version LIMIT 1")
+    if existing is None:
+        await store.db.execute(
+            "INSERT INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION,)
+        )
+    await store.db.commit()
+
+
+async def check_version(store: Store) -> int:
+    row = await store.fetch_val("SELECT version FROM schema_version LIMIT 1")
+    return int(row) if row is not None else 0
