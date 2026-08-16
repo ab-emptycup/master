@@ -3459,7 +3459,7 @@ class MasterApplication:
             for record in ordered_workers
         )
         task_tokens = sum(
-            max(0, record.token_count - record.latest_cache_read_tokens)
+            max(0, record.token_count - record.cache_read_token_count)
             for record in worker_records
         )
         return TaskQueueView(

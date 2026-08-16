@@ -206,6 +206,41 @@ def test_registry_progress_updates_worker_tokens_and_activity() -> None:
     assert persisted == [1]
 
 
+def test_registry_progress_accumulates_cache_reads_across_assistant_messages() -> None:
+    record = SessionRecord(
+        "worker",
+        SessionRole.WORKER,
+        "alpha",
+        "http://example.test",
+        1234,
+        SessionStatus.BUSY,
+    )
+    registry = SessionRegistry("opencode", RuntimeState(sessions={record.id: record}), lambda: None)
+    handle = SessionHandle(record, FakeClient(), "system")  # type: ignore[arg-type]
+
+    registry._update_progress(
+        handle,
+        [
+            {
+                "info": {
+                    "role": "assistant",
+                    "tokens": {"input": 100, "output": 20, "cache": {"read": 900}},
+                }
+            },
+            {
+                "info": {
+                    "role": "assistant",
+                    "tokens": {"input": 200, "output": 30, "cache": {"read": 100}},
+                }
+            },
+        ],
+    )
+
+    assert record.token_count == 1_350
+    assert record.latest_cache_read_tokens == 100
+    assert record.cache_read_token_count == 1_000
+
+
 def test_autonomous_environment_allows_tools(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPENCODE_CONFIG_CONTENT", '{"share":"disabled"}')
 

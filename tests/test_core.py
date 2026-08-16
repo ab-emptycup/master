@@ -134,6 +134,7 @@ def test_state_round_trip(tmp_path: Path) -> None:
         latest_input_tokens=200,
         latest_output_tokens=40,
         latest_cache_read_tokens=50,
+        cache_read_token_count=150,
         latest_cache_write_tokens=5,
         latest_context_tokens=250,
         last_activity_at="2026-08-13T12:00:00+00:00",

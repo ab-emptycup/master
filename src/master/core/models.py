@@ -924,6 +924,7 @@ class SessionRecord:
     latest_input_tokens: int = 0
     latest_output_tokens: int = 0
     latest_cache_read_tokens: int = 0
+    cache_read_token_count: int = 0
     latest_cache_write_tokens: int = 0
     latest_context_tokens: int = 0
 
@@ -961,6 +962,10 @@ class SessionRecord:
             latest_input_tokens=max(0, int(data.get("latest_input_tokens", 0))),
             latest_output_tokens=max(0, int(data.get("latest_output_tokens", 0))),
             latest_cache_read_tokens=max(0, int(data.get("latest_cache_read_tokens", 0))),
+            cache_read_token_count=max(
+                0,
+                int(data.get("cache_read_token_count", data.get("latest_cache_read_tokens", 0))),
+            ),
             latest_cache_write_tokens=max(0, int(data.get("latest_cache_write_tokens", 0))),
             latest_context_tokens=max(0, int(data.get("latest_context_tokens", 0))),
         )

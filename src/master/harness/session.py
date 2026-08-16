@@ -263,6 +263,9 @@ class SessionRegistry:
 
     def _update_progress(self, handle: SessionHandle, messages: list[dict[str, object]]) -> None:
         token_count = session_token_count(messages)
+        cache_read_token_count = max(
+            handle.record.cache_read_token_count, session_cache_read_token_count(messages)
+        )
         tail = session_tail_text(messages)
         current_values = (
             handle.record.latest_input_tokens,
@@ -270,6 +273,7 @@ class SessionRegistry:
             handle.record.latest_cache_read_tokens,
             handle.record.latest_cache_write_tokens,
             handle.record.latest_context_tokens,
+            handle.record.cache_read_token_count,
         )
         usage = latest_token_usage(messages)
         usage_values = (
@@ -279,6 +283,7 @@ class SessionRegistry:
                 usage["cache_read"],
                 usage["cache_write"],
                 usage["context"],
+                cache_read_token_count,
             )
             if usage is not None
             else current_values
@@ -299,6 +304,7 @@ class SessionRegistry:
             handle.record.latest_cache_read_tokens,
             handle.record.latest_cache_write_tokens,
             handle.record.latest_context_tokens,
+            handle.record.cache_read_token_count,
         ) = usage_values
         handle.last_used = monotonic()
         self.persist()
@@ -407,6 +413,21 @@ def session_token_count(messages: list[dict[str, object]]) -> int:
                 total += sum(item for item in value.values() if isinstance(item, int))
             elif isinstance(value, int):
                 total += value
+    return total
+
+
+def session_cache_read_token_count(messages: list[dict[str, object]]) -> int:
+    total = 0
+    for message in messages:
+        info = message.get("info", message)
+        if not isinstance(info, dict) or info.get("role") not in {None, "assistant"}:
+            continue
+        tokens = info.get("tokens")
+        if not isinstance(tokens, dict):
+            continue
+        cache = tokens.get("cache")
+        if isinstance(cache, dict):
+            total += max(0, int(cache.get("read", 0) or 0))
     return total
 
 

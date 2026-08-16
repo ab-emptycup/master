@@ -1764,8 +1764,9 @@ def test_manager_queue_snapshot_excludes_cached_worker_input_tokens(tmp_path: Pa
         1234,
         SessionStatus.BUSY,
         task_id=task.id,
-        token_count=2_000,
-        latest_cache_read_tokens=1_500,
+        token_count=2_400,
+        latest_cache_read_tokens=100,
+        cache_read_token_count=1_000,
     )
     app.state.sessions["uncached-worker"] = SessionRecord(
         "uncached-worker",
@@ -1780,7 +1781,7 @@ def test_manager_queue_snapshot_excludes_cached_worker_input_tokens(tmp_path: Pa
 
     queue_task = app.manager_queue_snapshot()[0].tasks[0]
 
-    assert queue_task.token_count == 2_100
+    assert queue_task.token_count == 3_000
 
 
 def test_manager_queue_snapshot_marks_manager_and_reviewed_worker(tmp_path: Path) -> None:
