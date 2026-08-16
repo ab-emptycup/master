@@ -1,0 +1,146 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+
+from master.config import ProjectConfig
+from master.core.enums import Role, TaskKind
+from master.core.entities import RouteResult
+from master.db.store import Store
+from master.events.bus import EventBus
+from master.events.types import EventType
+from master.sessions.pool import SessionPool
+
+
+class MasterRouter:
+    def __init__(
+        self,
+        store: Store,
+        bus: EventBus,
+        pool: SessionPool,
+        projects: tuple[ProjectConfig, ...],
+        batch_window: float = 1.0,
+    ) -> None:
+        self._store = store
+        self._bus = bus
+        self._pool = pool
+        self._projects = projects
+        self._batch_window = batch_window
+        self._batch_queue: asyncio.Queue[str] = asyncio.Queue()
+        self._batching = False
+        self._batch_task: asyncio.Task | None = None
+
+    async def route(self, text: str) -> RouteResult:
+        await self._bus.emit(EventType.INPUT_RECEIVED, data={"text": text})
+
+        if len(self._projects) == 1:
+            result = RouteResult(project=self._projects[0].name, summary=text)
+            await self._bus.emit(
+                EventType.INPUT_ROUTED, project=result.project,
+                data={"summary": text, "method": "single_project"},
+            )
+            return result
+
+        match = self._rule_match(text)
+        if match:
+            await self._bus.emit(
+                EventType.INPUT_ROUTED, project=match.project,
+                data={"summary": match.summary, "method": "rule"},
+            )
+            return match
+
+        result = await self._llm_fallback(text)
+        await self._bus.emit(
+            EventType.INPUT_ROUTED, project=result.project,
+            data={"summary": result.summary, "method": "llm"},
+        )
+        return result
+
+    def _rule_match(self, text: str) -> RouteResult | None:
+        colon_match = re.match(r"^(\w+)\s*:\s*(.+)$", text, re.DOTALL)
+        if colon_match:
+            prefix = colon_match.group(1).casefold()
+            rest = colon_match.group(2).strip()
+            for project in self._projects:
+                names = (project.name,) + project.aliases
+                if prefix in (n.casefold() for n in names):
+                    return RouteResult(project=project.name, summary=rest)
+
+        words = text.strip().split(None, 1)
+        if len(words) >= 1:
+            first = words[0].casefold()
+            for project in self._projects:
+                names = (project.name,) + project.aliases
+                if first in (n.casefold() for n in names):
+                    rest = words[1] if len(words) > 1 else text
+                    return RouteResult(project=project.name, summary=rest)
+
+        return None
+
+    async def _llm_fallback(self, text: str) -> RouteResult:
+        session = await self._pool.acquire(Role.MASTER)
+        try:
+            project_names = [p.name for p in self._projects]
+
+            tasks = await self._store.fetch_all(
+                "SELECT id, project, status, summary FROM tasks ORDER BY created_at DESC LIMIT 20"
+            )
+            events = await self._store.fetch_all(
+                "SELECT type, project, data FROM events ORDER BY id DESC LIMIT 50"
+            )
+
+            context = (
+                f"Projects: {project_names}\n"
+                f"Active tasks: {json.dumps([dict(t) for t in tasks])}\n"
+                f"Recent events: {json.dumps([dict(e) for e in events])}\n"
+                f"Input: {text}\n\n"
+                f'Return JSON: {{"project": "<name>", "kind": "<feature|bug|investigation|chore>", "summary": "<text>"}}'
+            )
+            response = await self._pool.send(session.id, context)
+            data = json.loads(response)
+            return RouteResult(
+                project=data["project"],
+                kind=TaskKind(data.get("kind", "feature")),
+                summary=data.get("summary", text),
+            )
+        finally:
+            await self._pool.release(session.id)
+
+    async def submit(self, text: str) -> None:
+        await self._batch_queue.put(text)
+
+    async def start_batching(self) -> None:
+        self._batching = True
+        self._batch_task = asyncio.create_task(self._batch_loop())
+
+    async def stop_batching(self) -> None:
+        self._batching = False
+        if self._batch_task:
+            self._batch_task.cancel()
+            try:
+                await self._batch_task
+            except asyncio.CancelledError:
+                pass
+            self._batch_task = None
+
+    async def _batch_loop(self) -> None:
+        while self._batching:
+            batch: list[str] = []
+            try:
+                first = await asyncio.wait_for(self._batch_queue.get(), timeout=1.0)
+                batch.append(first)
+            except asyncio.TimeoutError:
+                continue
+
+            await asyncio.sleep(self._batch_window)
+            while not self._batch_queue.empty():
+                batch.append(self._batch_queue.get_nowait())
+
+            if batch:
+                await self._bus.emit(
+                    EventType.INPUT_BATCHED,
+                    data={"count": len(batch), "texts": batch},
+                )
+                combined = "\n".join(batch)
+                await self.route(combined)
