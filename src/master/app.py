@@ -272,11 +272,50 @@ class MasterApp:
             if self._tui:
                 self._tui.clear_stream()
             return
+        if cmd == "/clearq":
+            await self._clear_task_queue()
+            return
         if self._bus:
             await self._bus.emit(
                 EventType.ROUTE_FAILED,
                 data={"reason": f"unknown command: {cmd}"},
             )
+
+    async def _clear_task_queue(self) -> None:
+        if not self._store:
+            return
+
+        rows = await self._store.fetch_all(
+            "SELECT id FROM tasks WHERE status NOT IN ('done', 'failed', 'cancelled')",
+        )
+        task_ids = [row["id"] for row in rows]
+        await self._store.execute(
+            "UPDATE tasks SET status = 'cancelled', "
+            "updated_at = strftime('%Y-%m-%dT%H:%M:%f', 'now') "
+            "WHERE status NOT IN ('done', 'failed', 'cancelled')",
+        )
+
+        planners = list(self._planner_tasks)
+        for planner in planners:
+            planner.cancel()
+        if planners:
+            await asyncio.gather(*planners, return_exceptions=True)
+            self._planner_tasks.difference_update(planners)
+
+        if task_ids:
+            placeholders = ", ".join("?" for _ in task_ids)
+            await self._store.execute(
+                f"UPDATE inbox SET status = 'expired', "
+                "updated_at = strftime('%Y-%m-%dT%H:%M:%f', 'now') "
+                f"WHERE status = 'pending' AND task_id IN ({placeholders})",
+                tuple(task_ids),
+            )
+        if self._bus:
+            for task_id in task_ids:
+                await self._bus.emit(EventType.TASK_CANCELLED, task_id=task_id)
+        if self._tui:
+            count = len(task_ids)
+            self._tui.add_event(None, f"cleared {count} task{'s' if count != 1 else ''}")
 
     async def _reaper_loop(self) -> None:
         while True:
