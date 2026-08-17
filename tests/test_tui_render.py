@@ -110,6 +110,17 @@ async def test_update_task_queue(app):
         assert len(queue.lines) > 0
 
 
+async def test_submitted_input_echoed_in_stream(app, received):
+    """User input should appear in the stream as confirmation."""
+    async with app.run_test(size=SCREEN_SIZE) as pilot:
+        await pilot.press("f", "i", "x", " ", "b", "u", "g")
+        await pilot.press("enter")
+
+        assert received == ["fix bug"], "input should be submitted"
+        stream = app.query_one("#stream", StreamPanel)
+        assert len(stream.lines) > 0, "submitted input should echo in stream"
+
+
 async def test_ctrl_q_exits(app):
     async with app.run_test(size=SCREEN_SIZE) as pilot:
         await pilot.press("ctrl+q")

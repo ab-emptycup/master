@@ -100,10 +100,12 @@ class MasterTUI(App):
         self.query_one("#task-input", InputPanel).focus()
 
     def on_input_panel_submitted(self, event: InputPanel.Submitted) -> None:
-        if event.mode == "task" and self._on_input:
-            result = self._on_input(event.text)
-            if asyncio.iscoroutine(result):
-                asyncio.create_task(result)
+        if event.mode == "task":
+            self.query_one("#stream", StreamPanel).append_line(f"▸ {event.text}")
+            if self._on_input:
+                result = self._on_input(event.text)
+                if asyncio.iscoroutine(result):
+                    asyncio.create_task(result)
 
     def on_inbox_panel_answer_submitted(self, event: InboxPanel.AnswerSubmitted) -> None:
         if self._on_answer:
