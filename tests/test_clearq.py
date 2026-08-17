@@ -5,9 +5,115 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from rich.text import Text
 
 from master.app import MasterApp
 from master.config import MasterConfig, ModelConfig, ProjectConfig, VoiceConfig
+
+
+@pytest.mark.asyncio
+async def test_queue_rows_are_colored_by_status_without_status_words(tmp_path: Path) -> None:
+    project_path = tmp_path / "myapp"
+    project_path.mkdir()
+    app = MasterApp(MasterConfig(
+        root=tmp_path,
+        data_dir=tmp_path / "data",
+        projects=(ProjectConfig(name="myapp", path=project_path),),
+        voice=VoiceConfig(enabled=False),
+        models=ModelConfig(),
+    ))
+
+    with patch("master.app.MasterTUI") as mock_tui_cls, \
+         patch("master.app.SessionPool") as mock_pool_cls, \
+         patch("master.app.OpenCodeClient") as mock_client_cls, \
+         patch("master.app.LiveServer") as mock_live_cls:
+        mock_pool_cls.return_value = AsyncMock()
+        mock_client_cls.return_value = MagicMock()
+        tui = MagicMock()
+        tui.is_running = True
+        mock_tui_cls.return_value = tui
+        mock_live_cls.return_value = AsyncMock()
+        await app.start()
+
+        try:
+            statuses = {
+                "queued": ("dim", "first task"),
+                "planning": ("cyan", "second task"),
+                "running": ("green", "third task"),
+                "reviewing": ("yellow", "fourth task"),
+                "integrating": ("bold cyan", "fifth task"),
+            }
+            for status, (_, summary) in statuses.items():
+                await app._store.execute(
+                    "INSERT INTO tasks (id, project, status, kind, summary) "
+                    "VALUES (?, 'myapp', ?, 'feature', ?)",
+                    (f"{status}-task", status, summary),
+                )
+
+            await app._refresh_task_queue()
+
+            rendered = tui.update_task_queue.call_args.args[0]
+            assert isinstance(rendered, Text)
+            for status, (expected_style, summary) in statuses.items():
+                assert f"  {status} " not in rendered.plain
+                summary_offset = rendered.plain.index(summary)
+                assert any(
+                    span.start <= summary_offset < span.end and span.style == expected_style
+                    for span in rendered.spans
+                )
+        finally:
+            await app.stop()
+
+
+@pytest.mark.asyncio
+async def test_completed_queue_rows_are_colored_by_status(tmp_path: Path) -> None:
+    project_path = tmp_path / "myapp"
+    project_path.mkdir()
+    app = MasterApp(MasterConfig(
+        root=tmp_path,
+        data_dir=tmp_path / "data",
+        projects=(ProjectConfig(name="myapp", path=project_path),),
+        voice=VoiceConfig(enabled=False),
+        models=ModelConfig(),
+    ))
+
+    with patch("master.app.MasterTUI") as mock_tui_cls, \
+         patch("master.app.SessionPool") as mock_pool_cls, \
+         patch("master.app.OpenCodeClient") as mock_client_cls, \
+         patch("master.app.LiveServer") as mock_live_cls:
+        mock_pool_cls.return_value = AsyncMock()
+        mock_client_cls.return_value = MagicMock()
+        tui = MagicMock()
+        tui.is_running = True
+        mock_tui_cls.return_value = tui
+        mock_live_cls.return_value = AsyncMock()
+        await app.start()
+
+        try:
+            statuses = {
+                "done": ("green", "finished task"),
+                "failed": ("red", "broken task"),
+                "cancelled": ("red", "stopped task"),
+            }
+            for status, (_, summary) in statuses.items():
+                await app._store.execute(
+                    "INSERT INTO tasks (id, project, status, kind, summary) "
+                    "VALUES (?, 'myapp', ?, 'feature', ?)",
+                    (f"{status}-task", status, summary),
+                )
+
+            await app._refresh_task_queue()
+
+            rendered = tui.update_task_queue.call_args.args[0]
+            assert isinstance(rendered, Text)
+            for expected_style, summary in statuses.values():
+                summary_offset = rendered.plain.index(summary)
+                assert any(
+                    span.start <= summary_offset < span.end and span.style == expected_style
+                    for span in rendered.spans
+                )
+        finally:
+            await app.stop()
 
 
 @pytest.mark.asyncio

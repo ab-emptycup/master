@@ -3,12 +3,13 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 
+from rich.console import RenderableType
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.widgets import RichLog, Static
 
-from master.core.entities import Answer, CompoundCard
+from master.core.entities import CompoundCard
 from master.events.types import EventRecord
 from master.ui.inbox_panel import InboxPanel
 from master.ui.input_panel import InputPanel
@@ -120,7 +121,7 @@ class MasterTUI(App):
     def set_inbox_cards(self, cards: list[CompoundCard]) -> None:
         self.query_one("#inbox", InboxPanel).set_cards(cards)
 
-    def update_task_queue(self, text: str) -> None:
+    def update_task_queue(self, text: RenderableType) -> None:
         queue = self.query_one("#task-queues", RichLog)
         queue.clear()
         queue.write(text)

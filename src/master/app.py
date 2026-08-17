@@ -6,7 +6,7 @@ import logging
 from contextlib import suppress
 from typing import Any
 
-logger = logging.getLogger(__name__)
+from rich.text import Text
 
 from master.cli.socket import LiveServer
 from master.config import MasterConfig
@@ -30,6 +30,20 @@ from master.sessions.pool import SessionPool
 from master.ui.app import MasterTUI
 from master.ui.renderer import StreamRenderer
 from master.worktree.manager import WorktreeManager
+
+logger = logging.getLogger(__name__)
+
+
+_TASK_STATUS_STYLES = {
+    "queued": "dim",
+    "planning": "cyan",
+    "running": "green",
+    "reviewing": "yellow",
+    "integrating": "bold cyan",
+    "done": "green",
+    "failed": "red",
+    "cancelled": "red",
+}
 
 
 class MasterApp:
@@ -381,7 +395,7 @@ class MasterApp:
                 "ORDER BY updated_at DESC LIMIT 5",
             )
             if done_rows:
-                lines = []
+                lines: list[Text] = []
                 for r in done_rows:
                     if r["status"] == "done":
                         icon = "✓"
@@ -389,22 +403,28 @@ class MasterApp:
                         icon = "✗"
                     else:
                         icon = "·"
-                    lines.append(f"  {icon} {r['summary']}")
-                self._tui.update_task_queue("\n".join(lines))
+                    lines.append(Text(
+                        f"  {icon} {r['summary']}",
+                        style=_TASK_STATUS_STYLES.get(r["status"], "dim"),
+                    ))
+                self._tui.update_task_queue(Text("\n").join(lines))
             else:
                 self._tui.update_task_queue("  (no tasks)")
             return
-        lines = []
+        lines: list[Text] = []
         current_project = None
         for r in rows:
             if r["project"] != current_project:
                 if current_project is not None:
-                    lines.append("")
+                    lines.append(Text())
                 current_project = r["project"]
-                lines.append(f"▸ {current_project}")
+                lines.append(Text(f"▸ {current_project}"))
             workers = f" [{r['active_workers']}w]" if r["active_workers"] else ""
-            lines.append(f"  {r['status']:<10} {r['summary']}{workers}")
-        self._tui.update_task_queue("\n".join(lines))
+            lines.append(Text(
+                f"  {r['summary']}{workers}",
+                style=_TASK_STATUS_STYLES[r["status"]],
+            ))
+        self._tui.update_task_queue(Text("\n").join(lines))
 
     async def _inbox_watcher_loop(self) -> None:
         inbox_dir = self._config.data_dir / "state" / "inbox"
