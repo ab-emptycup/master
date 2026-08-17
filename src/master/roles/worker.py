@@ -33,10 +33,11 @@ class EscalationEvent:
 
 
 class WorkerManager:
-    def __init__(self, store: Store, bus: EventBus, pool: SessionPool) -> None:
+    def __init__(self, store: Store, bus: EventBus, pool: SessionPool, *, model: str | None = None) -> None:
         self._store = store
         self._bus = bus
         self._pool = pool
+        self._model = model
 
     async def spawn(self, brief: WorkerBrief, worktree_path: Path) -> Worker:
         worker = Worker(
@@ -60,7 +61,9 @@ class WorkerManager:
 
         session_id: str | None = None
         try:
-            session = await self._pool.acquire(Role.WORKER, task_id=worker.task_id, cwd=worktree_path)
+            session = await self._pool.acquire(
+                Role.WORKER, task_id=worker.task_id, cwd=worktree_path, model=self._model,
+            )
             session_id = session.id
             await self._store.execute(
                 "UPDATE workers SET session_id = ? WHERE id = ?",

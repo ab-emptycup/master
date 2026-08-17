@@ -137,7 +137,7 @@ async def test_llm_routing_session_is_attributed_to_task(
     router: MasterRouter, mock_pool: SessionPool,
 ) -> None:
     await router.route("do something vague", task_id="task-123")
-    mock_pool.acquire.assert_awaited_once_with(Role.MASTER, task_id="task-123")
+    mock_pool.acquire.assert_awaited_once_with(Role.MASTER, task_id="task-123", model=None)
 
 
 # --- Events ---

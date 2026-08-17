@@ -33,7 +33,6 @@ class MasterTUI(App):
         width: 3fr;
         min-width: 40;
         background: $background;
-        border-right: solid $primary-muted;
         padding: 0 1 1 1;
     }
 
@@ -41,6 +40,7 @@ class MasterTUI(App):
         width: 2fr;
         min-width: 34;
         background: $background;
+        border-left: solid $primary-muted;
         padding: 0 1 1 1;
     }
 

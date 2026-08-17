@@ -82,8 +82,17 @@ class OpenCodeClient:
                 pass
         self._pids.clear()
 
-    async def create_session(self, port: int, title: str) -> str:
-        data = json.dumps({"title": title}).encode()
+    async def create_session(
+        self, port: int, title: str, *, model: str | None = None,
+    ) -> str:
+        body: dict = {"title": title}
+        if model:
+            parts = model.split("/", 1)
+            if len(parts) == 2:
+                body["model"] = {"providerID": parts[0], "id": parts[1]}
+            else:
+                body["model"] = {"id": model}
+        data = json.dumps(body).encode()
         req = urllib.request.Request(
             f"http://127.0.0.1:{port}/session",
             data=data,

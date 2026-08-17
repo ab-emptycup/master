@@ -20,8 +20,8 @@ vad_threshold = 0.6
 explicit_send = true
 
 [models]
-router = "azure-cognitive-services/gpt-5.6-sol"
-manager = "azure-cognitive-services/gpt-5.6-sol"
+router = "azure-cognitive-services/gpt-5.6-luna"
+manager = "azure-cognitive-services/gpt-5.6-luna"
 planner = "azure-cognitive-services/gpt-5.6-sol"
 worker = "azure-cognitive-services/gpt-5.6-terra"
 

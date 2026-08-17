@@ -80,7 +80,9 @@ class MasterApp:
         self._background_tasks.append(asyncio.create_task(self._pool.warmup()))
 
         self._worktrees = WorktreeManager(self._store, self._bus)
-        self._workers = WorkerManager(self._store, self._bus, self._pool)
+        self._workers = WorkerManager(
+            self._store, self._bus, self._pool, model=self._config.models.worker,
+        )
         self._inbox = InboxManager(self._store, self._bus)
 
         self._experiences = ExperienceRecorder(self._store, self._bus)
@@ -91,6 +93,7 @@ class MasterApp:
         self._router = MasterRouter(
             self._store, self._bus, self._pool, self._config.projects,
             batch_window=self._config.batch_window,
+            model=self._config.models.router,
         )
 
         recovery = StartupRecovery(
@@ -221,6 +224,7 @@ class MasterApp:
                 self._store, self._bus, self._pool,
                 self._worktrees, self._workers,
                 self._inbox, planner_cfg,
+                model=self._config.models.planner,
             )
             task = Task(
                 id=make_task_id(route.summary),

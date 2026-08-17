@@ -30,9 +30,10 @@ def bus(store: Store) -> EventBus:
 @pytest.fixture
 def mock_client() -> OpenCodeClient:
     client = MagicMock(spec=OpenCodeClient)
-    client.start_server = AsyncMock(return_value=(12345, 8080))
+    _counter = iter(range(1, 100))
+    client.start_server = AsyncMock(side_effect=lambda **kw: (12345, 8080))
     client.stop_server = AsyncMock()
-    client.create_session = AsyncMock(return_value="sess-001")
+    client.create_session = AsyncMock(side_effect=lambda *a, **kw: f"ses-{next(_counter):03d}")
     client.send = AsyncMock(return_value="response text")
     client.abort = AsyncMock()
     client.health = AsyncMock(return_value=True)
@@ -146,3 +147,58 @@ async def test_shutdown_stops_all_sessions(
     await pool.acquire(Role.PLANNER)
     await pool.shutdown()
     assert mock_client.stop_server.call_count >= 1
+
+
+@pytest.mark.asyncio
+async def test_acquire_worker_does_not_reuse_planner_session(
+    pool: SessionPool, mock_client: OpenCodeClient,
+) -> None:
+    """A worker must not inherit an idle planner session — permissions differ."""
+    mock_client.create_session = AsyncMock(side_effect=["ses-planner", "ses-worker"])
+    session1 = await pool.acquire(Role.PLANNER)
+    await pool.release(session1.id)
+
+    session2 = await pool.acquire(Role.WORKER)
+    assert session2.id != session1.id
+
+
+@pytest.mark.asyncio
+async def test_acquire_worker_creates_with_permission_allow(
+    pool: SessionPool, mock_client: OpenCodeClient,
+) -> None:
+    """Workers get permission=allow when a new session is created."""
+    session = await pool.acquire(Role.WORKER)
+    mock_client.start_server.assert_called()
+    call_kwargs = mock_client.start_server.call_args
+    assert call_kwargs.kwargs.get("permission") == "allow"
+
+
+@pytest.mark.asyncio
+async def test_acquire_reuses_session_with_matching_role(
+    pool: SessionPool, mock_client: OpenCodeClient,
+) -> None:
+    """An idle worker session can be reused by another worker."""
+    mock_client.create_session = AsyncMock(side_effect=["ses-w1", "ses-w2"])
+    s1 = await pool.acquire(Role.WORKER)
+    await pool.release(s1.id)
+
+    s2 = await pool.acquire(Role.WORKER)
+    assert s2.id == s1.id
+
+
+@pytest.mark.asyncio
+async def test_send_timeout_raises(
+    pool: SessionPool, mock_client: OpenCodeClient,
+) -> None:
+    """pool.send must enforce a hard deadline, not just socket-level timeout."""
+    import asyncio
+
+    async def hang_forever(*args, **kwargs):
+        await asyncio.sleep(3600)
+
+    mock_client.send = hang_forever
+    await pool.warmup()
+    session = await pool.acquire(Role.WORKER)
+
+    with pytest.raises((asyncio.TimeoutError, TimeoutError)):
+        await pool.send(session.id, "do something", timeout=0.1)

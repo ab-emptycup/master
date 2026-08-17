@@ -49,7 +49,7 @@ def make_mock_client(pids: list[int] | None = None) -> OpenCodeClient:
     async def fake_stop(pid):
         stopped_pids.append(pid)
 
-    async def fake_create_session(port, title):
+    async def fake_create_session(port, title, *, model=None):
         session_counter[0] += 1
         return f"ses_test_{session_counter[0]}"
 

@@ -43,6 +43,7 @@ class Planner:
         workers: WorkerManager,
         inbox: InboxManager,
         project: ProjectConfig,
+        model: str | None = None,
     ) -> None:
         self._store = store
         self._bus = bus
@@ -51,6 +52,7 @@ class Planner:
         self._workers = workers
         self._inbox = inbox
         self._project = project
+        self._model = model
         self._session_id: str | None = None
         self._worktree_path: Path | None = None
         self._worker_session_ids: list[str] = []
@@ -59,7 +61,7 @@ class Planner:
         try:
             await self._set_status(task.id, TaskStatus.PLANNING)
 
-            session = await self._pool.acquire(Role.PLANNER, task_id=task.id)
+            session = await self._pool.acquire(Role.PLANNER, task_id=task.id, model=self._model)
             self._session_id = session.id
             await self._store.execute(
                 "UPDATE tasks SET planner_session = ?, "

@@ -34,9 +34,16 @@ class FakeOpenCodeClient:
     async def stop_server(self, pid: int) -> None:
         pass
 
-    async def create_session(self, port: int, title: str) -> str:
+    async def create_session(self, port: int, title: str, *, model: str | None = None) -> str:
         import urllib.request
-        data = json.dumps({"title": title}).encode()
+        body: dict = {"title": title}
+        if model:
+            parts = model.split("/", 1)
+            if len(parts) == 2:
+                body["model"] = {"providerID": parts[0], "id": parts[1]}
+            else:
+                body["model"] = {"id": model}
+        data = json.dumps(body).encode()
         req = urllib.request.Request(
             f"{self._url}/session", data=data,
             headers={"Content-Type": "application/json"}, method="POST",

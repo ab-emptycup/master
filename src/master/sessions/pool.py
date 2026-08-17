@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from pathlib import Path
 
@@ -13,10 +14,11 @@ from master.sessions.client import OpenCodeClient
 logger = logging.getLogger(__name__)
 
 DEFAULT_IDLE_TIMEOUT = 900.0
+DEFAULT_LLM_TIMEOUT = 900.0
 
 ROLE_PERMISSIONS: dict[Role, str] = {
     Role.WORKER: "allow",
-    Role.PLANNER: "deny",
+    Role.PLANNER: "allow",
     Role.MASTER: "deny",
 }
 
@@ -54,16 +56,20 @@ class SessionPool:
         task_id: str | None = None,
         *,
         cwd: Path | None = None,
+        model: str | None = None,
     ) -> Session:
+        permission = ROLE_PERMISSIONS.get(role, "deny")
         row = await self._store.fetch_one(
-            "SELECT * FROM sessions WHERE status = ? ORDER BY created_at ASC LIMIT 1",
-            (SessionStatus.IDLE.value,),
+            "SELECT * FROM sessions WHERE status = ? AND role = ? "
+            "ORDER BY created_at ASC LIMIT 1",
+            (SessionStatus.IDLE.value, role.value),
         )
         if row:
             session_id = row["id"]
         else:
-            permission = ROLE_PERMISSIONS.get(role, "deny")
-            session_id = await self._create_session(cwd=cwd, permission=permission)
+            session_id = await self._create_session(
+                cwd=cwd, permission=permission, role=role, model=model,
+            )
 
         await self._store.execute(
             "UPDATE sessions SET role = ?, task_id = ?, status = ?, "
@@ -97,11 +103,21 @@ class SessionPool:
             EventType.SESSION_RELEASED, data={"session_id": session_id},
         )
 
-    async def send(self, session_id: str, prompt: str, *, system: str | None = None) -> str:
+    async def send(
+        self,
+        session_id: str,
+        prompt: str,
+        *,
+        system: str | None = None,
+        timeout: float = DEFAULT_LLM_TIMEOUT,
+    ) -> str:
         row = await self._store.fetch_one("SELECT * FROM sessions WHERE id = ?", (session_id,))
         if not row:
             raise ValueError(f"session {session_id} not found")
-        return await self._client.send(row["port"], session_id, prompt, system=system)
+        return await asyncio.wait_for(
+            self._client.send(row["port"], session_id, prompt, system=system),
+            timeout=timeout,
+        )
 
     async def reap_idle(self, timeout: float = DEFAULT_IDLE_TIMEOUT) -> int:
         rows = await self._store.fetch_all(
@@ -127,15 +143,17 @@ class SessionPool:
         *,
         cwd: Path | None = None,
         permission: str | None = None,
+        role: Role = Role.WORKER,
+        model: str | None = None,
     ) -> str:
         pid, port = await self._client.start_server(cwd=cwd, permission=permission)
         try:
-            session_id = await self._client.create_session(port, "master")
+            session_id = await self._client.create_session(port, "master", model=model)
         except BaseException:
             await self._client.stop_server(pid)
             raise
         await self._store.execute(
             "INSERT INTO sessions (id, role, pid, port, status) VALUES (?, ?, ?, ?, ?)",
-            (session_id, Role.WORKER.value, pid, port, SessionStatus.IDLE.value),
+            (session_id, role.value, pid, port, SessionStatus.IDLE.value),
         )
         return session_id

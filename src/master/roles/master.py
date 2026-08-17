@@ -21,12 +21,14 @@ class MasterRouter:
         pool: SessionPool,
         projects: tuple[ProjectConfig, ...],
         batch_window: float = 1.0,
+        model: str | None = None,
     ) -> None:
         self._store = store
         self._bus = bus
         self._pool = pool
         self._projects = projects
         self._batch_window = batch_window
+        self._model = model
         self._batch_queue: asyncio.Queue[str] = asyncio.Queue()
         self._batching = False
         self._batch_task: asyncio.Task | None = None
@@ -142,7 +144,7 @@ class MasterRouter:
     async def _llm_classify(
         self, text: str, *, task_id: str | None = None,
     ) -> list[RouteResult]:
-        session = await self._pool.acquire(Role.MASTER, task_id=task_id)
+        session = await self._pool.acquire(Role.MASTER, task_id=task_id, model=self._model)
         try:
             project_names = [p.name for p in self._projects]
 

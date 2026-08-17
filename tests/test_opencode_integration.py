@@ -174,7 +174,7 @@ class TestPoolSessionLifecycle:
         pool = SessionPool(store, bus, client, warmup_count=1)
         await pool.warmup()
 
-        client.create_session.assert_called_once_with(8080, "master")
+        client.create_session.assert_called_once_with(8080, "master", model=None)
 
     async def test_pool_passes_cwd_to_server(self, store, bus, project_path):
         """Pool should pass project cwd when starting servers for workers."""
