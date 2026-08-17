@@ -170,7 +170,7 @@ class MasterApp:
             if self._bus:
                 await self._bus.emit(
                     EventType.ROUTE_FAILED,
-                    data={"reason": str(exc)},
+                    data={"reason": str(exc) or type(exc).__name__},
                 )
             return
         project_cfg = self._find_project(route.project)

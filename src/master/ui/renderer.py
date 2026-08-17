@@ -137,7 +137,7 @@ def _input_routed(e: EventRecord) -> tuple[str, str, str]:
 
 
 def _route_failed(e: EventRecord) -> tuple[str, str, str]:
-    reason = e.data.get("reason", "routing failed")
+    reason = e.data.get("reason") or "routing failed"
     return "✗", "system", reason
 
 

@@ -110,6 +110,29 @@ async def test_update_task_queue(app):
         assert len(queue.lines) > 0
 
 
+async def test_route_failed_shows_reason_in_stream():
+    """ROUTE_FAILED events should render with a visible reason, never empty."""
+    from master.ui.renderer import StreamRenderer
+    from master.events.types import EventRecord, EventType
+
+    renderer = StreamRenderer()
+
+    record = EventRecord(
+        id=1, timestamp="2026-01-01", type=EventType.ROUTE_FAILED,
+        task_id=None, worker_id=None, project=None,
+        data={"reason": ""},
+    )
+    rendered = renderer.render(record)
+    assert rendered is not None
+    # The rendered text after "system" should contain a non-empty reason
+    assert ":" in rendered
+    after_colon = rendered.split(":", 1)[1].strip()
+    # Remove ANSI codes for comparison
+    import re
+    clean = re.sub(r'\x1b\[[0-9;]*m', '', after_colon).strip()
+    assert len(clean) > 0, f"route_failed should never render with empty reason, got: {rendered!r}"
+
+
 async def test_submitted_input_echoed_in_stream(app, received):
     """User input should appear in the stream as confirmation."""
     async with app.run_test(size=SCREEN_SIZE) as pilot:
