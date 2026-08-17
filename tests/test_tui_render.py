@@ -93,6 +93,20 @@ async def test_add_event_shows_in_stream(app):
         assert len(stream.lines) > 0
 
 
+async def test_long_stream_events_wrap_without_horizontal_scrolling(app):
+    async with app.run_test(size=(80, 24)) as pilot:
+        app.add_event(None, "long stream event " * 20)
+        await pilot.pause()
+
+        stream = app.query_one("#stream", StreamPanel)
+        assert len(stream.lines) > 1
+        assert all(
+            line.cell_length <= stream.scrollable_content_region.width
+            for line in stream.lines
+        )
+        assert not stream.show_horizontal_scrollbar
+
+
 async def test_clear_stream(app):
     async with app.run_test(size=SCREEN_SIZE) as pilot:
         app.add_event(None, "line 1")

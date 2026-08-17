@@ -80,14 +80,12 @@ class InboxPanel(Widget):
                 for j, opt in enumerate(q.options):
                     lines.append(f"     {chr(97 + j)}. {opt}")
             else:
-                opts = []
+                sel = self._selections.get(i, q.recommended)
+                selected_label = q.options[sel]
+                lines.append(f"  {i + 1}. {q.text}  ► {selected_label}")
                 for j, opt in enumerate(q.options):
-                    sel = self._selections.get(i, q.recommended)
-                    if j == sel:
-                        opts.append(f"[{opt}]")
-                    else:
-                        opts.append(opt)
-                lines.append(f"  {i + 1}. {q.text}  ► {' '.join(opts)}")
+                    marker = "●" if j == sel else "○"
+                    lines.append(f"     {marker} {opt}")
         return "\n".join(lines)
 
     @property

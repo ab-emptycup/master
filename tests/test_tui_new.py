@@ -177,4 +177,6 @@ async def test_inbox_option_navigation():
         await pilot.pause()
         inbox.select_option(1)
         rendered = inbox.render_card(inbox.active_card)
-        assert "[opaque]" in rendered
+        assert "► opaque" in rendered
+        assert "● opaque" in rendered
+        assert "○ JWT" in rendered

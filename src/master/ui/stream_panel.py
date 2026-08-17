@@ -10,11 +10,12 @@ class StreamPanel(RichLog):
     StreamPanel {
         height: 1fr;
         border-top: solid $primary;
+        overflow-x: hidden;
     }
     """
 
     def __init__(self, **kwargs) -> None:
-        super().__init__(highlight=False, markup=True, wrap=False, **kwargs)
+        super().__init__(highlight=False, markup=True, wrap=True, min_width=0, **kwargs)
 
     def append_line(self, text: str) -> None:
         self.write(text)

@@ -396,17 +396,24 @@ class MasterApp:
             )
             if done_rows:
                 lines: list[Text] = []
-                for r in done_rows:
-                    if r["status"] == "done":
-                        icon = "✓"
-                    elif r["status"] in ("failed", "cancelled"):
-                        icon = "✗"
-                    else:
-                        icon = "·"
-                    lines.append(Text(
-                        f"  {icon} {r['summary']}",
-                        style=_TASK_STATUS_STYLES.get(r["status"], "dim"),
-                    ))
+                grouped_rows: dict[str, list[Any]] = {}
+                for row in done_rows:
+                    grouped_rows.setdefault(row["project"], []).append(row)
+                for project, project_rows in grouped_rows.items():
+                    if lines:
+                        lines.append(Text())
+                    lines.append(Text(f"▸ {project}"))
+                    for r in project_rows:
+                        if r["status"] == "done":
+                            icon = "✓"
+                        elif r["status"] in ("failed", "cancelled"):
+                            icon = "✗"
+                        else:
+                            icon = "·"
+                        lines.append(Text(
+                            f"  {icon} {r['summary']}",
+                            style=_TASK_STATUS_STYLES.get(r["status"], "dim"),
+                        ))
                 self._tui.update_task_queue(Text("\n").join(lines))
             else:
                 self._tui.update_task_queue("  (no tasks)")
