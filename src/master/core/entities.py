@@ -132,3 +132,4 @@ class RouteResult:
     summary: str = ""
     answer: str = ""
     question: str = ""
+    feedback_message: str = ""

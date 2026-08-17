@@ -307,6 +307,70 @@ async def test_planner_crash_emits_task_failed(config: MasterConfig) -> None:
 
 
 @pytest.mark.asyncio
+async def test_handle_feedback_sends_to_planner_session(app: MasterApp) -> None:
+    """Feedback routed to an existing task sends a message to its planner session."""
+    from master.core.entities import RouteResult
+    from master.core.enums import RouteAction
+
+    app._store = AsyncMock()
+    app._bus = AsyncMock()
+    app._pool = AsyncMock()
+    app._router = MagicMock()
+    app._tui = MagicMock()
+
+    async def route(text: str) -> list[RouteResult]:
+        return [RouteResult(
+            project="",
+            action=RouteAction.FEEDBACK,
+            task_id="task-abc",
+            feedback_message="just rerender the queue",
+        )]
+
+    app._router.route = route
+
+    # Task has a planner session
+    app._store.fetch_one = AsyncMock(return_value={
+        "id": "task-abc", "planner_session": "ses-42", "status": "planning",
+    })
+    app._pool.send = AsyncMock(return_value="ok")
+
+    await app._handle_input("wait, just rerender")
+
+    app._pool.send.assert_awaited_once()
+    call_args = app._pool.send.call_args
+    assert call_args.args[0] == "ses-42"
+    assert "just rerender the queue" in call_args.args[1]
+
+
+@pytest.mark.asyncio
+async def test_handle_feedback_no_planner_session_logs_warning(app: MasterApp) -> None:
+    """Feedback for a task with no planner session doesn't crash."""
+    from master.core.entities import RouteResult
+    from master.core.enums import RouteAction
+
+    app._store = AsyncMock()
+    app._bus = AsyncMock()
+    app._pool = AsyncMock()
+    app._router = MagicMock()
+    app._tui = MagicMock()
+
+    async def route(text: str) -> list[RouteResult]:
+        return [RouteResult(
+            project="",
+            action=RouteAction.FEEDBACK,
+            task_id="task-abc",
+            feedback_message="correction",
+        )]
+
+    app._router.route = route
+    app._store.fetch_one = AsyncMock(return_value=None)
+
+    # Should not raise
+    await app._handle_input("actually do it differently")
+    app._pool.send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_app_planner_crash_logged(app: MasterApp, caplog) -> None:
     import logging
     with patch("master.app.MasterTUI") as mock_tui_cls, \

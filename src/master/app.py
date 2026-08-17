@@ -188,6 +188,10 @@ class MasterApp:
                     self._tui.add_event(None, f"? {route.question}")
                 continue
 
+            if route.action == RouteAction.FEEDBACK:
+                await self._deliver_feedback(route)
+                continue
+
             project_cfg = self._find_project(route.project)
             if not project_cfg:
                 continue
@@ -217,6 +221,23 @@ class MasterApp:
             t = asyncio.create_task(planner.run(task), name=f"planner:{task.id}")
             self._planner_tasks.add(t)
             t.add_done_callback(self._on_planner_done)
+
+    async def _deliver_feedback(self, route) -> None:
+        if not route.task_id or not self._store:
+            return
+        row = await self._store.fetch_one(
+            "SELECT planner_session FROM tasks WHERE id = ?", (route.task_id,),
+        )
+        if not row or not row["planner_session"]:
+            logger.warning("feedback for task %s: no planner session", route.task_id)
+            return
+        try:
+            await self._pool.send(
+                row["planner_session"],
+                f"User feedback: {route.feedback_message}",
+            )
+        except Exception:
+            logger.exception("failed to deliver feedback to task %s", route.task_id)
 
     async def _handle_answer(self, card_id: str, answers: list) -> None:
         if self._inbox:

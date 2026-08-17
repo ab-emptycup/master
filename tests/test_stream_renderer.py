@@ -371,6 +371,34 @@ def test_hygiene_inbox_expired_dim() -> None:
     assert "expired 2 unanswered inbox cards" in _strip_ansi(result)
 
 
+def test_task_feedback_rendered() -> None:
+    """TASK_FEEDBACK events are rendered with the feedback message."""
+    r = StreamRenderer()
+    e = _event(
+        EventType.TASK_FEEDBACK,
+        task_id="task-abc",
+        data={"message": "actually just rerender the queue"},
+    )
+    line = r.render(e)
+    assert line is not None
+    plain = _strip_ansi(line)
+    assert "task-abc" in plain
+    assert "rerender" in plain
+
+
+def test_task_feedback_color() -> None:
+    """TASK_FEEDBACK uses cyan (same as plan adjustments)."""
+    r = StreamRenderer()
+    e = _event(
+        EventType.TASK_FEEDBACK,
+        task_id="task-abc",
+        data={"message": "correction"},
+    )
+    line = r.render(e)
+    assert line is not None
+    assert "\033[36m" in line  # cyan
+
+
 def test_hygiene_uses_hygiene_label() -> None:
     """All hygiene events use 'hygiene' as the task label, colon-aligned."""
     r = StreamRenderer()

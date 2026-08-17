@@ -393,3 +393,61 @@ async def test_route_empty_items_returns_empty(
     mock_pool.send = AsyncMock(return_value=json.dumps({"items": []}))
     items = await router.route("nothing here")
     assert items == []
+
+
+# --- Feedback routing ---
+
+
+@pytest.mark.asyncio
+async def test_route_feedback_action(
+    router: MasterRouter, mock_pool: SessionPool,
+) -> None:
+    """LLM can route input as feedback to an existing task."""
+    mock_pool.send = AsyncMock(return_value=json.dumps({"items": [
+        {"action": "feedback", "task_id": "task-abc", "message": "actually just rerender"},
+    ]}))
+    items = await router.route("wait, it's already implemented")
+    assert len(items) == 1
+    assert items[0].action == RouteAction.FEEDBACK
+    assert items[0].task_id == "task-abc"
+    assert items[0].feedback_message == "actually just rerender"
+
+
+@pytest.mark.asyncio
+async def test_route_feedback_emits_event(
+    router: MasterRouter, mock_pool: SessionPool, bus: EventBus,
+) -> None:
+    """Feedback routing emits a TASK_FEEDBACK event."""
+    mock_pool.send = AsyncMock(return_value=json.dumps({"items": [
+        {"action": "feedback", "task_id": "task-abc", "message": "correction"},
+    ]}))
+    await router.route("actually do it differently")
+    events = await bus.query(types=[EventType.TASK_FEEDBACK])
+    assert len(events) == 1
+    assert events[0].task_id == "task-abc"
+    assert events[0].data["message"] == "correction"
+
+
+@pytest.mark.asyncio
+async def test_route_feedback_mixed_with_task(
+    router: MasterRouter, mock_pool: SessionPool,
+) -> None:
+    """Feedback and new task in the same input."""
+    mock_pool.send = AsyncMock(return_value=json.dumps({"items": [
+        {"action": "feedback", "task_id": "task-abc", "message": "just rerender"},
+        {"action": "task", "project": "myapp", "kind": "feature", "summary": "add tests"},
+    ]}))
+    items = await router.route("fix that and also add tests")
+    assert len(items) == 2
+    assert items[0].action == RouteAction.FEEDBACK
+    assert items[1].action == RouteAction.TASK
+
+
+@pytest.mark.asyncio
+async def test_route_feedback_prompt_includes_feedback_option(
+    router: MasterRouter, mock_pool: SessionPool,
+) -> None:
+    """The LLM prompt must describe the feedback action."""
+    await router.route("do something vague")
+    prompt = mock_pool.send.call_args.args[1]
+    assert "feedback" in prompt.lower()

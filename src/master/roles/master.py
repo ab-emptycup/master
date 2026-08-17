@@ -56,6 +56,12 @@ class MasterRouter:
                     EventType.MASTER_CLARIFY,
                     data={"text": text, "question": item.question, "method": "llm"},
                 )
+            elif item.action == RouteAction.FEEDBACK:
+                await self._bus.emit(
+                    EventType.TASK_FEEDBACK,
+                    task_id=item.task_id,
+                    data={"message": item.feedback_message, "method": "llm"},
+                )
             else:
                 await self._bus.emit(
                     EventType.INPUT_ROUTED, project=item.project,
@@ -98,6 +104,14 @@ class MasterRouter:
                 project="",
                 action=RouteAction.CLARIFY,
                 question=data.get("question", ""),
+                summary=original_text,
+            )
+        if action == RouteAction.FEEDBACK:
+            return RouteResult(
+                project="",
+                action=RouteAction.FEEDBACK,
+                task_id=data.get("task_id"),
+                feedback_message=data.get("message", ""),
                 summary=original_text,
             )
         raw_project = data.get("project", "")
@@ -150,10 +164,15 @@ class MasterRouter:
                 "- Task: {\"action\": \"task\", \"project\": \"<name>\","
                 " \"kind\": \"<feature|bug|investigation|chore>\","
                 " \"summary\": \"<concise title>\"}\n"
+                "- Feedback: {\"action\": \"feedback\","
+                " \"task_id\": \"<id of active task>\","
+                " \"message\": \"<correction or additional context>\"}\n"
                 "- Direct answer: {\"action\": \"answer\","
                 " \"answer\": \"<your response>\"}\n"
                 "- Clarify: {\"action\": \"clarify\","
                 " \"question\": \"<what you need to know>\"}\n\n"
+                "If the input corrects, amends, or adds context to an active"
+                " task, return a feedback item targeting that task's id.\n"
                 "If the input contains multiple independent tasks, return one"
                 " item per task. Each task gets its own summary.\n"
                 "If a task's target project is unclear, return a clarify item"

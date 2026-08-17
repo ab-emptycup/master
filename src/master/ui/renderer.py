@@ -164,6 +164,11 @@ def _review_failed(e: EventRecord) -> tuple[str, str, str]:
     return "▸", e.task_id or "", f"review failed — {detail}"
 
 
+def _task_feedback(e: EventRecord) -> tuple[str, str, str]:
+    msg = e.data.get("message", "feedback received")
+    return "▸", e.task_id or "", f"feedback — {msg}"
+
+
 def _rework_requested(e: EventRecord) -> tuple[str, str, str]:
     return "▸", e.task_id or "", "rework requested"
 
@@ -249,6 +254,7 @@ _HANDLERS: dict[EventType, callable] = {
     EventType.MASTER_CLARIFY: _master_clarify,
     EventType.ROUTE_FAILED: _route_failed,
     EventType.REVIEW_FAILED: _review_failed,
+    EventType.TASK_FEEDBACK: _task_feedback,
     EventType.REWORK_REQUESTED: _rework_requested,
     EventType.LEARNING_CONFIRMED: _learning_confirmed,
     EventType.LEARNING_REJECTED: _learning_rejected,
@@ -279,6 +285,7 @@ _COLOR_MAP: dict[EventType, str] = {
     EventType.REVIEW_FAILED: _RED,
     # Cyan — planner choices
     EventType.PLAN_CREATED: _CYAN,
+    EventType.TASK_FEEDBACK: _CYAN,
     EventType.REWORK_REQUESTED: _CYAN,
     # Yellow — attention
     EventType.WORKER_ESCALATION: _YELLOW,

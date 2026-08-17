@@ -45,6 +45,7 @@ class RouteAction(StrEnum):
     TASK = "task"
     ANSWER = "answer"
     CLARIFY = "clarify"
+    FEEDBACK = "feedback"
 
 
 class TaskKind(StrEnum):

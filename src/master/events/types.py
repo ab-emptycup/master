@@ -20,6 +20,7 @@ class EventType(StrEnum):
     TASK_COMPLETED = "task_completed"
     TASK_FAILED = "task_failed"
     TASK_CANCELLED = "task_cancelled"
+    TASK_FEEDBACK = "task_feedback"
     # Planning
     RESEARCH_STARTED = "research_started"
     RESEARCH_COMPLETE = "research_complete"

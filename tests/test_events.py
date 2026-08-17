@@ -87,7 +87,7 @@ async def test_event_type_enum_has_all_spec_types() -> None:
         "input_received", "input_batched", "input_routed",
         "master_answer", "master_clarify", "route_failed",
         "task_created", "task_queued", "task_started", "task_completed",
-        "task_failed", "task_cancelled",
+        "task_failed", "task_cancelled", "task_feedback",
         "research_started", "research_complete", "questions_queued",
         "questions_answered", "plan_created", "plan_revised",
         "worker_started", "worker_progress", "worker_escalation",
