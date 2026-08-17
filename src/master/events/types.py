@@ -50,6 +50,7 @@ class EventType(StrEnum):
     SESSION_CREATED = "session_created"
     SESSION_RELEASED = "session_released"
     SESSION_FAILED = "session_failed"
+    SESSION_TIMEOUT = "session_timeout"
     SESSION_REAPED = "session_reaped"
     # Learning
     EXPERIENCE_RECORDED = "experience_recorded"

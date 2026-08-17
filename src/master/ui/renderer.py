@@ -169,6 +169,12 @@ def _task_feedback(e: EventRecord) -> tuple[str, str, str]:
     return "▸", e.task_id or "", f"feedback — {msg}"
 
 
+def _session_timeout(e: EventRecord) -> tuple[str, str, str]:
+    attempt = e.data.get("attempt", "?")
+    max_retries = e.data.get("max_retries", "?")
+    return "⚠", e.task_id or "system", f"LLM timeout (attempt {attempt}/{max_retries}, retrying)"
+
+
 def _rework_requested(e: EventRecord) -> tuple[str, str, str]:
     return "▸", e.task_id or "", "rework requested"
 
@@ -255,6 +261,7 @@ _HANDLERS: dict[EventType, callable] = {
     EventType.ROUTE_FAILED: _route_failed,
     EventType.REVIEW_FAILED: _review_failed,
     EventType.TASK_FEEDBACK: _task_feedback,
+    EventType.SESSION_TIMEOUT: _session_timeout,
     EventType.REWORK_REQUESTED: _rework_requested,
     EventType.LEARNING_CONFIRMED: _learning_confirmed,
     EventType.LEARNING_REJECTED: _learning_rejected,
@@ -290,6 +297,7 @@ _COLOR_MAP: dict[EventType, str] = {
     # Yellow — attention
     EventType.WORKER_ESCALATION: _YELLOW,
     EventType.QUESTIONS_QUEUED: _YELLOW,
+    EventType.SESSION_TIMEOUT: _YELLOW,
     # White — progress / answers
     EventType.TASK_STARTED: _WHITE,
     EventType.WORKER_STARTED: _WHITE,

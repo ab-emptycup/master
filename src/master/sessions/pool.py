@@ -110,14 +110,30 @@ class SessionPool:
         *,
         system: str | None = None,
         timeout: float = DEFAULT_LLM_TIMEOUT,
+        max_retries: int = 5,
     ) -> str:
         row = await self._store.fetch_one("SELECT * FROM sessions WHERE id = ?", (session_id,))
         if not row:
             raise ValueError(f"session {session_id} not found")
-        return await asyncio.wait_for(
-            self._client.send(row["port"], session_id, prompt, system=system),
-            timeout=timeout,
-        )
+        port = row["port"]
+        for attempt in range(max_retries + 1):
+            try:
+                return await asyncio.wait_for(
+                    self._client.send(port, session_id, prompt, system=system),
+                    timeout=timeout,
+                )
+            except (TimeoutError, asyncio.TimeoutError):
+                if attempt >= max_retries:
+                    raise
+                logger.warning("LLM timeout on session %s (attempt %d/%d)", session_id, attempt + 1, max_retries)
+                await self._bus.emit(
+                    EventType.SESSION_TIMEOUT,
+                    data={"session_id": session_id, "attempt": attempt + 1, "max_retries": max_retries},
+                )
+                try:
+                    await self._client.abort(port, session_id)
+                except Exception:
+                    pass
 
     async def reap_idle(self, timeout: float = DEFAULT_IDLE_TIMEOUT) -> int:
         rows = await self._store.fetch_all(
