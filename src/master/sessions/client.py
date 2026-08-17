@@ -2,9 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import signal
 import socket
 import urllib.request
+from pathlib import Path
+
+LLM_TIMEOUT = 900
 
 
 class OpenCodeClient:
@@ -13,21 +17,39 @@ class OpenCodeClient:
     def __init__(self, command: str = "opencode") -> None:
         self._command = command
 
-    async def start_server(self) -> tuple[int, int]:
+    async def start_server(
+        self,
+        *,
+        cwd: Path | None = None,
+        permission: str | None = None,
+    ) -> tuple[int, int]:
         port = self._find_free_port()
+        env = os.environ.copy()
+        if permission:
+            env["OPENCODE_CONFIG_CONTENT"] = json.dumps({"permission": permission})
+        env.pop("OPENCODE_SERVER_PASSWORD", None)
+        env.pop("OPENCODE_SERVER_USERNAME", None)
+
+        kwargs: dict = {
+            "stdout": asyncio.subprocess.PIPE,
+            "stderr": asyncio.subprocess.PIPE,
+            "stdin": asyncio.subprocess.DEVNULL,
+            "env": env,
+        }
+        if cwd is not None:
+            kwargs["cwd"] = cwd
+
         proc = await asyncio.create_subprocess_exec(
             self._command, "serve",
             "--hostname", "127.0.0.1",
             "--port", str(port),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
+            **kwargs,
         )
         await self._wait_healthy(port)
         return (proc.pid, port)
 
     async def stop_server(self, pid: int) -> None:
         try:
-            import os
             os.kill(pid, signal.SIGTERM)
             await asyncio.sleep(0.5)
         except ProcessLookupError:
@@ -92,10 +114,10 @@ class OpenCodeClient:
 
     @staticmethod
     def _urlopen_json(req: urllib.request.Request) -> dict:
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        with urllib.request.urlopen(req, timeout=LLM_TIMEOUT) as resp:
             return json.loads(resp.read())
 
     @staticmethod
     def _urlopen_raw(req: urllib.request.Request) -> bytes:
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        with urllib.request.urlopen(req, timeout=LLM_TIMEOUT) as resp:
             return resp.read()

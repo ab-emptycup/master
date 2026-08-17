@@ -28,7 +28,7 @@ class FakeOpenCodeClient:
         self._store = store
         self._registered: set[str] = set()
 
-    async def start_server(self) -> tuple[int, int]:
+    async def start_server(self, *, cwd=None, permission=None) -> tuple[int, int]:
         return (0, 0)
 
     async def stop_server(self, pid: int) -> None:

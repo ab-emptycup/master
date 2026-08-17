@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from uuid import uuid4
+from pathlib import Path
 
 from master.core.enums import Role, SessionStatus
 from master.core.entities import Session
@@ -13,6 +13,12 @@ from master.sessions.client import OpenCodeClient
 logger = logging.getLogger(__name__)
 
 DEFAULT_IDLE_TIMEOUT = 900.0
+
+ROLE_PERMISSIONS: dict[Role, str] = {
+    Role.WORKER: "allow",
+    Role.PLANNER: "deny",
+    Role.MASTER: "deny",
+}
 
 
 class SessionPool:
@@ -36,7 +42,13 @@ class SessionPool:
                 logger.debug("warmup: opencode not available, sessions will be created on demand")
                 break
 
-    async def acquire(self, role: Role, task_id: str | None = None) -> Session:
+    async def acquire(
+        self,
+        role: Role,
+        task_id: str | None = None,
+        *,
+        cwd: Path | None = None,
+    ) -> Session:
         row = await self._store.fetch_one(
             "SELECT * FROM sessions WHERE status = ? ORDER BY created_at ASC LIMIT 1",
             (SessionStatus.IDLE.value,),
@@ -44,7 +56,8 @@ class SessionPool:
         if row:
             session_id = row["id"]
         else:
-            session_id = await self._create_session()
+            permission = ROLE_PERMISSIONS.get(role, "deny")
+            session_id = await self._create_session(cwd=cwd, permission=permission)
 
         await self._store.execute(
             "UPDATE sessions SET role = ?, task_id = ?, status = ?, "
@@ -103,8 +116,13 @@ class SessionPool:
                 await self._client.stop_server(row["pid"])
         await self._store.execute("DELETE FROM sessions")
 
-    async def _create_session(self) -> str:
-        pid, port = await self._client.start_server()
+    async def _create_session(
+        self,
+        *,
+        cwd: Path | None = None,
+        permission: str | None = None,
+    ) -> str:
+        pid, port = await self._client.start_server(cwd=cwd, permission=permission)
         session_id = await self._client.create_session(port, "master")
         await self._store.execute(
             "INSERT INTO sessions (id, role, pid, port, status) VALUES (?, ?, ?, ?, ?)",

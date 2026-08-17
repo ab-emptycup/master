@@ -61,6 +61,11 @@ class Planner:
 
             session = await self._pool.acquire(Role.PLANNER, task_id=task.id)
             self._session_id = session.id
+            await self._store.execute(
+                "UPDATE tasks SET planner_session = ?, "
+                "updated_at = strftime('%Y-%m-%dT%H:%M:%f', 'now') WHERE id = ?",
+                (session.id, task.id),
+            )
 
             # Phase 1: Research
             plan = await self._research_and_plan(task)
