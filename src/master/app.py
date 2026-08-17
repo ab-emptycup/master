@@ -246,9 +246,18 @@ class MasterApp:
         if not route.task_id or not self._store:
             return
         row = await self._store.fetch_one(
-            "SELECT planner_session FROM tasks WHERE id = ?", (route.task_id,),
+            "SELECT planner_session, status, project, summary FROM tasks WHERE id = ?",
+            (route.task_id,),
         )
-        if not row or not row["planner_session"]:
+        if not row:
+            logger.warning("feedback for task %s: task not found", route.task_id)
+            return
+
+        if row["status"] in ("failed", "cancelled"):
+            await self._retry_task(row["project"], row["summary"], route.feedback_message)
+            return
+
+        if not row["planner_session"]:
             logger.warning("feedback for task %s: no planner session", route.task_id)
             return
         try:
@@ -258,6 +267,42 @@ class MasterApp:
             )
         except Exception:
             logger.exception("failed to deliver feedback to task %s", route.task_id)
+
+    async def _retry_task(self, project: str, original_summary: str, feedback: str) -> None:
+        from master.core.enums import TaskKind, TaskStatus
+
+        project_cfg = self._find_project(project)
+        if not project_cfg:
+            return
+
+        planner_cfg = PlannerProjectConfig(
+            name=project_cfg.name,
+            path=project_cfg.path,
+            aliases=project_cfg.aliases,
+            max_workers=project_cfg.max_workers,
+        )
+        planner = Planner(
+            self._store, self._bus, self._pool,
+            self._worktrees, self._workers,
+            self._inbox, planner_cfg,
+            model=self._config.models.planner,
+        )
+        summary = f"{original_summary} ({feedback})" if feedback else original_summary
+        task = Task(
+            id=make_task_id(summary),
+            project=project,
+            status=TaskStatus.QUEUED,
+            kind=TaskKind.FEATURE,
+            summary=summary,
+        )
+        self._queue_cleared = False
+        await self._store.execute(
+            "INSERT INTO tasks (id, project, status, kind, summary) VALUES (?, ?, ?, ?, ?)",
+            (task.id, task.project, task.status.value, task.kind.value, task.summary),
+        )
+        t = asyncio.create_task(planner.run(task), name=f"planner:{task.id}")
+        self._planner_tasks.add(t)
+        t.add_done_callback(self._on_planner_done)
 
     async def _handle_answer(self, card_id: str, answers: list) -> None:
         if self._inbox:
