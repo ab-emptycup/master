@@ -78,8 +78,12 @@ class OpenCodeClient:
         while True:
             line = await asyncio.wait_for(proc.stdout.readline(), timeout=10.0)
             text = line.decode().strip()
+            # Match "listening on http://host:PORT" or "port PORT"
+            url_match = re.search(r"https?://[^:]+:(\d{2,5})\b", text)
+            if url_match:
+                return int(url_match.group(1))
             if "port" in text.lower():
-                match = re.search(r"(\d{4,5})", text)
+                match = re.search(r"(\d{2,5})\b", text)
                 if match:
                     return int(match.group(1))
         raise RuntimeError("could not detect OpenCode server port")
