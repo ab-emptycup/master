@@ -163,7 +163,16 @@ class MasterApp:
             return
         if not self._router:
             return
-        route = await self._router.route(text)
+        try:
+            route = await self._router.route(text)
+        except Exception as exc:
+            logger.exception("routing failed for input: %s", text[:80])
+            if self._bus:
+                await self._bus.emit(
+                    EventType.ROUTE_FAILED,
+                    data={"reason": str(exc)},
+                )
+            return
         project_cfg = self._find_project(route.project)
         if not project_cfg:
             return

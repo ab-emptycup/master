@@ -186,6 +186,33 @@ async def test_app_tracks_planner_tasks(app: MasterApp) -> None:
 
 
 @pytest.mark.asyncio
+async def test_handle_input_error_emits_route_failed(app: MasterApp) -> None:
+    """When routing or task creation fails, a ROUTE_FAILED event should be emitted."""
+    with patch("master.app.MasterTUI") as mock_tui_cls, \
+         patch("master.app.SessionPool") as mock_pool_cls, \
+         patch("master.app.OpenCodeClient") as mock_client_cls, \
+         patch("master.app.LiveServer") as mock_live_cls:
+        mock_pool = AsyncMock()
+        mock_pool_cls.return_value = mock_pool
+        mock_client_cls.return_value = MagicMock()
+        mock_tui_cls.return_value = MagicMock()
+        mock_live = AsyncMock()
+        mock_live_cls.return_value = mock_live
+
+        await app.start()
+        app._router.route = AsyncMock(side_effect=RuntimeError("no sessions"))
+
+        await app._handle_input("tell me a joke")
+
+        from master.events.types import EventType
+        rows = await app._store.fetch_all(
+            "SELECT * FROM events WHERE type = ?", (EventType.ROUTE_FAILED.value,),
+        )
+        assert len(rows) > 0, "routing error should emit ROUTE_FAILED event"
+        await app.stop()
+
+
+@pytest.mark.asyncio
 async def test_app_planner_crash_logged(app: MasterApp, caplog) -> None:
     import logging
     with patch("master.app.MasterTUI") as mock_tui_cls, \
