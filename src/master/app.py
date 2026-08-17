@@ -116,6 +116,7 @@ class MasterApp:
 
         self._background_tasks.append(asyncio.create_task(self._reaper_loop()))
         self._background_tasks.append(asyncio.create_task(self._inbox_watcher_loop()))
+        self._background_tasks.append(asyncio.create_task(self._queue_refresh_loop()))
         await self._hygiene.start()
 
     async def stop(self) -> None:
@@ -224,11 +225,11 @@ class MasterApp:
                     "SELECT COUNT(*) FROM workers WHERE status IN ('starting', 'running')"
                 )
                 msg = f"tasks: {active_tasks or 0} active, workers: {active_workers or 0} active"
-                self._tui.query_one("StreamPanel").append_line(msg)
+                self._tui.add_event(None, msg)
             return
         if cmd == "/clear":
             if self._tui:
-                self._tui.query_one("StreamPanel").clear()
+                self._tui.clear_stream()
             return
         if self._bus:
             await self._bus.emit(
@@ -246,6 +247,49 @@ class MasterApp:
                 raise
             except Exception:
                 logger.exception("reaper loop error")
+
+    async def _queue_refresh_loop(self) -> None:
+        while True:
+            await asyncio.sleep(0.5)
+            try:
+                if not self._store or not self._tui:
+                    continue
+                rows = await self._store.fetch_all(
+                    "SELECT t.id, t.project, t.status, t.summary, "
+                    "(SELECT COUNT(*) FROM workers w WHERE w.task_id = t.id "
+                    " AND w.status IN ('starting', 'running')) as active_workers "
+                    "FROM tasks t WHERE t.status NOT IN ('done', 'failed', 'cancelled') "
+                    "ORDER BY t.project, t.created_at",
+                )
+                if not rows:
+                    done_rows = await self._store.fetch_all(
+                        "SELECT id, project, status, summary FROM tasks "
+                        "ORDER BY updated_at DESC LIMIT 5",
+                    )
+                    if done_rows:
+                        lines = []
+                        for r in done_rows:
+                            icon = "✓" if r["status"] == "done" else "✗" if r["status"] in ("failed", "cancelled") else "·"
+                            lines.append(f"  {icon} {r['summary']}")
+                        self._tui.update_task_queue("\n".join(lines))
+                    else:
+                        self._tui.update_task_queue("  (no tasks)")
+                    continue
+                lines = []
+                current_project = None
+                for r in rows:
+                    if r["project"] != current_project:
+                        if current_project is not None:
+                            lines.append("")
+                        current_project = r["project"]
+                        lines.append(f"▸ {current_project}")
+                    workers = f" [{r['active_workers']}w]" if r["active_workers"] else ""
+                    lines.append(f"  {r['status']:<10} {r['summary']}{workers}")
+                self._tui.update_task_queue("\n".join(lines))
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("queue refresh error")
 
     async def _inbox_watcher_loop(self) -> None:
         inbox_dir = self._config.data_dir / "state" / "inbox"

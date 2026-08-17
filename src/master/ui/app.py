@@ -1,9 +1,12 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+import asyncio
+from collections.abc import Awaitable, Callable
 
 from textual.app import App, ComposeResult
 from textual.binding import Binding
+from textual.containers import Horizontal, Vertical
+from textual.widgets import Footer, RichLog, Static
 
 from master.core.entities import Answer, CompoundCard
 from master.events.types import EventRecord
@@ -13,83 +16,114 @@ from master.ui.stream_panel import StreamPanel
 
 
 class MasterTUI(App):
-    """Master orchestrator TUI with stream, inbox, and input panels."""
+    """Master orchestrator TUI — stream + queue layout."""
 
     CSS = """
     Screen {
-        layout: vertical;
+        background: $background;
+    }
+
+    #workspace {
+        height: 1fr;
+        background: $background;
+    }
+
+    #stream-pane {
+        width: 3fr;
+        min-width: 40;
+        background: $background;
+        border-right: solid $primary-muted;
+        padding: 0 1 0 1;
+    }
+
+    #queue-pane {
+        width: 2fr;
+        min-width: 34;
+        background: $background;
+        padding: 0 1 0 1;
+    }
+
+    .section-heading {
+        height: 2;
+        background: $background;
+        color: $text-muted;
+        text-style: bold;
+        content-align: left middle;
+    }
+
+    StreamPanel {
+        height: 1fr;
+        background: $background;
+    }
+
+    #task-queues {
+        height: 1fr;
+        background: $background;
+        overflow-x: hidden;
+    }
+
+    InputPanel {
+        dock: bottom;
+    }
+
+    Footer {
+        background: $background;
+        color: $text-muted;
     }
     """
 
     BINDINGS = [
         Binding("ctrl+q", "quit", "Quit", priority=True),
-        Binding("tab", "toggle_mode", "Toggle Mode", show=False),
-        Binding("up", "navigate_up", "Up", show=False),
-        Binding("down", "navigate_down", "Down", show=False),
-        Binding("left", "select_left", "Left", show=False),
-        Binding("right", "select_right", "Right", show=False),
-        Binding("ctrl+c", "cancel_task", "Cancel", show=False),
+        Binding("ctrl+c", "quit", "Quit", show=False, priority=True),
     ]
 
     def __init__(
         self,
-        on_input: Callable[[str], None] | None = None,
-        on_answer: Callable[[str, list], None] | None = None,
+        on_input: Callable[[str], Awaitable[None]] | None = None,
+        on_answer: Callable[[str, list], Awaitable[None]] | None = None,
         **kwargs,
     ) -> None:
         super().__init__(**kwargs)
         self._on_input = on_input
         self._on_answer = on_answer
-        self._closing = False
 
     def compose(self) -> ComposeResult:
-        yield StreamPanel(id="stream")
-        yield InboxPanel(id="inbox")
-        yield InputPanel(id="input")
+        with Horizontal(id="workspace"):
+            with Vertical(id="stream-pane"):
+                yield Static("STREAM", classes="section-heading")
+                yield StreamPanel(id="stream")
+                yield InboxPanel(id="inbox")
+            with Vertical(id="queue-pane"):
+                yield Static("QUEUE", classes="section-heading")
+                yield RichLog(id="task-queues", wrap=True, highlight=False, markup=False)
+        yield InputPanel(id="task-input", placeholder="Give master a task...")
+        yield Footer()
 
     def on_mount(self) -> None:
-        self.query_one(InputPanel).focus()
+        self.query_one("#task-input", InputPanel).focus()
 
     def on_input_panel_submitted(self, event: InputPanel.Submitted) -> None:
         if event.mode == "task" and self._on_input:
-            self._on_input(event.text)
+            result = self._on_input(event.text)
+            if asyncio.iscoroutine(result):
+                asyncio.create_task(result)
 
     def on_inbox_panel_answer_submitted(self, event: InboxPanel.AnswerSubmitted) -> None:
         if self._on_answer:
-            self._on_answer(event.card_id, event.answers)
+            result = self._on_answer(event.card_id, event.answers)
+            if asyncio.iscoroutine(result):
+                asyncio.create_task(result)
 
-    def action_toggle_mode(self) -> None:
-        self.query_one(InputPanel).toggle_mode()
-
-    def action_navigate_up(self) -> None:
-        inbox = self.query_one(InboxPanel)
-        if inbox.has_class("has-cards"):
-            inbox.navigate_question(-1)
-
-    def action_navigate_down(self) -> None:
-        inbox = self.query_one(InboxPanel)
-        if inbox.has_class("has-cards"):
-            inbox.navigate_question(1)
-
-    def action_select_left(self) -> None:
-        inbox = self.query_one(InboxPanel)
-        if inbox.has_class("has-cards"):
-            inbox.select_option(-1)
-
-    def action_select_right(self) -> None:
-        inbox = self.query_one(InboxPanel)
-        if inbox.has_class("has-cards"):
-            inbox.select_option(1)
-
-    def action_cancel_task(self) -> None:
-        pass
-
-    def action_quit(self) -> None:
-        self._closing = True
-        self.exit()
-
-    def add_event(self, event: EventRecord, rendered: str) -> None:
-        self.query_one(StreamPanel).append_line(rendered)
+    def add_event(self, event: EventRecord | None, rendered: str) -> None:
+        self.query_one("#stream", StreamPanel).append_line(rendered)
 
     def set_inbox_cards(self, cards: list[CompoundCard]) -> None:
-        self.query_one(InboxPanel).set_cards(cards)
+        self.query_one("#inbox", InboxPanel).set_cards(cards)
+
+    def update_task_queue(self, text: str) -> None:
+        queue = self.query_one("#task-queues", RichLog)
+        queue.clear()
+        queue.write(text)
+
+    def clear_stream(self) -> None:
+        self.query_one("#stream", StreamPanel).clear()
