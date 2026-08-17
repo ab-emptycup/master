@@ -125,6 +125,15 @@ async def test_rebase_conflict(wt: WorktreeManager, tmp_path: Path, store: Store
 
 
 @pytest.mark.asyncio
+async def test_rebase_no_commits_ahead(wt: WorktreeManager, tmp_path: Path, store: Store) -> None:
+    """Rebase when worktree has no commits ahead of main — should not crash."""
+    repo = make_repo(tmp_path)
+    wt_path = await wt.create(repo, "t1")
+    result = await wt.rebase(wt_path, "t1", onto="main")
+    assert result.success
+
+
+@pytest.mark.asyncio
 async def test_fast_forward(wt: WorktreeManager, tmp_path: Path) -> None:
     repo = make_repo(tmp_path)
     wt_path = await wt.create(repo, "t1")

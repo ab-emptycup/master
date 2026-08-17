@@ -93,7 +93,10 @@ class WorktreeManager:
             await run_git("rebase", onto, cwd=worktree_path)
             return RebaseResult(success=True, conflicts=[])
         except RuntimeError as exc:
-            await run_git("rebase", "--abort", cwd=worktree_path)
+            try:
+                await run_git("rebase", "--abort", cwd=worktree_path)
+            except RuntimeError:
+                pass
             await self._bus.emit(
                 EventType.REBASE_CONFLICT, task_id=task_id,
                 data={"error": str(exc)},
