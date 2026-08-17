@@ -256,13 +256,13 @@ class Planner:
             tasks = []
             for brief in parallel:
                 worker = await self._workers.spawn(brief, wt_path)
-                tasks.append(self._workers.run(worker))
+                tasks.append(self._workers.run(worker, worktree_path=wt_path))
             results.extend(await asyncio.gather(*tasks))
 
         # Run serial workers sequentially
         for brief in serial:
             worker = await self._workers.spawn(brief, wt_path)
-            result = await self._workers.run(worker)
+            result = await self._workers.run(worker, worktree_path=wt_path)
             results.append(result)
 
         return results
@@ -322,7 +322,7 @@ class Planner:
         results = list(original_results)
         for brief in rework_briefs:
             worker = await self._workers.spawn(brief, wt_path)
-            result = await self._workers.run(worker)
+            result = await self._workers.run(worker, worktree_path=wt_path)
             results.append(result)
 
         return results

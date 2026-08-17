@@ -51,7 +51,7 @@ class WorkerManager:
         )
         return worker
 
-    async def run(self, worker: Worker) -> WorkerResult:
+    async def run(self, worker: Worker, worktree_path: Path | None = None) -> WorkerResult:
         await self._update_status(worker.id, WorkerStatus.RUNNING)
         await self._bus.emit(
             EventType.WORKER_STARTED, task_id=worker.task_id, worker_id=worker.id,
@@ -60,7 +60,7 @@ class WorkerManager:
 
         session_id: str | None = None
         try:
-            session = await self._pool.acquire(Role.WORKER, task_id=worker.task_id)
+            session = await self._pool.acquire(Role.WORKER, task_id=worker.task_id, cwd=worktree_path)
             session_id = session.id
             await self._store.execute(
                 "UPDATE workers SET session_id = ? WHERE id = ?",
