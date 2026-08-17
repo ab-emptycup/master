@@ -164,9 +164,8 @@ class MasterApp:
             return
         if not self._router:
             return
-        task_id = make_task_id(text)
         try:
-            route = await self._router.route(text, task_id=task_id)
+            items = await self._router.route(text)
         except Exception as exc:
             logger.exception("routing failed for input: %s", text[:80])
             if self._bus:
@@ -176,48 +175,48 @@ class MasterApp:
                 )
             return
 
-        from master.core.enums import RouteAction
+        from master.core.enums import RouteAction, TaskKind, TaskStatus
 
-        if route.action == RouteAction.ANSWER:
-            if self._tui and route.answer:
-                self._tui.add_event(None, route.answer)
-            return
+        for route in items:
+            if route.action == RouteAction.ANSWER:
+                if self._tui and route.answer:
+                    self._tui.add_event(None, route.answer)
+                continue
 
-        if route.action == RouteAction.CLARIFY:
-            if self._tui and route.question:
-                self._tui.add_event(None, f"? {route.question}")
-            return
+            if route.action == RouteAction.CLARIFY:
+                if self._tui and route.question:
+                    self._tui.add_event(None, f"? {route.question}")
+                continue
 
-        project_cfg = self._find_project(route.project)
-        if not project_cfg:
-            return
+            project_cfg = self._find_project(route.project)
+            if not project_cfg:
+                continue
 
-        planner_cfg = PlannerProjectConfig(
-            name=project_cfg.name,
-            path=project_cfg.path,
-            aliases=project_cfg.aliases,
-            max_workers=project_cfg.max_workers,
-        )
-        planner = Planner(
-            self._store, self._bus, self._pool,
-            self._worktrees, self._workers,
-            self._inbox, planner_cfg,
-        )
-        from master.core.enums import TaskKind, TaskStatus
-        task = Task(
-            id=task_id,
-            project=route.project,
-            status=TaskStatus.QUEUED,
-            kind=TaskKind(route.kind) if isinstance(route.kind, str) else route.kind,
-            summary=route.summary,
-        )
-        await self._store.execute(
-            "INSERT INTO tasks (id, project, status, kind, summary) VALUES (?, ?, ?, ?, ?)",
-            (task.id, task.project, task.status.value, task.kind.value, task.summary),
-        )
-        t = asyncio.create_task(planner.run(task), name=f"planner:{task.id}")
-        self._planner_tasks.add(t)
-        t.add_done_callback(self._on_planner_done)
+            planner_cfg = PlannerProjectConfig(
+                name=project_cfg.name,
+                path=project_cfg.path,
+                aliases=project_cfg.aliases,
+                max_workers=project_cfg.max_workers,
+            )
+            planner = Planner(
+                self._store, self._bus, self._pool,
+                self._worktrees, self._workers,
+                self._inbox, planner_cfg,
+            )
+            task = Task(
+                id=make_task_id(route.summary),
+                project=route.project,
+                status=TaskStatus.QUEUED,
+                kind=TaskKind(route.kind) if isinstance(route.kind, str) else route.kind,
+                summary=route.summary,
+            )
+            await self._store.execute(
+                "INSERT INTO tasks (id, project, status, kind, summary) VALUES (?, ?, ?, ?, ?)",
+                (task.id, task.project, task.status.value, task.kind.value, task.summary),
+            )
+            t = asyncio.create_task(planner.run(task), name=f"planner:{task.id}")
+            self._planner_tasks.add(t)
+            t.add_done_callback(self._on_planner_done)
 
     async def _handle_answer(self, card_id: str, answers: list) -> None:
         if self._inbox:

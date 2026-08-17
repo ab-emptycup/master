@@ -42,10 +42,10 @@ async def test_rule_based_routing(tmp_path):
         )
         router = MasterRouter(h.store, h.bus, h.pool, projects)
 
-        result = await router.route("app: add a login page")
+        items = await router.route("app: add a login page")
 
-        assert result.project == "myapp"
-        assert result.summary == "add a login page"
+        assert items[0].project == "myapp"
+        assert items[0].summary == "add a login page"
 
         events = await h.bus.query(types=[EventType.INPUT_ROUTED])
         assert len(events) == 1
@@ -74,9 +74,9 @@ async def test_single_project_routes_through_llm(tmp_path):
         projects = (RealProjectConfig(name="solo", path=h.repo_path("solo")),)
         router = MasterRouter(h.store, h.bus, h.pool, projects)
 
-        result = await router.route("do something")
+        items = await router.route("do something")
 
-        assert result.project == "solo"
+        assert items[0].project == "solo"
         events = await h.bus.query(types=[EventType.INPUT_ROUTED])
         assert len(events) == 1
         assert events[0].data["method"] == "llm"
@@ -119,10 +119,10 @@ async def test_llm_fallback_routing(tmp_path):
         )
         router = MasterRouter(h.store, h.bus, h.pool, projects)
 
-        result = await router.route("add caching layer to the api")
+        items = await router.route("add caching layer to the api")
 
-        assert result.project == "backend"
-        assert result.summary == "add caching layer"
+        assert items[0].project == "backend"
+        assert items[0].summary == "add caching layer"
 
         events = await h.bus.query(types=[EventType.INPUT_ROUTED])
         assert len(events) == 1
@@ -157,9 +157,9 @@ async def test_case_insensitive_alias(tmp_path):
         )
         router = MasterRouter(h.store, h.bus, h.pool, projects)
 
-        result = await router.route("App: fix the bug")
+        items = await router.route("App: fix the bug")
 
-        assert result.project == "myapp"
-        assert result.summary == "fix the bug"
+        assert items[0].project == "myapp"
+        assert items[0].summary == "fix the bug"
     finally:
         await h.teardown()

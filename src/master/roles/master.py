@@ -31,7 +31,9 @@ class MasterRouter:
         self._batching = False
         self._batch_task: asyncio.Task | None = None
 
-    async def route(self, text: str, *, task_id: str | None = None) -> RouteResult:
+    async def route(
+        self, text: str, *, task_id: str | None = None,
+    ) -> list[RouteResult]:
         await self._bus.emit(EventType.INPUT_RECEIVED, data={"text": text})
 
         match = self._rule_match(text)
@@ -40,26 +42,26 @@ class MasterRouter:
                 EventType.INPUT_ROUTED, project=match.project,
                 data={"summary": match.summary, "method": "rule"},
             )
-            return match
+            return [match]
 
-        result = await self._llm_classify(text, task_id=task_id)
-        method = "llm"
-        if result.action == RouteAction.ANSWER:
-            await self._bus.emit(
-                EventType.MASTER_ANSWER,
-                data={"text": text, "answer": result.answer, "method": method},
-            )
-        elif result.action == RouteAction.CLARIFY:
-            await self._bus.emit(
-                EventType.MASTER_CLARIFY,
-                data={"text": text, "question": result.question, "method": method},
-            )
-        else:
-            await self._bus.emit(
-                EventType.INPUT_ROUTED, project=result.project,
-                data={"summary": result.summary, "method": method},
-            )
-        return result
+        items = await self._llm_classify(text, task_id=task_id)
+        for item in items:
+            if item.action == RouteAction.ANSWER:
+                await self._bus.emit(
+                    EventType.MASTER_ANSWER,
+                    data={"text": text, "answer": item.answer, "method": "llm"},
+                )
+            elif item.action == RouteAction.CLARIFY:
+                await self._bus.emit(
+                    EventType.MASTER_CLARIFY,
+                    data={"text": text, "question": item.question, "method": "llm"},
+                )
+            else:
+                await self._bus.emit(
+                    EventType.INPUT_ROUTED, project=item.project,
+                    data={"summary": item.summary, "method": "llm"},
+                )
+        return items
 
     def _rule_match(self, text: str) -> RouteResult | None:
         colon_match = re.match(r"^(\w+)\s*:\s*(.+)$", text, re.DOTALL)
@@ -82,7 +84,50 @@ class MasterRouter:
 
         return None
 
-    async def _llm_classify(self, text: str, *, task_id: str | None = None) -> RouteResult:
+    def _parse_item(self, data: dict, original_text: str) -> RouteResult:
+        action = RouteAction(data.get("action", "task"))
+        if action == RouteAction.ANSWER:
+            return RouteResult(
+                project="",
+                action=RouteAction.ANSWER,
+                answer=data.get("answer", ""),
+                summary=original_text,
+            )
+        if action == RouteAction.CLARIFY:
+            return RouteResult(
+                project="",
+                action=RouteAction.CLARIFY,
+                question=data.get("question", ""),
+                summary=original_text,
+            )
+        raw_project = data.get("project", "")
+        canonical = self._resolve_project(raw_project)
+        if not canonical:
+            return RouteResult(
+                project="",
+                action=RouteAction.CLARIFY,
+                question=f"Which project does this belong to: {data.get('summary', original_text)}",
+                summary=original_text,
+            )
+        return RouteResult(
+            project=canonical,
+            action=RouteAction.TASK,
+            kind=TaskKind(data.get("kind", "feature")),
+            summary=data.get("summary", original_text),
+        )
+
+    def _resolve_project(self, name: str) -> str | None:
+        """Resolve a project name or alias to its canonical name."""
+        folded = name.casefold()
+        for project in self._projects:
+            all_names = (project.name,) + project.aliases
+            if folded in (n.casefold() for n in all_names):
+                return project.name
+        return None
+
+    async def _llm_classify(
+        self, text: str, *, task_id: str | None = None,
+    ) -> list[RouteResult]:
         session = await self._pool.acquire(Role.MASTER, task_id=task_id)
         try:
             project_names = [p.name for p in self._projects]
@@ -99,17 +144,21 @@ class MasterRouter:
                 f"Active tasks: {json.dumps([dict(t) for t in tasks])}\n"
                 f"Recent events: {json.dumps([dict(e) for e in events])}\n"
                 f"Input: {text}\n\n"
-                "Classify this input. Return JSON with one of these actions:\n"
+                "Classify this input. Return JSON:\n"
+                "{\"items\": [<item>, ...]}\n\n"
+                "Each item is one of:\n"
                 "- Task: {\"action\": \"task\", \"project\": \"<name>\","
                 " \"kind\": \"<feature|bug|investigation|chore>\","
-                " \"summary\": \"<text>\"}\n"
+                " \"summary\": \"<concise title>\"}\n"
                 "- Direct answer: {\"action\": \"answer\","
                 " \"answer\": \"<your response>\"}\n"
-                "  Use for status/general questions, conversation,"
-                " or anything answerable from the snapshot.\n"
                 "- Clarify: {\"action\": \"clarify\","
-                " \"question\": \"<what you need to know>\"}\n"
-                "  Use when the input is ambiguous.\n"
+                " \"question\": \"<what you need to know>\"}\n\n"
+                "If the input contains multiple independent tasks, return one"
+                " item per task. Each task gets its own summary.\n"
+                "If a task's target project is unclear, return a clarify item"
+                " for it. Other clear tasks can still be returned as task items.\n"
+                "For status questions or conversation, return a single answer item.\n"
             )
             response = await self._pool.send(session.id, context)
             try:
@@ -119,31 +168,12 @@ class MasterRouter:
                     EventType.ROUTE_FAILED,
                     data={"text": text, "reason": "llm_returned_invalid_json"},
                 )
-                return RouteResult(
-                    project=self._projects[0].name,
-                    summary=text,
-                )
-            action = RouteAction(data.get("action", "task"))
-            if action == RouteAction.ANSWER:
-                return RouteResult(
-                    project="",
-                    action=RouteAction.ANSWER,
-                    answer=data.get("answer", ""),
-                    summary=text,
-                )
-            if action == RouteAction.CLARIFY:
-                return RouteResult(
-                    project="",
-                    action=RouteAction.CLARIFY,
-                    question=data.get("question", ""),
-                    summary=text,
-                )
-            return RouteResult(
-                project=data.get("project", self._projects[0].name),
-                action=RouteAction.TASK,
-                kind=TaskKind(data.get("kind", "feature")),
-                summary=data.get("summary", text),
-            )
+                return [RouteResult(project=self._projects[0].name, summary=text)]
+
+            # Support both {"items": [...]} and legacy single-object format
+            if "items" in data and isinstance(data["items"], list):
+                return [self._parse_item(item, text) for item in data["items"]]
+            return [self._parse_item(data, text)]
         finally:
             await self._pool.release(session.id)
 

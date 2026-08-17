@@ -138,31 +138,32 @@ async def test_app_handle_input_routes(app: MasterApp) -> None:
         mock_live_cls.return_value = mock_live
 
         await app.start()
-        # Mock the router
-        app._router.route = AsyncMock(return_value=MagicMock(
+        from master.core.entities import RouteResult
+        app._router.route = AsyncMock(return_value=[RouteResult(
             project="myapp", kind="feature", summary="add login"
-        ))
+        )])
 
         await app._handle_input("add login to myapp")
         app._router.route.assert_called_once()
         assert app._router.route.await_args.args == ("add login to myapp",)
-        assert app._router.route.await_args.kwargs["task_id"]
         await app.stop()
 
 
 @pytest.mark.asyncio
-async def test_app_uses_preallocated_task_id_for_routing_and_creation(
+async def test_app_creates_task_per_route_item(
     app: MasterApp,
 ) -> None:
+    """Each task item from multi-task routing creates a separate task."""
     from master.core.entities import RouteResult
 
     app._store = AsyncMock()
     app._router = MagicMock()
-    routed_task_ids: list[str] = []
 
-    async def route(text: str, *, task_id: str) -> RouteResult:
-        routed_task_ids.append(task_id)
-        return RouteResult(project="myapp", summary="add login")
+    async def route(text: str) -> list[RouteResult]:
+        return [
+            RouteResult(project="myapp", summary="add login"),
+            RouteResult(project="myapp", summary="fix tests"),
+        ]
 
     app._router.route = route
     app._worktrees = MagicMock()
@@ -171,12 +172,10 @@ async def test_app_uses_preallocated_task_id_for_routing_and_creation(
 
     with patch("master.app.Planner") as planner_cls:
         planner_cls.return_value.run = AsyncMock()
-        await app._handle_input("add login to myapp")
+        await app._handle_input("add login and fix tests")
         await asyncio.sleep(0)
 
-    assert len(routed_task_ids) == 1
-    inserted = app._store.execute.await_args.args[1]
-    assert inserted[0] == routed_task_ids[0]
+    assert app._store.execute.await_count == 2
 
 
 @pytest.mark.asyncio
@@ -228,9 +227,10 @@ async def test_app_tracks_planner_tasks(app: MasterApp) -> None:
         mock_planner_cls.return_value.run = fake_run
 
         await app.start()
-        app._router.route = AsyncMock(return_value=MagicMock(
+        from master.core.entities import RouteResult
+        app._router.route = AsyncMock(return_value=[RouteResult(
             project="myapp", kind="feature", summary="test task"
-        ))
+        )])
 
         await app._handle_input("test task")
         assert len(app._planner_tasks) == 1
@@ -285,9 +285,10 @@ async def test_planner_crash_emits_task_failed(config: MasterConfig) -> None:
     await initialize(app._store)
     app._bus = EventBus(app._store)
     app._router = MasterRouter(app._store, app._bus, None, config.projects)
-    app._router.route = AsyncMock(return_value=MagicMock(
+    from master.core.entities import RouteResult
+    app._router.route = AsyncMock(return_value=[RouteResult(
         project="myapp", kind="feature", summary="tell me a joke",
-    ))
+    )])
 
     with patch("master.app.Planner") as mock_planner_cls:
         async def crashing_run(task):
@@ -326,9 +327,10 @@ async def test_app_planner_crash_logged(app: MasterApp, caplog) -> None:
         mock_planner_cls.return_value.run = crashing_run
 
         await app.start()
-        app._router.route = AsyncMock(return_value=MagicMock(
+        from master.core.entities import RouteResult
+        app._router.route = AsyncMock(return_value=[RouteResult(
             project="myapp", kind="feature", summary="crash task"
-        ))
+        )])
 
         with caplog.at_level(logging.ERROR, logger="master.app"):
             await app._handle_input("crash task")
