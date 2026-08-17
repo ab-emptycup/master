@@ -57,7 +57,7 @@ def test_branch_name_follows_convention(wt: WorktreeManager) -> None:
 
 def test_worktree_path_follows_convention(wt: WorktreeManager, tmp_path: Path) -> None:
     result = wt.worktree_path(tmp_path / "myapp", "abc123")
-    assert result == tmp_path / "myapp" / ".worktrees" / "abc123"
+    assert result == tmp_path / "abc123"
 
 
 @pytest.mark.asyncio
@@ -65,7 +65,7 @@ async def test_create_worktree(wt: WorktreeManager, tmp_path: Path) -> None:
     repo = make_repo(tmp_path)
     wt_path = await wt.create(repo, "t1")
     assert wt_path.exists()
-    assert wt_path == repo / ".worktrees" / "t1"
+    assert wt_path == repo.parent / "t1"
     # Verify the branch was created
     branches = git(repo, "branch", "--list")
     assert "m/t1/0" in branches

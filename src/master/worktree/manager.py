@@ -38,7 +38,7 @@ class WorktreeManager:
         return f"m/{task_id}/{worker_index}"
 
     def worktree_path(self, project_path: Path, task_id: str) -> Path:
-        return project_path / ".worktrees" / task_id
+        return project_path.parent / task_id
 
     async def create(self, project_path: Path, task_id: str, base_ref: str = "HEAD") -> Path:
         wt_path = self.worktree_path(project_path, task_id)
@@ -66,7 +66,7 @@ class WorktreeManager:
             if not row or not row["worktree_path"]:
                 return
             worktree_path = Path(row["worktree_path"])
-        cwd = project_path or worktree_path.parent.parent
+        cwd = project_path or worktree_path.parent
         if worktree_path.exists():
             async with self._lock:
                 await run_git("worktree", "remove", str(worktree_path), "--force", cwd=cwd)
