@@ -10,6 +10,7 @@ logger = logging.getLogger(__name__)
 
 from master.cli.socket import LiveServer
 from master.config import MasterConfig
+from master.core.entities import Task, make_task_id
 from master.db.schema import initialize
 from master.db.store import Store
 from master.events.bus import EventBus
@@ -163,8 +164,9 @@ class MasterApp:
             return
         if not self._router:
             return
+        task_id = make_task_id(text)
         try:
-            route = await self._router.route(text)
+            route = await self._router.route(text, task_id=task_id)
         except Exception as exc:
             logger.exception("routing failed for input: %s", text[:80])
             if self._bus:
@@ -201,10 +203,9 @@ class MasterApp:
             self._worktrees, self._workers,
             self._inbox, planner_cfg,
         )
-        from master.core.entities import Task, make_task_id
         from master.core.enums import TaskKind, TaskStatus
         task = Task(
-            id=make_task_id(route.summary),
+            id=task_id,
             project=route.project,
             status=TaskStatus.QUEUED,
             kind=TaskKind(route.kind) if isinstance(route.kind, str) else route.kind,

@@ -80,6 +80,19 @@ async def test_release_returns_to_pool(pool: SessionPool) -> None:
 
 
 @pytest.mark.asyncio
+async def test_release_preserves_task_attribution(pool: SessionPool) -> None:
+    await pool.warmup()
+    session = await pool.acquire(Role.MASTER, task_id="task-123")
+
+    await pool.release(session.id)
+
+    row = await pool._store.fetch_one(
+        "SELECT task_id FROM sessions WHERE id = ?", (session.id,)
+    )
+    assert row["task_id"] == "task-123"
+
+
+@pytest.mark.asyncio
 async def test_send_delegates_to_client(
     pool: SessionPool, mock_client: OpenCodeClient,
 ) -> None:

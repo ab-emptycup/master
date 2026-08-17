@@ -144,8 +144,39 @@ async def test_app_handle_input_routes(app: MasterApp) -> None:
         ))
 
         await app._handle_input("add login to myapp")
-        app._router.route.assert_called_once_with("add login to myapp")
+        app._router.route.assert_called_once()
+        assert app._router.route.await_args.args == ("add login to myapp",)
+        assert app._router.route.await_args.kwargs["task_id"]
         await app.stop()
+
+
+@pytest.mark.asyncio
+async def test_app_uses_preallocated_task_id_for_routing_and_creation(
+    app: MasterApp,
+) -> None:
+    from master.core.entities import RouteResult
+
+    app._store = AsyncMock()
+    app._router = MagicMock()
+    routed_task_ids: list[str] = []
+
+    async def route(text: str, *, task_id: str) -> RouteResult:
+        routed_task_ids.append(task_id)
+        return RouteResult(project="myapp", summary="add login")
+
+    app._router.route = route
+    app._worktrees = MagicMock()
+    app._workers = MagicMock()
+    app._inbox = MagicMock()
+
+    with patch("master.app.Planner") as planner_cls:
+        planner_cls.return_value.run = AsyncMock()
+        await app._handle_input("add login to myapp")
+        await asyncio.sleep(0)
+
+    assert len(routed_task_ids) == 1
+    inserted = app._store.execute.await_args.args[1]
+    assert inserted[0] == routed_task_ids[0]
 
 
 @pytest.mark.asyncio

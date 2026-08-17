@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from master.config import ProjectConfig
-from master.core.enums import RouteAction, TaskKind
+from master.core.enums import Role, RouteAction, TaskKind
 from master.core.entities import RouteResult, Session
 from master.db.store import Store
 from master.db.schema import initialize
@@ -103,6 +103,15 @@ async def test_route_ambiguous_falls_back_to_llm(
     mock_pool.send.assert_called_once()
     mock_pool.release.assert_called_once()
     assert result.project == "myapp"
+
+
+@pytest.mark.asyncio
+async def test_llm_routing_session_is_attributed_to_task(
+    router: MasterRouter, mock_pool: SessionPool,
+) -> None:
+    await router.route("do something vague", task_id="task-123")
+
+    mock_pool.acquire.assert_awaited_once_with(Role.MASTER, task_id="task-123")
 
 
 @pytest.mark.asyncio

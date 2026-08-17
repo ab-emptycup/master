@@ -89,7 +89,7 @@ class SessionPool:
 
     async def release(self, session_id: str) -> None:
         await self._store.execute(
-            "UPDATE sessions SET status = ?, task_id = NULL, "
+            "UPDATE sessions SET status = ?, "
             "updated_at = strftime('%Y-%m-%dT%H:%M:%f', 'now') WHERE id = ?",
             (SessionStatus.IDLE.value, session_id),
         )

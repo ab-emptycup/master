@@ -31,7 +31,7 @@ class MasterRouter:
         self._batching = False
         self._batch_task: asyncio.Task | None = None
 
-    async def route(self, text: str) -> RouteResult:
+    async def route(self, text: str, *, task_id: str | None = None) -> RouteResult:
         await self._bus.emit(EventType.INPUT_RECEIVED, data={"text": text})
 
         match = self._rule_match(text)
@@ -42,7 +42,7 @@ class MasterRouter:
             )
             return match
 
-        result = await self._llm_classify(text)
+        result = await self._llm_classify(text, task_id=task_id)
         method = "llm"
         if result.action == RouteAction.ANSWER:
             await self._bus.emit(
@@ -82,8 +82,8 @@ class MasterRouter:
 
         return None
 
-    async def _llm_classify(self, text: str) -> RouteResult:
-        session = await self._pool.acquire(Role.MASTER)
+    async def _llm_classify(self, text: str, *, task_id: str | None = None) -> RouteResult:
+        session = await self._pool.acquire(Role.MASTER, task_id=task_id)
         try:
             project_names = [p.name for p in self._projects]
 
