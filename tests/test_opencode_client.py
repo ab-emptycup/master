@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import AsyncMock, patch
+import socket
+import threading
+import time
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from master.sessions.client import OpenCodeClient
+from master.sessions.client import LLM_TIMEOUT, OpenCodeClient
 
 
 async def test_start_server_assigns_port():
@@ -87,7 +90,7 @@ async def test_start_server_timeout_if_never_healthy():
     client = OpenCodeClient("opencode")
 
     async def fake_exec(*args, **kwargs):
-        proc = AsyncMock()
+        proc = MagicMock()
         proc.pid = 99999
         return proc
 
@@ -101,3 +104,79 @@ async def test_start_server_timeout_if_never_healthy():
             # Use a short timeout
             client._wait_healthy = lambda port, timeout=0.5: OpenCodeClient._wait_healthy(client, port, timeout=0.5)
             await client.start_server()
+
+
+@pytest.fixture
+def black_hole_port():
+    """A listener that accepts connections and never sends a byte back."""
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(8)
+    port = listener.getsockname()[1]
+    accepted: list[socket.socket] = []
+
+    def _accept_forever() -> None:
+        while True:
+            try:
+                conn, _ = listener.accept()
+            except OSError:
+                return
+            accepted.append(conn)
+
+    threading.Thread(target=_accept_forever, daemon=True).start()
+    try:
+        yield port
+    finally:
+        listener.close()
+        for conn in accepted:
+            conn.close()
+
+
+async def test_wait_healthy_gives_up_when_server_never_replies(black_hole_port: int) -> None:
+    """An OpenCode server that accepts but never answers must not block startup forever."""
+    client = OpenCodeClient("opencode")
+    started = time.monotonic()
+
+    with pytest.raises(TimeoutError):
+        await client._wait_healthy(black_hole_port, timeout=1.0)
+
+    assert time.monotonic() - started < 5.0, "_wait_healthy ignored its own deadline"
+
+
+async def test_health_check_does_not_use_llm_timeout() -> None:
+    """Control-plane calls must use a short socket timeout, not the 15-minute LLM one."""
+    client = OpenCodeClient("opencode")
+    seen: list[float] = []
+
+    def fake_urlopen(req, timeout):
+        seen.append(timeout)
+        return {"healthy": True, "id": "ses_test"}
+
+    with patch.object(OpenCodeClient, "_urlopen_json", staticmethod(fake_urlopen)):
+        await client.health(1234)
+        await client.create_session(1234, "master")
+
+    assert seen, "expected _urlopen_json to receive an explicit timeout"
+    assert all(t < LLM_TIMEOUT for t in seen), f"control calls used LLM timeout: {seen}"
+
+
+async def test_start_server_kills_process_when_health_never_succeeds() -> None:
+    """A server that never becomes healthy must be terminated, not leaked."""
+    client = OpenCodeClient("opencode")
+    proc = MagicMock()
+    proc.pid = 99999
+
+    async def fake_exec(*args, **kwargs):
+        return proc
+
+    async def fake_health(port):
+        return False
+
+    client.health = fake_health
+
+    with patch("asyncio.create_subprocess_exec", side_effect=fake_exec):
+        with pytest.raises(TimeoutError):
+            await client.start_server(health_timeout=0.3)
+
+    assert proc.kill.called or proc.terminate.called, "unhealthy server process was leaked"
+    assert 99999 not in client._pids

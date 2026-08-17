@@ -90,12 +90,13 @@ def test_plan_created_cyan() -> None:
 
 
 def test_worker_started() -> None:
+    """WorkerManager emits one event per worker carrying its brief summary."""
     r = StreamRenderer()
-    e = _event(EventType.WORKER_STARTED, data={"count": 3})
+    e = _event(EventType.WORKER_STARTED, worker_id="w3", data={"summary": "wire up login"})
     line = r.render(e)
     assert line is not None
-    assert "3" in line
-    assert "worker" in line.lower()
+    assert "wire up login" in line
+    assert "w3" in line
 
 
 def test_worker_escalation_deviation() -> None:
@@ -123,15 +124,16 @@ def test_worker_failed_tests() -> None:
 
 
 def test_rebase_conflict() -> None:
+    """WorktreeManager emits the git error, not a ours/theirs pair."""
     r = StreamRenderer()
     e = _event(
         EventType.REBASE_CONFLICT,
-        data={"ours": "add sessions", "theirs": "refactor config"},
+        data={"error": "CONFLICT in src/master/app.py"},
     )
     line = r.render(e)
     assert line is not None
-    assert "add sessions" in line
-    assert "refactor config" in line
+    assert "CONFLICT in src/master/app.py" in line
+    assert "?" not in line
 
 
 def test_questions_queued() -> None:
@@ -141,6 +143,59 @@ def test_questions_queued() -> None:
     assert line is not None
     assert "?" in line
     assert "2" in line
+
+
+def test_task_failed_uses_error_key() -> None:
+    """Planner emits `error`; app.py emits `reason`. Both must render."""
+    r = StreamRenderer()
+    e = _event(EventType.TASK_FAILED, data={"error": "planner returned invalid JSON"})
+    line = r.render(e)
+    assert line is not None
+    assert "planner returned invalid JSON" in line
+    assert "unknown error" not in line
+
+
+def test_worker_failed_uses_error_key() -> None:
+    r = StreamRenderer()
+    e = _event(
+        EventType.WORKER_FAILED,
+        worker_id="w3",
+        data={"error": "ImportError: no module named foo"},
+    )
+    line = r.render(e)
+    assert line is not None
+    assert "ImportError: no module named foo" in line
+
+
+def test_review_failed_reports_findings() -> None:
+    """Planner emits `findings` as a list of issue strings."""
+    r = StreamRenderer()
+    e = _event(
+        EventType.REVIEW_FAILED,
+        data={"findings": ["missing tests", "unhandled None", "leaks a file handle"]},
+    )
+    line = r.render(e)
+    assert line is not None
+    assert "3" in line
+    assert "review rejected" not in line
+
+
+def test_input_routed_labels_the_project() -> None:
+    """The router puts the project on the record, not in data — the label must follow it."""
+    r = StreamRenderer()
+    e = _event(EventType.INPUT_ROUTED, data={"summary": "add login", "method": "llm"})
+    line = r.render(e)
+    assert line is not None
+    assert "myapp" in line, f"expected project name in label, got: {line!r}"
+    assert "?" not in line
+
+
+def test_input_routed_without_project_falls_back() -> None:
+    r = StreamRenderer()
+    e = _event(EventType.INPUT_ROUTED, project=None, data={"summary": "hi"})
+    line = r.render(e)
+    assert line is not None
+    assert "?" not in line
 
 
 def test_colon_alignment() -> None:
@@ -205,11 +260,16 @@ def _strip_ansi(s: str) -> str:
 
 
 def test_hygiene_session_reaped_dim() -> None:
+    """HygieneService emits one event per reaped session, with the reason."""
     r = StreamRenderer()
-    e = _event(EventType.HYGIENE_SESSION_REAPED, task_id=None, data={"count": 3})
+    e = _event(
+        EventType.HYGIENE_SESSION_REAPED,
+        task_id=None,
+        data={"session_id": "ses_abc", "pid": 4242, "reason": "dead_pid"},
+    )
     result = r.render(e)
     assert result is not None
-    assert "reaped 3 idle sessions" in _strip_ansi(result)
+    assert "dead_pid" in _strip_ansi(result)
     assert result.startswith("\033[2m")  # dim
 
 

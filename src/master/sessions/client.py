@@ -9,6 +9,8 @@ import urllib.request
 from pathlib import Path
 
 LLM_TIMEOUT = 900
+CONTROL_TIMEOUT = 10.0
+HEALTH_TIMEOUT = 2.0
 
 
 class OpenCodeClient:
@@ -25,6 +27,7 @@ class OpenCodeClient:
         *,
         cwd: Path | None = None,
         permission: str | None = None,
+        health_timeout: float = CONTROL_TIMEOUT,
     ) -> tuple[int, int]:
         port = self._find_free_port()
         env = os.environ.copy()
@@ -48,9 +51,20 @@ class OpenCodeClient:
             "--port", str(port),
             **kwargs,
         )
-        await self._wait_healthy(port)
         self._pids.add(proc.pid)
+        try:
+            await self._wait_healthy(port, timeout=health_timeout)
+        except BaseException:
+            self._kill(proc)
+            raise
         return (proc.pid, port)
+
+    def _kill(self, proc) -> None:
+        self._pids.discard(proc.pid)
+        try:
+            proc.kill()
+        except (ProcessLookupError, OSError):
+            pass
 
     async def stop_server(self, pid: int) -> None:
         self._pids.discard(pid)
@@ -76,7 +90,7 @@ class OpenCodeClient:
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        result = await asyncio.to_thread(self._urlopen_json, req)
+        result = await asyncio.to_thread(self._urlopen_json, req, CONTROL_TIMEOUT)
         return result["id"]
 
     async def send(
@@ -92,7 +106,7 @@ class OpenCodeClient:
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        result = await asyncio.to_thread(self._urlopen_json, req)
+        result = await asyncio.to_thread(self._urlopen_json, req, LLM_TIMEOUT)
         parts = result.get("parts", [])
         return "\n".join(p.get("text", "") for p in parts if p.get("type") == "text")
 
@@ -101,12 +115,12 @@ class OpenCodeClient:
             f"http://127.0.0.1:{port}/session/{session_id}/abort",
             method="POST",
         )
-        await asyncio.to_thread(self._urlopen_raw, req)
+        await asyncio.to_thread(self._urlopen_raw, req, CONTROL_TIMEOUT)
 
     async def health(self, port: int) -> bool:
         try:
             req = urllib.request.Request(f"http://127.0.0.1:{port}/global/health")
-            result = await asyncio.to_thread(self._urlopen_json, req)
+            result = await asyncio.to_thread(self._urlopen_json, req, HEALTH_TIMEOUT)
             return result.get("healthy", False)
         except Exception:
             return False
@@ -126,11 +140,11 @@ class OpenCodeClient:
             return s.getsockname()[1]
 
     @staticmethod
-    def _urlopen_json(req: urllib.request.Request) -> dict:
-        with urllib.request.urlopen(req, timeout=LLM_TIMEOUT) as resp:
+    def _urlopen_json(req: urllib.request.Request, timeout: float) -> dict:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read())
 
     @staticmethod
-    def _urlopen_raw(req: urllib.request.Request) -> bytes:
-        with urllib.request.urlopen(req, timeout=LLM_TIMEOUT) as resp:
+    def _urlopen_raw(req: urllib.request.Request, timeout: float) -> bytes:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             return resp.read()

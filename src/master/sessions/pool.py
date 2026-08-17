@@ -129,7 +129,11 @@ class SessionPool:
         permission: str | None = None,
     ) -> str:
         pid, port = await self._client.start_server(cwd=cwd, permission=permission)
-        session_id = await self._client.create_session(port, "master")
+        try:
+            session_id = await self._client.create_session(port, "master")
+        except BaseException:
+            await self._client.stop_server(pid)
+            raise
         await self._store.execute(
             "INSERT INTO sessions (id, role, pid, port, status) VALUES (?, ?, ?, ?, ?)",
             (session_id, Role.WORKER.value, pid, port, SessionStatus.IDLE.value),

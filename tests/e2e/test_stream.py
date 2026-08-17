@@ -87,10 +87,11 @@ class TestVisibleEvents:
     def test_workers_spawned(self, renderer):
         line = renderer.render(_event(
             EventType.WORKER_STARTED,
-            data={"count": 3},
+            worker_id="2",
+            data={"summary": "extract the session pool"},
         ))
         assert line is not None
-        assert "3 workers planned" in line
+        assert "extract the session pool" in line
 
     def test_worker_escalation(self, renderer):
         line = renderer.render(_event(
@@ -104,11 +105,11 @@ class TestVisibleEvents:
     def test_rebase_conflict(self, renderer):
         line = renderer.render(_event(
             EventType.REBASE_CONFLICT,
-            data={"ours": "add sessions", "theirs": "refactor config"},
+            data={"error": "CONFLICT (content): merge conflict in config.py"},
         ))
         assert line is not None
-        assert "add sessions" in line
-        assert "refactor config" in line
+        assert "merge conflict in config.py" in line
+        assert "?" not in line
 
     def test_questions_queued(self, renderer):
         line = renderer.render(_event(

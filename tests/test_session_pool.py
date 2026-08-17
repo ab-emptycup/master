@@ -110,6 +110,22 @@ async def test_create_session_calls_client_create(
 
 
 @pytest.mark.asyncio
+async def test_create_session_failure_stops_server(
+    store: Store, bus: EventBus,
+) -> None:
+    """A server started but never handed a session must not be left running."""
+    client = MagicMock(spec=OpenCodeClient)
+    client.start_server = AsyncMock(return_value=(4242, 8080))
+    client.create_session = AsyncMock(side_effect=RuntimeError("server never answered"))
+    client.stop_server = AsyncMock()
+
+    pool = SessionPool(store, bus, client, warmup_count=1)
+    await pool.warmup()
+
+    client.stop_server.assert_awaited_once_with(4242)
+
+
+@pytest.mark.asyncio
 async def test_shutdown_stops_all_sessions(
     pool: SessionPool, mock_client: OpenCodeClient,
 ) -> None:

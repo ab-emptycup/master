@@ -61,12 +61,17 @@ class StreamRenderer:
         return _COLOR_MAP.get(event.type, _WHITE)
 
 
+def _failure_reason(e: EventRecord, default: str) -> str:
+    """Emitters disagree: planner/worker send `error`, app.py sends `reason`."""
+    return e.data.get("reason") or e.data.get("error") or default
+
+
 def _task_completed(e: EventRecord) -> tuple[str, str, str]:
     return "✓", e.task_id or "", "done"
 
 
 def _task_failed(e: EventRecord) -> tuple[str, str, str]:
-    reason = e.data.get("reason", "unknown error")
+    reason = _failure_reason(e, "unknown error")
     return "✗", e.task_id or "", f"failed — {reason}"
 
 
@@ -92,8 +97,10 @@ def _plan_created(e: EventRecord) -> tuple[str, str, str]:
 
 
 def _worker_started(e: EventRecord) -> tuple[str, str, str]:
-    count = e.data.get("count", 1)
-    return "▸", e.task_id or "", f"{count} workers planned"
+    worker = e.worker_id or ""
+    task = e.task_id or ""
+    label = f"{task}[{worker}]" if worker else task
+    return "▸", label, e.data.get("summary") or "started"
 
 
 def _worker_escalation(e: EventRecord) -> tuple[str, str, str]:
@@ -115,14 +122,11 @@ def _worker_failed(e: EventRecord) -> tuple[str, str, str]:
     worker = e.worker_id or ""
     task = e.task_id or ""
     label = f"{task}[{worker}]" if worker else task
-    reason = e.data.get("reason", "failed")
-    return "▸", label, reason
+    return "▸", label, _failure_reason(e, "failed")
 
 
 def _rebase_conflict(e: EventRecord) -> tuple[str, str, str]:
-    ours = e.data.get("ours", "?")
-    theirs = e.data.get("theirs", "?")
-    return "▸", e.task_id or "", f'rebase conflict — "{ours}" vs "{theirs}"'
+    return "▸", e.task_id or "", f"rebase conflict — {_failure_reason(e, 'see worktree')}"
 
 
 def _questions_queued(e: EventRecord) -> tuple[str, str, str]:
@@ -132,8 +136,17 @@ def _questions_queued(e: EventRecord) -> tuple[str, str, str]:
 
 
 def _input_routed(e: EventRecord) -> tuple[str, str, str]:
-    project = e.data.get("project", "?")
-    return "▸", project, "input routed"
+    return "▸", e.project or "system", "input routed"
+
+
+def _master_answer(e: EventRecord) -> tuple[str, str, str]:
+    answer = e.data.get("answer", "")
+    return "▸", "master", answer
+
+
+def _master_clarify(e: EventRecord) -> tuple[str, str, str]:
+    question = e.data.get("question", "")
+    return "?", "master", question
 
 
 def _route_failed(e: EventRecord) -> tuple[str, str, str]:
@@ -142,8 +155,13 @@ def _route_failed(e: EventRecord) -> tuple[str, str, str]:
 
 
 def _review_failed(e: EventRecord) -> tuple[str, str, str]:
-    reason = e.data.get("reason", "review rejected")
-    return "▸", e.task_id or "", f"review failed — {reason}"
+    findings = e.data.get("findings")
+    if isinstance(findings, list) and findings:
+        word = "issue" if len(findings) == 1 else "issues"
+        detail = f"{len(findings)} {word} — {findings[0]}"
+    else:
+        detail = _failure_reason(e, "review rejected")
+    return "▸", e.task_id or "", f"review failed — {detail}"
 
 
 def _rework_requested(e: EventRecord) -> tuple[str, str, str]:
@@ -160,8 +178,8 @@ def _learning_rejected(e: EventRecord) -> tuple[str, str, str]:
 
 
 def _hygiene_session_reaped(e: EventRecord) -> tuple[str, str, str]:
-    count = e.data.get("count", 1)
-    return "▸", "hygiene", f"reaped {count} idle sessions"
+    reason = e.data.get("reason", "idle")
+    return "▸", "hygiene", f"reaped session — {reason}"
 
 
 def _hygiene_task_diagnosed(e: EventRecord) -> tuple[str, str, str]:
@@ -227,6 +245,8 @@ _HANDLERS: dict[EventType, callable] = {
     EventType.REBASE_CONFLICT: _rebase_conflict,
     EventType.QUESTIONS_QUEUED: _questions_queued,
     EventType.INPUT_ROUTED: _input_routed,
+    EventType.MASTER_ANSWER: _master_answer,
+    EventType.MASTER_CLARIFY: _master_clarify,
     EventType.ROUTE_FAILED: _route_failed,
     EventType.REVIEW_FAILED: _review_failed,
     EventType.REWORK_REQUESTED: _rework_requested,
@@ -263,10 +283,12 @@ _COLOR_MAP: dict[EventType, str] = {
     # Yellow — attention
     EventType.WORKER_ESCALATION: _YELLOW,
     EventType.QUESTIONS_QUEUED: _YELLOW,
-    # White — progress
+    # White — progress / answers
     EventType.TASK_STARTED: _WHITE,
     EventType.WORKER_STARTED: _WHITE,
     EventType.INPUT_ROUTED: _DIM,
+    EventType.MASTER_ANSWER: _WHITE,
+    EventType.MASTER_CLARIFY: _YELLOW,
     EventType.LEARNING_CONFIRMED: _DIM,
     EventType.LEARNING_REJECTED: _DIM,
     # Hygiene — dim for routine, yellow for attention, cyan for auto-actions

@@ -99,6 +99,32 @@ async def test_app_stop_closes_store(app: MasterApp) -> None:
 
 
 @pytest.mark.asyncio
+async def test_app_start_does_not_block_on_warmup(app: MasterApp) -> None:
+    """A slow OpenCode warmup must not hold up the TUI — `master run` would look frozen."""
+    warmup_entered = asyncio.Event()
+
+    with patch("master.app.MasterTUI") as mock_tui_cls, \
+         patch("master.app.SessionPool") as mock_pool_cls, \
+         patch("master.app.OpenCodeClient") as mock_client_cls, \
+         patch("master.app.LiveServer") as mock_live_cls:
+        mock_pool = AsyncMock()
+
+        async def slow_warmup() -> None:
+            warmup_entered.set()
+            await asyncio.sleep(30)
+
+        mock_pool.warmup = slow_warmup
+        mock_pool_cls.return_value = mock_pool
+        mock_client_cls.return_value = MagicMock()
+        mock_tui_cls.return_value = MagicMock()
+        mock_live = AsyncMock()
+        mock_live_cls.return_value = mock_live
+
+        await asyncio.wait_for(app.start(), timeout=2.0)
+        await app.stop()
+
+
+@pytest.mark.asyncio
 async def test_app_handle_input_routes(app: MasterApp) -> None:
     with patch("master.app.MasterTUI") as mock_tui_cls, \
          patch("master.app.SessionPool") as mock_pool_cls, \
