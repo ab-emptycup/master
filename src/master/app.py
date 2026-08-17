@@ -91,6 +91,8 @@ class MasterApp:
         )
 
         async def _on_event(record: EventRecord) -> None:
+            if not self._tui or not self._tui.is_running:
+                return
             rendered = renderer.render(record)
             if rendered is not None:
                 self._tui.add_event(record, rendered)
@@ -114,6 +116,7 @@ class MasterApp:
         self._live_server = LiveServer(socket_path, self)
         await self._live_server.start()
 
+    async def _start_background(self) -> None:
         self._background_tasks.append(asyncio.create_task(self._reaper_loop()))
         self._background_tasks.append(asyncio.create_task(self._inbox_watcher_loop()))
         self._background_tasks.append(asyncio.create_task(self._queue_refresh_loop()))
@@ -147,6 +150,7 @@ class MasterApp:
         try:
             if self._router:
                 await self._router.start_batching()
+            await self._start_background()
             if self._tui:
                 await self._tui.run_async()
         finally:
@@ -252,7 +256,7 @@ class MasterApp:
         while True:
             await asyncio.sleep(0.5)
             try:
-                if not self._store or not self._tui:
+                if not self._store or not self._tui or not self._tui.is_running:
                     continue
                 rows = await self._store.fetch_all(
                     "SELECT t.id, t.project, t.status, t.summary, "
