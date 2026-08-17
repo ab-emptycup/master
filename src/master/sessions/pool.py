@@ -34,6 +34,12 @@ class SessionPool:
         self._client = client
         self._warmup_count = warmup_count
 
+    async def __aenter__(self) -> SessionPool:
+        return self
+
+    async def __aexit__(self, exc_type, exc_val, exc_tb) -> None:
+        await self.shutdown()
+
     async def warmup(self) -> None:
         for _ in range(self._warmup_count):
             try:

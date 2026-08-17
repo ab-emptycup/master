@@ -16,6 +16,9 @@ class OpenCodeClient:
 
     def __init__(self, command: str = "opencode") -> None:
         self._command = command
+        self._pids: set[int] = set()
+        import atexit
+        atexit.register(self._cleanup_all)
 
     async def start_server(
         self,
@@ -46,14 +49,24 @@ class OpenCodeClient:
             **kwargs,
         )
         await self._wait_healthy(port)
+        self._pids.add(proc.pid)
         return (proc.pid, port)
 
     async def stop_server(self, pid: int) -> None:
+        self._pids.discard(pid)
         try:
             os.kill(pid, signal.SIGTERM)
             await asyncio.sleep(0.5)
         except ProcessLookupError:
             pass
+
+    def _cleanup_all(self) -> None:
+        for pid in list(self._pids):
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except (ProcessLookupError, OSError):
+                pass
+        self._pids.clear()
 
     async def create_session(self, port: int, title: str) -> str:
         data = json.dumps({"title": title}).encode()
