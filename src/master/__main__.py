@@ -16,15 +16,11 @@ import urllib.error
 import urllib.request
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext, suppress
-from dataclasses import replace
 from pathlib import Path
 
 from master import __version__
+from master.app import MasterApp
 from master.config import MASTER_COMPACTION_CONFIG, MIN_OPENCODE_VERSION, MasterConfig
-from master.core.loop import MasterApplication, enqueue_input
-from master.core.models import SessionStatus
-from master.core.state import StateStore
-from master.monitor import run_monitor
 from master.tracking.backlog import BacklogStore
 from master.tracking.tasks import Task, TaskKind, TaskSource, TaskState
 
@@ -96,10 +92,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=__version__)
     subparsers = parser.add_subparsers(dest="command")
 
-    run = subparsers.add_parser("run", help="run the orchestrator")
-    run.add_argument("--no-input", action="store_true", help="disable terminal text input")
-    run.add_argument("--no-voice", action="store_true", help="disable configured voice input")
-    run.add_argument("--no-restart", action="store_true", help="disable source auto-restart")
+    subparsers.add_parser("run", help="run the orchestrator")
 
     send = subparsers.add_parser("send", help="queue input for a running orchestrator")
     send.add_argument("text", nargs="+", help="input text")
@@ -144,43 +137,21 @@ def main(argv: list[str] | None = None) -> int:
         config = MasterConfig.load(args.config)
         command = args.command or "run"
         if command == "run":
-            voice_override = False if getattr(args, "no_voice", False) else None
-            if voice_override is False:
-                config = replace(config, voice=replace(config.voice, enabled=False))
-            if getattr(args, "no_restart", False):
-                config = replace(config, auto_restart=False)
-            app = (
-                MasterApplication(config)
-                if voice_override is None
-                else MasterApplication(config, voice_override=voice_override)
-            )
-            interactive = not getattr(args, "no_input", False)
-            terminal_guard = preserve_terminal_input() if interactive else nullcontext()
+            app = MasterApp(config)
+            terminal_guard = preserve_terminal_input() if sys.stdin.isatty() else nullcontext()
             with terminal_guard:
-                replacement_nonce = asyncio.run(app.run(interactive=interactive))
-            if replacement_nonce is not None:
-                try:
-                    _replace_process(replacement_nonce)
-                except OSError as exc:
-                    asyncio.run(app.replacement_failed(exc))
-                    print(f"master: process replacement failed: {exc}", file=sys.stderr)
-                    return 1
+                asyncio.run(app.run())
             return 0
         if command == "send":
-            path = enqueue_input(config, " ".join(args.text))
+            path = _enqueue_input(config, " ".join(args.text))
             print(f"queued {path.name}")
             return 0
         if command == "sessions":
-            return _sessions(config, include_all=args.all)
+            print("sessions command not yet available in v2", file=sys.stderr)
+            return 1
         if command in {"monitor", "logs"}:
-            return run_monitor(
-                config,
-                project=args.project,
-                task_id=args.task,
-                json_output=args.json,
-                follow=not args.no_follow,
-                internal=args.internal,
-            )
+            print("monitor command not yet available in v2", file=sys.stderr)
+            return 1
         if command == "doctor":
             return _doctor(config)
         if command == "backlog":
@@ -194,29 +165,16 @@ def main(argv: list[str] | None = None) -> int:
     return 2
 
 
-def _replace_process(nonce: str) -> None:
-    environment = os.environ.copy()
-    environment["MASTER_RESTART_NONCE"] = nonce
-    os.execve(sys.executable, [sys.executable, *sys.argv], environment)
-
-
-def _sessions(config: MasterConfig, include_all: bool) -> int:
-    state = StateStore(config.data_dir / "state").load()
-    records = sorted(state.sessions.values(), key=lambda item: item.started_at)
-    if not include_all:
-        records = [
-            item
-            for item in records
-            if item.status not in {SessionStatus.STOPPED, SessionStatus.FAILED}
-        ]
-    print("PORT  ROLE     PROJECT  TASK  STATUS  ATTACH")
-    for item in records:
-        task = item.task_id or "-"
-        print(
-            f"{item.port:<5} {item.role.value:<8} {item.project:<8} "
-            f"{task:<5} {item.status.value:<7} opencode attach {item.url}"
-        )
-    return 0
+def _enqueue_input(config: MasterConfig, text: str) -> Path:
+    from uuid import uuid4
+    inbox = config.data_dir / "state" / "inbox"
+    inbox.mkdir(parents=True, exist_ok=True)
+    identifier = uuid4().hex
+    temporary = inbox / f".{identifier}.tmp"
+    destination = inbox / f"{identifier}.json"
+    temporary.write_text(json.dumps({"text": text}) + "\n", encoding="utf-8")
+    temporary.replace(destination)
+    return destination
 
 
 def _doctor(config: MasterConfig) -> int:

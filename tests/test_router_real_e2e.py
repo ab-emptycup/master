@@ -33,8 +33,9 @@ from master.core.models import (
     SessionStatus,
 )
 from master.core.state import StateStore
-from master.harness.router import MASTER_PROJECT
 from master.tracking.backlog import BacklogStore
+
+MASTER_PROJECT = "__master__"
 from master.tracking.tasks import TaskState
 
 E2E_TIMEOUT = float(os.environ.get("ROUTER_E2E_TIMEOUT", "45"))

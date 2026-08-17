@@ -18,7 +18,9 @@ CHILD_SCRIPT = """
 import asyncio
 import os
 import sys
+import tempfile
 import tty
+from pathlib import Path
 
 import master.__main__ as cli
 
@@ -27,12 +29,13 @@ mode = sys.argv[1]
 class Config:
     voice = type("Voice", (), {"enabled": False})()
     auto_restart = False
+    data_dir = Path(tempfile.mkdtemp())
 
 class Application:
     def __init__(self, config):
         pass
 
-    async def run(self, interactive=True):
+    async def run(self):
         tty.setraw(sys.stdin.fileno())
         os.write(sys.stdout.fileno(), b"RAW\\n")
         if mode == "error":
@@ -41,7 +44,7 @@ class Application:
             await asyncio.Event().wait()
 
 cli.MasterConfig.load = lambda path: Config()
-cli.MasterApplication = Application
+cli.MasterApp = Application
 raise SystemExit(cli.main(["run"]))
 """
 

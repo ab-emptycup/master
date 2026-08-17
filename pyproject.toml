@@ -3,7 +3,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "master-orchestrator"
+name = "master-who"
 version = "0.1.0"
 description = "Self-running OpenCode agent orchestrator"
 readme = "README.md"

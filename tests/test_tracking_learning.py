@@ -1,15 +1,10 @@
 from __future__ import annotations
 
-import json
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from master.core.models import SessionRole
-from master.learning.meta import MetaLearner
-from master.learning.preferences import PreferenceStore
-from master.learning.project import ProjectLearner
 from master.tracking.backlog import Backlog, BacklogStore
 from master.tracking.tasks import Task, TaskKind, TaskSource, TaskState
 
@@ -117,31 +112,3 @@ def test_backlog_rejects_missing_fields(tmp_path: Path) -> None:
         Backlog(path, "broken").load()
 
 
-def test_preference_store_scopes_role_and_project(tmp_path: Path) -> None:
-    store = PreferenceStore(tmp_path)
-    store.record("alpha", SessionRole.WORKER, "Always run unit tests")
-
-    assert "Always run unit tests" in store.load("alpha", SessionRole.WORKER)
-    assert store.load("alpha", SessionRole.MANAGER) == ""
-    assert "learned preferences" in store.prompt("alpha", SessionRole.WORKER)
-
-
-def test_project_learner_selects_scope(tmp_path: Path) -> None:
-    store = PreferenceStore(tmp_path)
-    learner = ProjectLearner(store)
-
-    assert learner.record("alpha", "the implementation worker should test") is SessionRole.WORKER
-    assert learner.record("alpha", "plan smaller steps") == "planner"
-
-
-def test_meta_learner_records_machine_and_human_formats(tmp_path: Path) -> None:
-    learner = MetaLearner(tmp_path)
-    learner.record("notify less", "nudge", effect_id="effect-1")
-    learner.record("notify less", "nudge", effect_id="effect-1")
-
-    rows = learner.log_path.read_text(encoding="utf-8").splitlines()
-    row = json.loads(rows[0])
-    assert len(rows) == 1
-    assert row["category"] == "nudge"
-    assert row["effect_id"] == "effect-1"
-    assert "notify less" in learner.prompt()

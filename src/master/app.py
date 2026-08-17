@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
-from pathlib import Path
+from contextlib import suppress
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -12,12 +13,16 @@ from master.config import MasterConfig
 from master.db.schema import initialize
 from master.db.store import Store
 from master.events.bus import EventBus
+from master.events.types import EventRecord, EventType
+from master.hygiene.policy import HygieneConfig
+from master.hygiene.service import HygieneService
 from master.inbox.manager import InboxManager
 from master.intelligence.experiences import ExperienceRecorder
 from master.intelligence.learnings import LearningExtractor
 from master.recovery.startup import StartupRecovery
 from master.roles.master import MasterRouter
-from master.roles.planner import Planner, ProjectConfig as PlannerProjectConfig
+from master.roles.planner import Planner
+from master.roles.planner import ProjectConfig as PlannerProjectConfig
 from master.roles.worker import WorkerManager
 from master.sessions.client import OpenCodeClient
 from master.sessions.pool import SessionPool
@@ -38,9 +43,11 @@ class MasterApp:
         self._workers: WorkerManager | None = None
         self._experiences: ExperienceRecorder | None = None
         self._learnings: LearningExtractor | None = None
+        self._hygiene: HygieneService | None = None
         self._tui: MasterTUI | None = None
         self._live_server: LiveServer | None = None
         self._planner_tasks: set[asyncio.Task] = set()
+        self._background_tasks: list[asyncio.Task] = []
 
     async def start(self) -> None:
         self._config.data_dir.mkdir(parents=True, exist_ok=True)
@@ -83,17 +90,54 @@ class MasterApp:
             on_answer=self._handle_answer,
         )
 
+        async def _on_event(record: EventRecord) -> None:
+            rendered = renderer.render(record)
+            if rendered is not None:
+                self._tui.add_event(record, rendered)
+            if record.type in {
+                EventType.QUESTIONS_QUEUED,
+                EventType.QUESTIONS_ANSWERED,
+                EventType.HYGIENE_INBOX_EXPIRED,
+            }:
+                cards = await self._inbox.pending()
+                self._tui.set_inbox_cards(cards)
+
+        self._bus.subscribe(_on_event)
+
+        hygiene_config = HygieneConfig()
+        self._hygiene = HygieneService(
+            self._store, self._bus, self._pool,
+            self._worktrees, self._inbox, hygiene_config,
+        )
+
         socket_path = self._config.data_dir / "master.sock"
         self._live_server = LiveServer(socket_path, self)
         await self._live_server.start()
 
+        self._background_tasks.append(asyncio.create_task(self._reaper_loop()))
+        self._background_tasks.append(asyncio.create_task(self._inbox_watcher_loop()))
+        await self._hygiene.start()
+
     async def stop(self) -> None:
+        for task in self._background_tasks:
+            task.cancel()
+        for task in self._background_tasks:
+            with suppress(asyncio.CancelledError):
+                await task
+        self._background_tasks.clear()
+        if self._hygiene:
+            await self._hygiene.stop()
         if self._live_server:
             await self._live_server.stop()
         if self._router:
             await self._router.stop_batching()
+        for task in self._planner_tasks:
+            task.cancel()
+        for task in list(self._planner_tasks):
+            with suppress(asyncio.CancelledError):
+                await task
         if self._pool:
-            await self._pool.shutdown()
+            await asyncio.shield(self._pool.shutdown())
         if self._store:
             await self._store.close()
 
@@ -108,6 +152,10 @@ class MasterApp:
             await self.stop()
 
     async def _handle_input(self, text: str) -> None:
+        stripped = text.strip()
+        if stripped.startswith("/"):
+            await self._handle_command(stripped)
+            return
         if not self._router:
             return
         route = await self._router.route(text)
@@ -126,8 +174,8 @@ class MasterApp:
             self._worktrees, self._workers,
             self._inbox, planner_cfg,
         )
-        from master.core.enums import TaskKind, TaskStatus
         from master.core.entities import Task, make_task_id
+        from master.core.enums import TaskKind, TaskStatus
         task = Task(
             id=make_task_id(route.summary),
             project=route.project,
@@ -160,3 +208,63 @@ class MasterApp:
             if p.name == name:
                 return p
         return None
+
+    async def _handle_command(self, command: str) -> None:
+        cmd = command.split()[0].lower()
+        if cmd == "/quit":
+            if self._tui:
+                self._tui.exit()
+            return
+        if cmd == "/status":
+            if self._store and self._tui:
+                active_tasks = await self._store.fetch_val(
+                    "SELECT COUNT(*) FROM tasks WHERE status NOT IN ('done', 'failed', 'cancelled')"
+                )
+                active_workers = await self._store.fetch_val(
+                    "SELECT COUNT(*) FROM workers WHERE status IN ('starting', 'running')"
+                )
+                msg = f"tasks: {active_tasks or 0} active, workers: {active_workers or 0} active"
+                self._tui.query_one("StreamPanel").append_line(msg)
+            return
+        if cmd == "/clear":
+            if self._tui:
+                self._tui.query_one("StreamPanel").clear()
+            return
+        if self._bus:
+            await self._bus.emit(
+                EventType.ROUTE_FAILED,
+                data={"reason": f"unknown command: {cmd}"},
+            )
+
+    async def _reaper_loop(self) -> None:
+        while True:
+            await asyncio.sleep(60)
+            try:
+                if self._pool:
+                    await self._pool.reap_idle()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("reaper loop error")
+
+    async def _inbox_watcher_loop(self) -> None:
+        inbox_dir = self._config.data_dir / "state" / "inbox"
+        inbox_dir.mkdir(parents=True, exist_ok=True)
+        while True:
+            await asyncio.sleep(2)
+            try:
+                for path in sorted(inbox_dir.iterdir()):
+                    if path.name.startswith(".") or not path.name.endswith(".json"):
+                        continue
+                    try:
+                        content = json.loads(path.read_text(encoding="utf-8"))
+                        text = content.get("text", "")
+                        path.unlink()
+                        if text:
+                            await self._handle_input(text)
+                    except Exception:
+                        logger.exception("inbox watcher: failed to process %s", path.name)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("inbox watcher loop error")

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from uuid import uuid4
 
 from master.core.enums import Role, SessionStatus
@@ -8,6 +9,10 @@ from master.db.store import Store
 from master.events.bus import EventBus
 from master.events.types import EventType
 from master.sessions.client import OpenCodeClient
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_IDLE_TIMEOUT = 900.0
 
 
 class SessionPool:
@@ -24,8 +29,11 @@ class SessionPool:
         self._warmup_count = warmup_count
 
     async def warmup(self) -> None:
-        for _ in range(self._warmup_count):
-            await self._create_session()
+        for i in range(self._warmup_count):
+            try:
+                await self._create_session()
+            except Exception:
+                logger.warning("warmup: failed to pre-create session %d/%d", i + 1, self._warmup_count, exc_info=True)
 
     async def acquire(self, role: Role, task_id: str | None = None) -> Session:
         row = await self._store.fetch_one(
@@ -75,7 +83,7 @@ class SessionPool:
             raise ValueError(f"session {session_id} not found")
         return await self._client.send(row["port"], session_id, prompt, system=system)
 
-    async def reap_idle(self, timeout: float) -> int:
+    async def reap_idle(self, timeout: float = DEFAULT_IDLE_TIMEOUT) -> int:
         rows = await self._store.fetch_all(
             "SELECT * FROM sessions WHERE status = ? "
             "AND julianday('now') - julianday(updated_at) > ?",
