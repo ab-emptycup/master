@@ -70,6 +70,7 @@ class MasterTUI(App):
     BINDINGS = [
         Binding("ctrl+q", "quit", "Quit", priority=True),
         Binding("ctrl+c", "quit", "Quit", show=False, priority=True),
+        Binding("tab", "toggle_inbox_focus", "Inbox", show=False),
     ]
 
     def __init__(
@@ -123,6 +124,15 @@ class MasterTUI(App):
         queue = self.query_one("#task-queues", RichLog)
         queue.clear()
         queue.write(text)
+
+    def action_toggle_inbox_focus(self) -> None:
+        inbox = self.query_one("#inbox", InboxPanel)
+        if not inbox.has_class("has-cards"):
+            return
+        if inbox.has_focus:
+            self.query_one("#task-input", InputPanel).focus()
+        else:
+            inbox.focus()
 
     def clear_stream(self) -> None:
         self.query_one("#stream", StreamPanel).clear()

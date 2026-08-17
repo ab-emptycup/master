@@ -43,6 +43,11 @@ class InputPanel(TextArea):
         )
 
     async def _on_key(self, event: events.Key) -> None:
+        if event.key == "tab":
+            event.stop()
+            event.prevent_default()
+            self.app.action_toggle_inbox_focus()
+            return
         if event.key == "enter":
             event.stop()
             event.prevent_default()

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from textual import events
 from textual.message import Message
 from textual.reactive import reactive
 from textual.widget import Widget
@@ -23,8 +24,12 @@ class InboxPanel(Widget):
     InboxPanel.has-cards {
         display: block;
     }
+    InboxPanel.--focused {
+        border-top: solid $primary;
+    }
     """
 
+    can_focus = True
     voice_mode: reactive[bool] = reactive(False)
 
     @dataclass
@@ -128,3 +133,23 @@ class InboxPanel(Widget):
             answers.append(Answer(question_index=i, selected_option=sel))
         self.post_message(self.AnswerSubmitted(card_id=card.id, answers=answers))
         return answers
+
+    async def _on_key(self, event: events.Key) -> None:
+        if event.key == "up":
+            self.navigate_question(-1)
+            event.stop()
+        elif event.key == "down":
+            self.navigate_question(1)
+            event.stop()
+        elif event.key in ("left", "shift+tab"):
+            self.select_option(-1)
+            event.stop()
+        elif event.key in ("right", "tab"):
+            self.select_option(1)
+            event.stop()
+        elif event.key == "enter":
+            self.submit_answers()
+            event.stop()
+        elif event.key == "escape":
+            self.app.query_one("#task-input").focus()
+            event.stop()
