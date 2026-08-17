@@ -116,12 +116,23 @@ class SessionPool:
         if not row:
             raise ValueError(f"session {session_id} not found")
         port = row["port"]
+        task_id = row.get("task_id")
+        tokens_before = await self._client.get_output_tokens(port, session_id)
         for attempt in range(max_retries + 1):
             try:
-                return await asyncio.wait_for(
+                result = await asyncio.wait_for(
                     self._client.send(port, session_id, prompt, system=system),
                     timeout=timeout,
                 )
+                if task_id:
+                    tokens_after = await self._client.get_output_tokens(port, session_id)
+                    delta = max(0, tokens_after - tokens_before)
+                    if delta > 0:
+                        await self._store.execute(
+                            "UPDATE tasks SET output_tokens = output_tokens + ? "
+                            "WHERE id = ?", (delta, task_id),
+                        )
+                return result
             except (TimeoutError, asyncio.TimeoutError):
                 if attempt >= max_retries:
                     raise

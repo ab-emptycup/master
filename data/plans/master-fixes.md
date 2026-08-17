@@ -520,7 +520,7 @@ class WorkerArtifact:
     updated_at: str
 ```
 
-Add `artifact_id`, `base_ref`, `base_sha`, `system_prompt_version`, `tool_policy_version`, `latest_input_tokens`, `latest_output_tokens`, `latest_cache_read_tokens`, `latest_cache_write_tokens`, and `latest_context_tokens` to `SessionRecord`. These latest-turn fields are distinct from cumulative `token_count`. Add `base_sha` to `PlanningRecord`; a base advance invalidates a ready plan.
+Add `artifact_id`, `base_ref`, `base_sha`, `system_prompt_version`, `tool_policy_version`, `latest_input_tokens`, `latest_output_tokens`, `latest_cache_read_tokens`, `latest_cache_write_tokens`, and `latest_context_tokens` to `SessionRecord`. These latest-turn fields are distinct from cumulative `token_count`. Accumulate `token_count` only when the usage belongs to a task-attributed `Role.WORKER` session (`session.role is Role.WORKER` and `session.task_id is not None`). Never add planner or Master/router usage to task token totals. Add `base_sha` to `PlanningRecord`; a base advance invalidates a ready plan.
 
 ### Other Runtime Fields
 

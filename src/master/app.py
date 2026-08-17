@@ -34,6 +34,14 @@ from master.worktree.manager import WorktreeManager
 logger = logging.getLogger(__name__)
 
 
+def _format_tokens(n: int) -> str:
+    if n < 1000:
+        return ""
+    if n < 1_000_000:
+        return f" {n / 1000:.1f}K"
+    return f" {n / 1_000_000:.1f}M"
+
+
 _TASK_STATUS_STYLES = {
     "queued": "dim",
     "planning": "cyan",
@@ -432,7 +440,7 @@ class MasterApp:
             self._tui.update_task_queue("  (no tasks)")
             return
         rows = await self._store.fetch_all(
-            "SELECT t.id, t.project, t.status, t.summary, "
+            "SELECT t.id, t.project, t.status, t.summary, t.output_tokens, "
             "(SELECT COUNT(*) FROM workers w WHERE w.task_id = t.id "
             " AND w.status IN ('starting', 'running')) as active_workers "
             "FROM tasks t "
@@ -457,12 +465,13 @@ class MasterApp:
             lines.append(Text(f"▸ {project}"))
             for row in grouped_rows[project]:
                 status = row["status"]
+                tokens = _format_tokens(row.get("output_tokens", 0))
                 if status in ("done", "failed", "cancelled"):
                     icon = "✓" if status == "done" else "✗"
-                    label = f"  {icon} {row['summary']}"
+                    label = f"  {icon} {row['summary']}{tokens}"
                 else:
                     workers = f" [{row['active_workers']}w]" if row["active_workers"] else ""
-                    label = f"  {row['summary']}{workers}"
+                    label = f"  {row['summary']}{workers}{tokens}"
                 lines.append(Text(label, style=_TASK_STATUS_STYLES.get(status, "dim")))
         self._tui.update_task_queue(Text("\n").join(lines))
 

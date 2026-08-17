@@ -87,7 +87,10 @@ class WorktreeManager:
                 pass
         await self._bus.emit(EventType.CLEANUP_COMPLETE, task_id=task_id)
 
-    async def rebase(self, worktree_path: Path, task_id: str, onto: str = "main") -> RebaseResult:
+    async def _detect_parent_branch(self, project_path: Path) -> str:
+        return await run_git("rev-parse", "--abbrev-ref", "HEAD", cwd=project_path)
+
+    async def rebase(self, worktree_path: Path, task_id: str, onto: str = "HEAD") -> RebaseResult:
         await self._bus.emit(EventType.REBASE_STARTED, task_id=task_id)
         try:
             await run_git("rebase", onto, cwd=worktree_path)
@@ -105,8 +108,9 @@ class WorktreeManager:
 
     async def fast_forward(self, project_path: Path, worktree_path: Path, task_id: str) -> list[str]:
         branch = await run_git("rev-parse", "--abbrev-ref", "HEAD", cwd=worktree_path)
+        parent = await self._detect_parent_branch(project_path)
         diff_output = await run_git(
-            "diff", "--name-only", "main...HEAD", cwd=worktree_path,
+            "diff", "--name-only", f"{parent}...HEAD", cwd=worktree_path,
         )
         changed = [f for f in diff_output.split("\n") if f.strip()]
         await run_git("merge", "--ff-only", branch, cwd=project_path)

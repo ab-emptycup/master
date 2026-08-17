@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from master.db.store import Store
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _TABLES = """
 CREATE TABLE IF NOT EXISTS events (
@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     status TEXT NOT NULL DEFAULT 'queued',
     kind TEXT NOT NULL DEFAULT 'feature',
     summary TEXT NOT NULL DEFAULT '',
+    output_tokens INTEGER NOT NULL DEFAULT 0,
     planner_session TEXT,
     worktree_path TEXT,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f', 'now')),
@@ -94,6 +95,11 @@ CREATE INDEX IF NOT EXISTS idx_learnings_confirmed ON learnings(confirmed);
 """
 
 
+_MIGRATIONS = {
+    2: ["ALTER TABLE tasks ADD COLUMN output_tokens INTEGER NOT NULL DEFAULT 0"],
+}
+
+
 async def initialize(store: Store) -> None:
     for statement in _TABLES.strip().split(";"):
         statement = statement.strip()
@@ -103,6 +109,20 @@ async def initialize(store: Store) -> None:
     if existing is None:
         await store.db.execute(
             "INSERT INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION,)
+        )
+        await store.db.commit()
+        return
+
+    current = int(existing)
+    for version in range(current + 1, SCHEMA_VERSION + 1):
+        for sql in _MIGRATIONS.get(version, []):
+            try:
+                await store.db.execute(sql)
+            except Exception:
+                pass
+    if current < SCHEMA_VERSION:
+        await store.db.execute(
+            "UPDATE schema_version SET version = ?", (SCHEMA_VERSION,)
         )
     await store.db.commit()
 

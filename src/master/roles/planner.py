@@ -159,12 +159,27 @@ class Planner:
                 await self._pool.release(wid)
             if self._session_id:
                 await self._pool.release(self._session_id)
-            # Clean up worktree on failure (success path cleans in _integrate)
+            # Clean up worktree on pre-integration failure only
+            # Integration failures preserve worktree so work can be recovered
             if self._worktree_path and self._worktree_path.exists():
                 row = await self._store.fetch_one(
                     "SELECT status FROM tasks WHERE id = ?", (task.id,),
                 )
                 if row and row["status"] == TaskStatus.FAILED.value:
+                    wt_has_commits = False
+                    try:
+                        from master.worktree.manager import run_git
+                        parent = await self._worktrees._detect_parent_branch(self._project.path)
+                        log = await run_git("log", "--oneline", f"{parent}..HEAD", cwd=self._worktree_path)
+                        wt_has_commits = bool(log.strip())
+                    except Exception:
+                        pass
+                    if wt_has_commits:
+                        await self._bus.emit(
+                            EventType.TASK_FAILED, task_id=task.id,
+                            data={"reason": f"worktree preserved at {self._worktree_path} with unmerged commits"},
+                        )
+                        return
                     try:
                         await self._worktrees.cleanup(
                             task.id,
@@ -335,15 +350,29 @@ class Planner:
         )
         if row and row["worktree_path"]:
             wt_path = Path(row["worktree_path"])
-            # Rebase then fast-forward
-            rebase_result = await self._worktrees.rebase(wt_path, task.id)
+            parent = await self._worktrees._detect_parent_branch(self._project.path)
+            rebase_result = await self._worktrees.rebase(wt_path, task.id, onto=parent)
             if not rebase_result.success:
-                # Attempt to resolve or raise
                 raise RuntimeError(f"rebase failed: {rebase_result.conflicts}")
 
             await self._worktrees.fast_forward(
                 self._project.path, wt_path, task.id,
             )
+            # Verify merge landed before cleaning up
+            try:
+                from master.worktree.manager import run_git
+                wt_head = await run_git("rev-parse", "HEAD", cwd=wt_path)
+                parent_head = await run_git("rev-parse", "HEAD", cwd=self._project.path)
+                await run_git(
+                    "merge-base", "--is-ancestor", wt_head, parent_head,
+                    cwd=self._project.path,
+                )
+            except RuntimeError:
+                raise RuntimeError(
+                    f"merge verification failed; worktree preserved at {wt_path}"
+                )
+            except (OSError, FileNotFoundError):
+                pass
             await self._worktrees.cleanup(
                 task.id, project_path=self._project.path, worktree_path=wt_path,
             )

@@ -119,6 +119,16 @@ class OpenCodeClient:
         parts = result.get("parts", [])
         return "\n".join(p.get("text", "") for p in parts if p.get("type") == "text")
 
+    async def get_output_tokens(self, port: int, session_id: str) -> int:
+        try:
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/session/{session_id}",
+            )
+            result = await asyncio.to_thread(self._urlopen_json, req, HEALTH_TIMEOUT)
+            return result.get("tokens", {}).get("output", 0)
+        except Exception:
+            return 0
+
     async def abort(self, port: int, session_id: str) -> None:
         req = urllib.request.Request(
             f"http://127.0.0.1:{port}/session/{session_id}/abort",

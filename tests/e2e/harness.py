@@ -34,6 +34,9 @@ class FakeOpenCodeClient:
     async def stop_server(self, pid: int) -> None:
         pass
 
+    async def get_output_tokens(self, port: int, session_id: str) -> int:
+        return 0
+
     async def create_session(self, port: int, title: str, *, model: str | None = None) -> str:
         import urllib.request
         body: dict = {"title": title}

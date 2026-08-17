@@ -54,6 +54,7 @@ def mock_worktrees() -> AsyncMock:
     wt.create = AsyncMock(return_value=Path("/tmp/wt/task1"))
     wt.rebase = AsyncMock(return_value=MagicMock(success=True, conflicts=[]))
     wt.fast_forward = AsyncMock(return_value=["file.py"])
+    wt._detect_parent_branch = AsyncMock(return_value="main")
     wt.cleanup = AsyncMock()
     return wt
 
