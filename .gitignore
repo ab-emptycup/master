@@ -9,6 +9,9 @@ build/
 *.egg-info/
 models/*.bin
 data/state/
+data/*.db
+data/*.db-shm
+data/*.db-wal
 data/backlogs/*.md
 data/preferences/
 data/meta/
