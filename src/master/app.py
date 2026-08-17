@@ -216,6 +216,21 @@ class MasterApp:
         exc = task.exception()
         if exc:
             logger.error("planner %s crashed: %s", task.get_name(), exc, exc_info=exc)
+            task_name = task.get_name()
+            task_id = task_name.split(":", 1)[1] if ":" in task_name else task_name
+            if self._bus and self._store:
+                asyncio.create_task(self._emit_task_failed(task_id, str(exc)))
+
+    async def _emit_task_failed(self, task_id: str, reason: str) -> None:
+        await self._bus.emit(
+            EventType.TASK_FAILED, task_id=task_id,
+            data={"reason": reason},
+        )
+        await self._store.execute(
+            "UPDATE tasks SET status = 'failed', "
+            "updated_at = strftime('%Y-%m-%dT%H:%M:%f', 'now') WHERE id = ?",
+            (task_id,),
+        )
 
     def _find_project(self, name: str) -> Any:
         for p in self._config.projects:

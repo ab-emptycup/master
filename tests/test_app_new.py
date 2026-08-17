@@ -213,6 +213,42 @@ async def test_handle_input_error_emits_route_failed(app: MasterApp) -> None:
 
 
 @pytest.mark.asyncio
+async def test_planner_crash_emits_task_failed(config: MasterConfig) -> None:
+    """When a planner crashes, a TASK_FAILED event should be emitted so the user sees it."""
+    from master.db.store import Store
+    from master.db.schema import initialize
+    from master.events.bus import EventBus
+    from master.events.types import EventType
+    from master.roles.master import MasterRouter
+
+    app = MasterApp(config)
+    config.data_dir.mkdir(parents=True, exist_ok=True)
+    app._store = Store(config.data_dir / "master.db")
+    await app._store.open()
+    await initialize(app._store)
+    app._bus = EventBus(app._store)
+    app._router = MasterRouter(app._store, app._bus, None, config.projects)
+    app._router.route = AsyncMock(return_value=MagicMock(
+        project="myapp", kind="feature", summary="tell me a joke",
+    ))
+
+    with patch("master.app.Planner") as mock_planner_cls:
+        async def crashing_run(task):
+            raise RuntimeError("session unavailable")
+
+        mock_planner_cls.return_value.run = crashing_run
+
+        await app._handle_input("tell me a joke")
+        await asyncio.sleep(0.3)
+
+    rows = await app._store.fetch_all(
+        "SELECT * FROM events WHERE type = ?", (EventType.TASK_FAILED.value,),
+    )
+    assert len(rows) > 0, "planner crash should emit TASK_FAILED event"
+    await app._store.close()
+
+
+@pytest.mark.asyncio
 async def test_app_planner_crash_logged(app: MasterApp, caplog) -> None:
     import logging
     with patch("master.app.MasterTUI") as mock_tui_cls, \
