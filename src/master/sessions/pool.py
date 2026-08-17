@@ -104,8 +104,8 @@ class SessionPool:
         await self._store.execute("DELETE FROM sessions")
 
     async def _create_session(self) -> str:
-        session_id = uuid4().hex[:12]
         pid, port = await self._client.start_server()
+        session_id = await self._client.create_session(port, "master")
         await self._store.execute(
             "INSERT INTO sessions (id, role, pid, port, status) VALUES (?, ?, ?, ?, ?)",
             (session_id, Role.WORKER.value, pid, port, SessionStatus.IDLE.value),

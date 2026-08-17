@@ -98,6 +98,18 @@ async def test_acquire_emits_session_created_event(pool: SessionPool, bus: Event
 
 
 @pytest.mark.asyncio
+async def test_create_session_calls_client_create(
+    pool: SessionPool, mock_client: OpenCodeClient,
+) -> None:
+    """Pool should create a session on the OpenCode server, not just generate a local ID."""
+    await pool.warmup()
+    mock_client.create_session.assert_called()
+    session = await pool.acquire(Role.WORKER)
+    # Session ID should come from the server (matching ^ses pattern), not a random uuid
+    assert session.id.startswith("ses"), f"session ID should start with 'ses', got: {session.id}"
+
+
+@pytest.mark.asyncio
 async def test_shutdown_stops_all_sessions(
     pool: SessionPool, mock_client: OpenCodeClient,
 ) -> None:
