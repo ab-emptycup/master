@@ -379,58 +379,42 @@ class MasterApp:
     async def _refresh_task_queue(self) -> None:
         if not self._store or not self._tui or not self._tui.is_running:
             return
+        if self._queue_cleared:
+            self._tui.update_task_queue("  (no tasks)")
+            return
         rows = await self._store.fetch_all(
             "SELECT t.id, t.project, t.status, t.summary, "
             "(SELECT COUNT(*) FROM workers w WHERE w.task_id = t.id "
             " AND w.status IN ('starting', 'running')) as active_workers "
-            "FROM tasks t WHERE t.status NOT IN ('done', 'failed', 'cancelled') "
-            "ORDER BY t.project, t.created_at",
+            "FROM tasks t "
+            "ORDER BY CASE WHEN t.status IN ('done', 'failed', 'cancelled') "
+            "THEN 1 ELSE 0 END, "
+            "CASE WHEN t.status NOT IN ('done', 'failed', 'cancelled') "
+            "THEN t.created_at END ASC, "
+            "CASE WHEN t.status IN ('done', 'failed', 'cancelled') "
+            "THEN t.updated_at END DESC, t.id ASC LIMIT 30",
         )
         if not rows:
-            if self._queue_cleared:
-                self._tui.update_task_queue("  (no tasks)")
-                return
-            done_rows = await self._store.fetch_all(
-                "SELECT id, project, status, summary FROM tasks "
-                "ORDER BY updated_at DESC LIMIT 5",
-            )
-            if done_rows:
-                lines: list[Text] = []
-                grouped_rows: dict[str, list[Any]] = {}
-                for row in done_rows:
-                    grouped_rows.setdefault(row["project"], []).append(row)
-                for project, project_rows in grouped_rows.items():
-                    if lines:
-                        lines.append(Text())
-                    lines.append(Text(f"▸ {project}"))
-                    for r in project_rows:
-                        if r["status"] == "done":
-                            icon = "✓"
-                        elif r["status"] in ("failed", "cancelled"):
-                            icon = "✗"
-                        else:
-                            icon = "·"
-                        lines.append(Text(
-                            f"  {icon} {r['summary']}",
-                            style=_TASK_STATUS_STYLES.get(r["status"], "dim"),
-                        ))
-                self._tui.update_task_queue(Text("\n").join(lines))
-            else:
-                self._tui.update_task_queue("  (no tasks)")
+            self._tui.update_task_queue("  (no tasks)")
             return
+
+        grouped_rows: dict[str, list[Any]] = {}
+        for row in rows:
+            grouped_rows.setdefault(row["project"], []).append(row)
         lines: list[Text] = []
-        current_project = None
-        for r in rows:
-            if r["project"] != current_project:
-                if current_project is not None:
-                    lines.append(Text())
-                current_project = r["project"]
-                lines.append(Text(f"▸ {current_project}"))
-            workers = f" [{r['active_workers']}w]" if r["active_workers"] else ""
-            lines.append(Text(
-                f"  {r['summary']}{workers}",
-                style=_TASK_STATUS_STYLES[r["status"]],
-            ))
+        for project in sorted(grouped_rows):
+            if lines:
+                lines.append(Text())
+            lines.append(Text(f"▸ {project}"))
+            for row in grouped_rows[project]:
+                status = row["status"]
+                if status in ("done", "failed", "cancelled"):
+                    icon = "✓" if status == "done" else "✗"
+                    label = f"  {icon} {row['summary']}"
+                else:
+                    workers = f" [{row['active_workers']}w]" if row["active_workers"] else ""
+                    label = f"  {row['summary']}{workers}"
+                lines.append(Text(label, style=_TASK_STATUS_STYLES.get(status, "dim")))
         self._tui.update_task_queue(Text("\n").join(lines))
 
     async def _inbox_watcher_loop(self) -> None:

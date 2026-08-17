@@ -177,6 +177,64 @@ async def test_inbox_option_navigation():
         await pilot.pause()
         inbox.select_option(1)
         rendered = inbox.render_card(inbox.active_card)
-        assert "► opaque" in rendered
         assert "● opaque" in rendered
         assert "○ JWT" in rendered
+
+
+@pytest.mark.asyncio
+async def test_inbox_multi_select():
+    app = _make_tui()
+    async with app.run_test(size=(80, 24)) as pilot:
+        inbox = app.query_one(InboxPanel)
+        card = CompoundCard(
+            id="card-ms",
+            task_id="auth",
+            questions=(Question(
+                text="Which features?",
+                options=("logging", "metrics", "tracing"),
+                recommended=0,
+                multi_select=True,
+            ),),
+        )
+        inbox.set_cards([card])
+        await pilot.pause()
+
+        # Toggle two options
+        inbox._selections[0] = 0
+        inbox.toggle_option()
+        inbox._selections[0] = 2
+        inbox.toggle_option()
+
+        rendered = inbox.render_card(inbox.active_card)
+        assert "☑ logging" in rendered
+        assert "☐ metrics" in rendered
+        assert "☑ tracing" in rendered
+
+        answers = inbox.submit_answers()
+        assert answers[0].selected_options == (0, 2)
+
+
+@pytest.mark.asyncio
+async def test_inbox_space_toggles_single_select():
+    app = _make_tui()
+    async with app.run_test(size=(80, 24)) as pilot:
+        inbox = app.query_one(InboxPanel)
+        inbox.set_cards([_make_card()])
+        await pilot.pause()
+        inbox.select_option(1)
+        inbox.toggle_option()
+        answers = inbox.submit_answers()
+        assert answers[0].selected_option == 1
+
+
+@pytest.mark.asyncio
+async def test_inbox_up_down_navigates_options():
+    """Up/down arrows move between options within a question."""
+    app = _make_tui()
+    async with app.run_test(size=(80, 24)) as pilot:
+        inbox = app.query_one(InboxPanel)
+        inbox.set_cards([_make_card()])
+        inbox.focus()
+        await pilot.pause()
+        await pilot.press("down")
+        assert inbox._selections.get(0, 0) == 1

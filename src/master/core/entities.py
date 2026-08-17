@@ -71,13 +71,15 @@ class Question:
     text: str
     options: tuple[str, ...]
     recommended: int
-    followups: dict[int, tuple[str, ...]]
+    multi_select: bool = False
+    followups: dict[int, tuple[str, ...]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
 class Answer:
     question_index: int
     selected_option: int | None = None
+    selected_options: tuple[int, ...] = ()
     clarification: str = ""
 
 
