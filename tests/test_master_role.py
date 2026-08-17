@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from master.config import ProjectConfig
-from master.core.enums import TaskKind
+from master.core.enums import RouteAction, TaskKind
 from master.core.entities import RouteResult, Session
 from master.db.store import Store
 from master.db.schema import initialize
@@ -77,16 +77,21 @@ async def test_route_by_alias_prefix(router: MasterRouter) -> None:
 
 
 @pytest.mark.asyncio
-async def test_route_single_project_skips_matching(
+async def test_route_single_project_uses_llm(
     store: Store, bus: EventBus, mock_pool: SessionPool, tmp_path: Path,
 ) -> None:
+    """Single project still routes through LLM for intent classification."""
+    mock_pool.send = AsyncMock(
+        return_value='{"action": "task", "project": "only", "kind": "feature", "summary": "add login"}'
+    )
     p = tmp_path / "only"
     p.mkdir(exist_ok=True)
     projects = (ProjectConfig(name="only", path=p),)
     router = MasterRouter(store, bus, mock_pool, projects)
     result = await router.route("add login")
     assert result.project == "only"
-    mock_pool.send.assert_not_called()
+    assert result.action == RouteAction.TASK
+    mock_pool.send.assert_called_once()
 
 
 @pytest.mark.asyncio
@@ -151,3 +156,81 @@ async def test_llm_fallback_json_error_returns_first_project(
     events = await bus.query(types=[EventType.ROUTE_FAILED])
     assert len(events) == 1
     assert events[0].data["reason"] == "llm_returned_invalid_json"
+
+
+@pytest.mark.asyncio
+async def test_route_direct_answer(
+    router: MasterRouter, mock_pool: SessionPool, bus: EventBus,
+) -> None:
+    """LLM can answer directly without creating a task."""
+    mock_pool.send = AsyncMock(
+        return_value='{"action": "answer", "answer": "There are 3 active tasks."}'
+    )
+    result = await router.route("how many tasks are running?")
+    assert result.action == RouteAction.ANSWER
+    assert result.answer == "There are 3 active tasks."
+    assert result.project == ""
+    events = await bus.query(types=[EventType.MASTER_ANSWER])
+    assert len(events) == 1
+    assert events[0].data["answer"] == "There are 3 active tasks."
+
+
+@pytest.mark.asyncio
+async def test_route_clarify(
+    router: MasterRouter, mock_pool: SessionPool, bus: EventBus,
+) -> None:
+    """LLM can ask for clarification on ambiguous input."""
+    mock_pool.send = AsyncMock(
+        return_value='{"action": "clarify", "question": "Which project — myapp or backend?"}'
+    )
+    result = await router.route("fix the bug")
+    assert result.action == RouteAction.CLARIFY
+    assert result.question == "Which project — myapp or backend?"
+    assert result.project == ""
+    events = await bus.query(types=[EventType.MASTER_CLARIFY])
+    assert len(events) == 1
+
+
+@pytest.mark.asyncio
+async def test_route_task_with_action_field(
+    router: MasterRouter, mock_pool: SessionPool,
+) -> None:
+    """LLM returning action=task works like the old behavior."""
+    mock_pool.send = AsyncMock(
+        return_value='{"action": "task", "project": "backend", "kind": "bug", "summary": "fix crash"}'
+    )
+    result = await router.route("some vague input")
+    assert result.action == RouteAction.TASK
+    assert result.project == "backend"
+    assert result.kind == TaskKind.BUG
+    assert result.summary == "fix crash"
+
+
+@pytest.mark.asyncio
+async def test_route_defaults_to_task_when_action_missing(
+    router: MasterRouter, mock_pool: SessionPool,
+) -> None:
+    """Backwards compat: missing action field defaults to task."""
+    mock_pool.send = AsyncMock(
+        return_value='{"project": "myapp", "kind": "feature", "summary": "add login"}'
+    )
+    result = await router.route("do something")
+    assert result.action == RouteAction.TASK
+    assert result.project == "myapp"
+
+
+@pytest.mark.asyncio
+async def test_single_project_direct_answer(
+    store: Store, bus: EventBus, mock_pool: SessionPool, tmp_path: Path,
+) -> None:
+    """Even with one project, 'tell me a joke' gets answered directly."""
+    mock_pool.send = AsyncMock(
+        return_value='{"action": "answer", "answer": "Why do programmers prefer dark mode?"}'
+    )
+    p = tmp_path / "only"
+    p.mkdir(exist_ok=True)
+    projects = (ProjectConfig(name="only", path=p),)
+    router = MasterRouter(store, bus, mock_pool, projects)
+    result = await router.route("tell me a joke")
+    assert result.action == RouteAction.ANSWER
+    assert result.project == ""

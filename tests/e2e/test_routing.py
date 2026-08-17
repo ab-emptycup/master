@@ -54,13 +54,13 @@ async def test_rule_based_routing(tmp_path):
         await h.teardown()
 
 
-# --- Scenario 15b: Single project bypass ---
+# --- Scenario 15b: Single project routes through LLM ---
 
 @pytest.mark.asyncio
-async def test_single_project_bypass(tmp_path):
-    """With only one project, routing always goes to it."""
+async def test_single_project_routes_through_llm(tmp_path):
+    """With only one project, input still goes through LLM for intent classification."""
     scenario = Scenario(
-        name="single_project_bypass",
+        name="single_project_llm",
         repos={"solo": RepoSpec(files={"main.py": "# solo\n"})},
         config={},
         inputs=[],
@@ -79,7 +79,7 @@ async def test_single_project_bypass(tmp_path):
         assert result.project == "solo"
         events = await h.bus.query(types=[EventType.INPUT_ROUTED])
         assert len(events) == 1
-        assert events[0].data["method"] == "single_project"
+        assert events[0].data["method"] == "llm"
     finally:
         await h.teardown()
 

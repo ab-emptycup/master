@@ -5,8 +5,8 @@ import json
 import re
 
 from master.config import ProjectConfig
-from master.core.enums import Role, TaskKind
 from master.core.entities import RouteResult
+from master.core.enums import Role, RouteAction, TaskKind
 from master.db.store import Store
 from master.events.bus import EventBus
 from master.events.types import EventType
@@ -34,14 +34,6 @@ class MasterRouter:
     async def route(self, text: str) -> RouteResult:
         await self._bus.emit(EventType.INPUT_RECEIVED, data={"text": text})
 
-        if len(self._projects) == 1:
-            result = RouteResult(project=self._projects[0].name, summary=text)
-            await self._bus.emit(
-                EventType.INPUT_ROUTED, project=result.project,
-                data={"summary": text, "method": "single_project"},
-            )
-            return result
-
         match = self._rule_match(text)
         if match:
             await self._bus.emit(
@@ -50,11 +42,23 @@ class MasterRouter:
             )
             return match
 
-        result = await self._llm_fallback(text)
-        await self._bus.emit(
-            EventType.INPUT_ROUTED, project=result.project,
-            data={"summary": result.summary, "method": "llm"},
-        )
+        result = await self._llm_classify(text)
+        method = "llm"
+        if result.action == RouteAction.ANSWER:
+            await self._bus.emit(
+                EventType.MASTER_ANSWER,
+                data={"text": text, "answer": result.answer, "method": method},
+            )
+        elif result.action == RouteAction.CLARIFY:
+            await self._bus.emit(
+                EventType.MASTER_CLARIFY,
+                data={"text": text, "question": result.question, "method": method},
+            )
+        else:
+            await self._bus.emit(
+                EventType.INPUT_ROUTED, project=result.project,
+                data={"summary": result.summary, "method": method},
+            )
         return result
 
     def _rule_match(self, text: str) -> RouteResult | None:
@@ -78,7 +82,7 @@ class MasterRouter:
 
         return None
 
-    async def _llm_fallback(self, text: str) -> RouteResult:
+    async def _llm_classify(self, text: str) -> RouteResult:
         session = await self._pool.acquire(Role.MASTER)
         try:
             project_names = [p.name for p in self._projects]
@@ -95,7 +99,17 @@ class MasterRouter:
                 f"Active tasks: {json.dumps([dict(t) for t in tasks])}\n"
                 f"Recent events: {json.dumps([dict(e) for e in events])}\n"
                 f"Input: {text}\n\n"
-                f'Return JSON: {{"project": "<name>", "kind": "<feature|bug|investigation|chore>", "summary": "<text>"}}'
+                "Classify this input. Return JSON with one of these actions:\n"
+                "- Task: {\"action\": \"task\", \"project\": \"<name>\","
+                " \"kind\": \"<feature|bug|investigation|chore>\","
+                " \"summary\": \"<text>\"}\n"
+                "- Direct answer: {\"action\": \"answer\","
+                " \"answer\": \"<your response>\"}\n"
+                "  Use for status/general questions, conversation,"
+                " or anything answerable from the snapshot.\n"
+                "- Clarify: {\"action\": \"clarify\","
+                " \"question\": \"<what you need to know>\"}\n"
+                "  Use when the input is ambiguous.\n"
             )
             response = await self._pool.send(session.id, context)
             try:
@@ -109,8 +123,24 @@ class MasterRouter:
                     project=self._projects[0].name,
                     summary=text,
                 )
+            action = RouteAction(data.get("action", "task"))
+            if action == RouteAction.ANSWER:
+                return RouteResult(
+                    project="",
+                    action=RouteAction.ANSWER,
+                    answer=data.get("answer", ""),
+                    summary=text,
+                )
+            if action == RouteAction.CLARIFY:
+                return RouteResult(
+                    project="",
+                    action=RouteAction.CLARIFY,
+                    question=data.get("question", ""),
+                    summary=text,
+                )
             return RouteResult(
-                project=data["project"],
+                project=data.get("project", self._projects[0].name),
+                action=RouteAction.TASK,
                 kind=TaskKind(data.get("kind", "feature")),
                 summary=data.get("summary", text),
             )

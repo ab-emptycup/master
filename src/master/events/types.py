@@ -10,6 +10,8 @@ class EventType(StrEnum):
     INPUT_RECEIVED = "input_received"
     INPUT_BATCHED = "input_batched"
     INPUT_ROUTED = "input_routed"
+    MASTER_ANSWER = "master_answer"
+    MASTER_CLARIFY = "master_clarify"
     ROUTE_FAILED = "route_failed"
     # Task
     TASK_CREATED = "task_created"

@@ -6,7 +6,13 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 from master.core.enums import (
-    InboxStatus, Role, SessionStatus, TaskKind, TaskStatus, WorkerStatus,
+    InboxStatus,
+    Role,
+    RouteAction,
+    SessionStatus,
+    TaskKind,
+    TaskStatus,
+    WorkerStatus,
 )
 
 
@@ -120,6 +126,9 @@ class WorkerBrief:
 @dataclass(frozen=True, slots=True)
 class RouteResult:
     project: str
+    action: RouteAction = RouteAction.TASK
     task_id: str | None = None
     kind: TaskKind = TaskKind.FEATURE
     summary: str = ""
+    answer: str = ""
+    question: str = ""

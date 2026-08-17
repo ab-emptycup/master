@@ -61,7 +61,7 @@ class MasterApp:
 
         client = OpenCodeClient(self._config.opencode_command)
         self._pool = SessionPool(self._store, self._bus, client)
-        await self._pool.warmup()
+        self._background_tasks.append(asyncio.create_task(self._pool.warmup()))
 
         self._worktrees = WorktreeManager(self._store, self._bus)
         self._workers = WorkerManager(self._store, self._bus, self._pool)
@@ -173,6 +173,19 @@ class MasterApp:
                     data={"reason": str(exc) or type(exc).__name__},
                 )
             return
+
+        from master.core.enums import RouteAction
+
+        if route.action == RouteAction.ANSWER:
+            if self._tui and route.answer:
+                self._tui.add_event(None, route.answer)
+            return
+
+        if route.action == RouteAction.CLARIFY:
+            if self._tui and route.question:
+                self._tui.add_event(None, f"? {route.question}")
+            return
+
         project_cfg = self._find_project(route.project)
         if not project_cfg:
             return

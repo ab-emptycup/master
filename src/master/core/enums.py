@@ -41,6 +41,12 @@ class InboxStatus(StrEnum):
     EXPIRED = "expired"
 
 
+class RouteAction(StrEnum):
+    TASK = "task"
+    ANSWER = "answer"
+    CLARIFY = "clarify"
+
+
 class TaskKind(StrEnum):
     FEATURE = "feature"
     BUG = "bug"

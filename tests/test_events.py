@@ -84,7 +84,8 @@ async def test_unsubscribe_stops_events(bus: EventBus) -> None:
 @pytest.mark.asyncio
 async def test_event_type_enum_has_all_spec_types() -> None:
     expected = {
-        "input_received", "input_batched", "input_routed", "route_failed",
+        "input_received", "input_batched", "input_routed",
+        "master_answer", "master_clarify", "route_failed",
         "task_created", "task_queued", "task_started", "task_completed",
         "task_failed", "task_cancelled",
         "research_started", "research_complete", "questions_queued",
