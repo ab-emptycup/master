@@ -29,11 +29,12 @@ class SessionPool:
         self._warmup_count = warmup_count
 
     async def warmup(self) -> None:
-        for i in range(self._warmup_count):
+        for _ in range(self._warmup_count):
             try:
                 await self._create_session()
             except Exception:
-                logger.warning("warmup: failed to pre-create session %d/%d", i + 1, self._warmup_count, exc_info=True)
+                logger.debug("warmup: opencode not available, sessions will be created on demand")
+                break
 
     async def acquire(self, role: Role, task_id: str | None = None) -> Session:
         row = await self._store.fetch_one(
