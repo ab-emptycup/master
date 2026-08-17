@@ -1,62 +1,103 @@
-"""Tests for OpenCodeClient port parsing."""
+"""Tests for OpenCodeClient server lifecycle."""
 from __future__ import annotations
 
 import asyncio
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
 from master.sessions.client import OpenCodeClient
 
 
-class FakeStdout:
-    """Simulate subprocess stdout with pre-set lines."""
+async def test_start_server_assigns_port():
+    """start_server should bind a free port and pass it via --port, not parse stdout."""
+    client = OpenCodeClient("opencode")
+    captured_args = []
 
-    def __init__(self, lines: list[bytes]) -> None:
-        self._lines = iter(lines)
+    async def fake_exec(*args, **kwargs):
+        captured_args.extend(args)
+        proc = AsyncMock()
+        proc.pid = 99999
+        return proc
 
-    async def readline(self) -> bytes:
-        try:
-            return next(self._lines)
-        except StopIteration:
-            # EOF — block forever like a real process would
-            await asyncio.Event().wait()
-            return b""
+    async def fake_health(port):
+        return True
 
+    client.health = fake_health
 
-class FakeProc:
-    def __init__(self, lines: list[bytes]) -> None:
-        self.stdout = FakeStdout(lines)
-        self.pid = 12345
+    with patch("asyncio.create_subprocess_exec", side_effect=fake_exec):
+        pid, port = await client.start_server()
 
-
-async def test_read_port_from_real_opencode_output():
-    """Should parse port from actual opencode serve output format."""
-    client = OpenCodeClient()
-    proc = FakeProc([
-        b"Warning: OPENCODE_SERVER_PASSWORD is not set; server is unsecured.\n",
-        b"opencode server listening on http://127.0.0.1:52665\n",
-    ])
-    port = await asyncio.wait_for(client._read_port(proc), timeout=2.0)
-    assert port == 52665
+    assert "--port" in captured_args, f"expected --port in args: {captured_args}"
+    port_idx = captured_args.index("--port")
+    port_val = int(captured_args[port_idx + 1])
+    assert port_val == port
+    assert pid == 99999
+    assert 1024 <= port <= 65535
 
 
-async def test_read_port_with_explicit_port_keyword():
-    """Should also parse lines that say 'port' explicitly."""
-    client = OpenCodeClient()
-    proc = FakeProc([
-        b"server started on port 8080\n",
-    ])
-    port = await asyncio.wait_for(client._read_port(proc), timeout=2.0)
-    assert port == 8080
+async def test_start_server_uses_hostname_flag():
+    """start_server should bind to 127.0.0.1."""
+    client = OpenCodeClient("opencode")
+    captured_args = []
+
+    async def fake_exec(*args, **kwargs):
+        captured_args.extend(args)
+        proc = AsyncMock()
+        proc.pid = 99999
+        return proc
+
+    async def fake_health(port):
+        return True
+
+    client.health = fake_health
+
+    with patch("asyncio.create_subprocess_exec", side_effect=fake_exec):
+        await client.start_server()
+
+    assert "--hostname" in captured_args
+    host_idx = captured_args.index("--hostname")
+    assert captured_args[host_idx + 1] == "127.0.0.1"
 
 
-async def test_read_port_skips_non_port_lines():
-    """Should skip warning lines that don't contain port info."""
-    client = OpenCodeClient()
-    proc = FakeProc([
-        b"some warning\n",
-        b"another warning\n",
-        b"listening on http://127.0.0.1:3000\n",
-    ])
-    port = await asyncio.wait_for(client._read_port(proc), timeout=2.0)
-    assert port == 3000
+async def test_start_server_waits_for_health():
+    """start_server should poll health endpoint before returning."""
+    client = OpenCodeClient("opencode")
+    health_calls = []
+
+    async def fake_exec(*args, **kwargs):
+        proc = AsyncMock()
+        proc.pid = 99999
+        return proc
+
+    async def fake_health(port):
+        health_calls.append(port)
+        return len(health_calls) >= 2
+
+    client.health = fake_health
+
+    with patch("asyncio.create_subprocess_exec", side_effect=fake_exec):
+        pid, port = await client.start_server()
+
+    assert len(health_calls) >= 2, "should have polled health until healthy"
+
+
+async def test_start_server_timeout_if_never_healthy():
+    """start_server should raise TimeoutError if server never becomes healthy."""
+    client = OpenCodeClient("opencode")
+
+    async def fake_exec(*args, **kwargs):
+        proc = AsyncMock()
+        proc.pid = 99999
+        return proc
+
+    async def fake_health(port):
+        return False
+
+    client.health = fake_health
+
+    with patch("asyncio.create_subprocess_exec", side_effect=fake_exec):
+        with pytest.raises(TimeoutError):
+            # Use a short timeout
+            client._wait_healthy = lambda port, timeout=0.5: OpenCodeClient._wait_healthy(client, port, timeout=0.5)
+            await client.start_server()

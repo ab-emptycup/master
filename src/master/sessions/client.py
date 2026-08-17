@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-import re
 import signal
+import socket
 import urllib.request
 
 
@@ -14,12 +14,15 @@ class OpenCodeClient:
         self._command = command
 
     async def start_server(self) -> tuple[int, int]:
+        port = self._find_free_port()
         proc = await asyncio.create_subprocess_exec(
             self._command, "serve",
+            "--hostname", "127.0.0.1",
+            "--port", str(port),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        port = await self._read_port(proc)
+        await self._wait_healthy(port)
         return (proc.pid, port)
 
     async def stop_server(self, pid: int) -> None:
@@ -33,7 +36,7 @@ class OpenCodeClient:
     async def create_session(self, port: int, title: str) -> str:
         data = json.dumps({"title": title}).encode()
         req = urllib.request.Request(
-            f"http://localhost:{port}/session",
+            f"http://127.0.0.1:{port}/session",
             data=data,
             headers={"Content-Type": "application/json"},
             method="POST",
@@ -49,7 +52,7 @@ class OpenCodeClient:
             body["system"] = system
         data = json.dumps(body).encode()
         req = urllib.request.Request(
-            f"http://localhost:{port}/session/{session_id}/message",
+            f"http://127.0.0.1:{port}/session/{session_id}/message",
             data=data,
             headers={"Content-Type": "application/json"},
             method="POST",
@@ -60,33 +63,32 @@ class OpenCodeClient:
 
     async def abort(self, port: int, session_id: str) -> None:
         req = urllib.request.Request(
-            f"http://localhost:{port}/session/{session_id}/abort",
+            f"http://127.0.0.1:{port}/session/{session_id}/abort",
             method="POST",
         )
         await asyncio.to_thread(self._urlopen_raw, req)
 
     async def health(self, port: int) -> bool:
         try:
-            req = urllib.request.Request(f"http://localhost:{port}/global/health")
+            req = urllib.request.Request(f"http://127.0.0.1:{port}/global/health")
             result = await asyncio.to_thread(self._urlopen_json, req)
             return result.get("healthy", False)
         except Exception:
             return False
 
-    async def _read_port(self, proc: asyncio.subprocess.Process) -> int:
-        assert proc.stdout is not None
-        while True:
-            line = await asyncio.wait_for(proc.stdout.readline(), timeout=10.0)
-            text = line.decode().strip()
-            # Match "listening on http://host:PORT" or "port PORT"
-            url_match = re.search(r"https?://[^:]+:(\d{2,5})\b", text)
-            if url_match:
-                return int(url_match.group(1))
-            if "port" in text.lower():
-                match = re.search(r"(\d{2,5})\b", text)
-                if match:
-                    return int(match.group(1))
-        raise RuntimeError("could not detect OpenCode server port")
+    async def _wait_healthy(self, port: int, timeout: float = 10.0) -> None:
+        deadline = asyncio.get_event_loop().time() + timeout
+        while asyncio.get_event_loop().time() < deadline:
+            if await self.health(port):
+                return
+            await asyncio.sleep(0.2)
+        raise TimeoutError(f"opencode server on port {port} did not become healthy")
+
+    @staticmethod
+    def _find_free_port() -> int:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(("127.0.0.1", 0))
+            return s.getsockname()[1]
 
     @staticmethod
     def _urlopen_json(req: urllib.request.Request) -> dict:
