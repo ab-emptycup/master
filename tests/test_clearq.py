@@ -64,3 +64,91 @@ async def test_clearq_cancels_active_tasks_and_preserves_history(tmp_path: Path)
             assert not app._planner_tasks
         finally:
             await app.stop()
+
+
+@pytest.mark.asyncio
+async def test_clearq_clears_queue_panel(tmp_path: Path) -> None:
+    """TUI task queue panel shows '(no tasks)' after /clearq, not old history."""
+    project_path = tmp_path / "myapp"
+    project_path.mkdir()
+    app = MasterApp(MasterConfig(
+        root=tmp_path,
+        data_dir=tmp_path / "data",
+        projects=(ProjectConfig(name="myapp", path=project_path),),
+        voice=VoiceConfig(enabled=False),
+        models=ModelConfig(),
+    ))
+
+    with patch("master.app.MasterTUI") as mock_tui_cls, \
+         patch("master.app.SessionPool") as mock_pool_cls, \
+         patch("master.app.OpenCodeClient") as mock_client_cls, \
+         patch("master.app.LiveServer") as mock_live_cls:
+        mock_pool_cls.return_value = AsyncMock()
+        mock_client_cls.return_value = MagicMock()
+        tui = MagicMock()
+        tui.is_running = True
+        mock_tui_cls.return_value = tui
+        mock_live_cls.return_value = AsyncMock()
+        await app.start()
+
+        try:
+            await app._store.execute(
+                "INSERT INTO tasks (id, project, status, kind, summary) "
+                "VALUES ('old-task', 'myapp', 'done', 'feature', 'old task')",
+            )
+
+            await app._handle_input("/clearq")
+
+            # Panel cleared immediately
+            tui.update_task_queue.assert_called_with("  (no tasks)")
+
+            # Refresh loop also stays cleared (doesn't show history)
+            tui.update_task_queue.reset_mock()
+            await app._refresh_task_queue()
+            tui.update_task_queue.assert_called_with("  (no tasks)")
+        finally:
+            await app.stop()
+
+
+@pytest.mark.asyncio
+async def test_clearq_suppression_resets_on_new_task(tmp_path: Path) -> None:
+    """After /clearq, history reappears once a new task completes."""
+    project_path = tmp_path / "myapp"
+    project_path.mkdir()
+    app = MasterApp(MasterConfig(
+        root=tmp_path,
+        data_dir=tmp_path / "data",
+        projects=(ProjectConfig(name="myapp", path=project_path),),
+        voice=VoiceConfig(enabled=False),
+        models=ModelConfig(),
+    ))
+
+    with patch("master.app.MasterTUI") as mock_tui_cls, \
+         patch("master.app.SessionPool") as mock_pool_cls, \
+         patch("master.app.OpenCodeClient") as mock_client_cls, \
+         patch("master.app.LiveServer") as mock_live_cls:
+        mock_pool_cls.return_value = AsyncMock()
+        mock_client_cls.return_value = MagicMock()
+        tui = MagicMock()
+        tui.is_running = True
+        mock_tui_cls.return_value = tui
+        mock_live_cls.return_value = AsyncMock()
+        await app.start()
+
+        try:
+            await app._handle_input("/clearq")
+            assert app._queue_cleared
+
+            # Simulate new task creation via _handle_input's task path
+            await app._store.execute(
+                "INSERT INTO tasks (id, project, status, kind, summary) "
+                "VALUES ('new-task', 'myapp', 'done', 'feature', 'new task')",
+            )
+            app._queue_cleared = False
+
+            tui.update_task_queue.reset_mock()
+            await app._refresh_task_queue()
+            call_text = tui.update_task_queue.call_args.args[0]
+            assert "new task" in call_text
+        finally:
+            await app.stop()

@@ -49,6 +49,7 @@ class MasterApp:
         self._live_server: LiveServer | None = None
         self._planner_tasks: set[asyncio.Task] = set()
         self._background_tasks: list[asyncio.Task] = []
+        self._queue_cleared = False
 
     async def start(self) -> None:
         self._config.data_dir.mkdir(parents=True, exist_ok=True)
@@ -214,6 +215,7 @@ class MasterApp:
                 kind=TaskKind(route.kind) if isinstance(route.kind, str) else route.kind,
                 summary=route.summary,
             )
+            self._queue_cleared = False
             await self._store.execute(
                 "INSERT INTO tasks (id, project, status, kind, summary) VALUES (?, ?, ?, ?, ?)",
                 (task.id, task.project, task.status.value, task.kind.value, task.summary),
@@ -334,9 +336,10 @@ class MasterApp:
         if self._bus:
             for task_id in task_ids:
                 await self._bus.emit(EventType.TASK_CANCELLED, task_id=task_id)
+
+        self._queue_cleared = True
         if self._tui:
-            count = len(task_ids)
-            self._tui.add_event(None, f"cleared {count} task{'s' if count != 1 else ''}")
+            self._tui.update_task_queue("  (no tasks)")
 
     async def _reaper_loop(self) -> None:
         while True:
@@ -353,44 +356,55 @@ class MasterApp:
         while True:
             await asyncio.sleep(0.5)
             try:
-                if not self._store or not self._tui or not self._tui.is_running:
-                    continue
-                rows = await self._store.fetch_all(
-                    "SELECT t.id, t.project, t.status, t.summary, "
-                    "(SELECT COUNT(*) FROM workers w WHERE w.task_id = t.id "
-                    " AND w.status IN ('starting', 'running')) as active_workers "
-                    "FROM tasks t WHERE t.status NOT IN ('done', 'failed', 'cancelled') "
-                    "ORDER BY t.project, t.created_at",
-                )
-                if not rows:
-                    done_rows = await self._store.fetch_all(
-                        "SELECT id, project, status, summary FROM tasks "
-                        "ORDER BY updated_at DESC LIMIT 5",
-                    )
-                    if done_rows:
-                        lines = []
-                        for r in done_rows:
-                            icon = "✓" if r["status"] == "done" else "✗" if r["status"] in ("failed", "cancelled") else "·"
-                            lines.append(f"  {icon} {r['summary']}")
-                        self._tui.update_task_queue("\n".join(lines))
-                    else:
-                        self._tui.update_task_queue("  (no tasks)")
-                    continue
-                lines = []
-                current_project = None
-                for r in rows:
-                    if r["project"] != current_project:
-                        if current_project is not None:
-                            lines.append("")
-                        current_project = r["project"]
-                        lines.append(f"▸ {current_project}")
-                    workers = f" [{r['active_workers']}w]" if r["active_workers"] else ""
-                    lines.append(f"  {r['status']:<10} {r['summary']}{workers}")
-                self._tui.update_task_queue("\n".join(lines))
+                await self._refresh_task_queue()
             except asyncio.CancelledError:
                 raise
             except Exception:
                 logger.exception("queue refresh error")
+
+    async def _refresh_task_queue(self) -> None:
+        if not self._store or not self._tui or not self._tui.is_running:
+            return
+        rows = await self._store.fetch_all(
+            "SELECT t.id, t.project, t.status, t.summary, "
+            "(SELECT COUNT(*) FROM workers w WHERE w.task_id = t.id "
+            " AND w.status IN ('starting', 'running')) as active_workers "
+            "FROM tasks t WHERE t.status NOT IN ('done', 'failed', 'cancelled') "
+            "ORDER BY t.project, t.created_at",
+        )
+        if not rows:
+            if self._queue_cleared:
+                self._tui.update_task_queue("  (no tasks)")
+                return
+            done_rows = await self._store.fetch_all(
+                "SELECT id, project, status, summary FROM tasks "
+                "ORDER BY updated_at DESC LIMIT 5",
+            )
+            if done_rows:
+                lines = []
+                for r in done_rows:
+                    if r["status"] == "done":
+                        icon = "✓"
+                    elif r["status"] in ("failed", "cancelled"):
+                        icon = "✗"
+                    else:
+                        icon = "·"
+                    lines.append(f"  {icon} {r['summary']}")
+                self._tui.update_task_queue("\n".join(lines))
+            else:
+                self._tui.update_task_queue("  (no tasks)")
+            return
+        lines = []
+        current_project = None
+        for r in rows:
+            if r["project"] != current_project:
+                if current_project is not None:
+                    lines.append("")
+                current_project = r["project"]
+                lines.append(f"▸ {current_project}")
+            workers = f" [{r['active_workers']}w]" if r["active_workers"] else ""
+            lines.append(f"  {r['status']:<10} {r['summary']}{workers}")
+        self._tui.update_task_queue("\n".join(lines))
 
     async def _inbox_watcher_loop(self) -> None:
         inbox_dir = self._config.data_dir / "state" / "inbox"
