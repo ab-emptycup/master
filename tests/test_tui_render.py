@@ -1,0 +1,116 @@
+"""TUI rendering tests — verify layout, visibility, and interaction."""
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from master.ui.app import MasterTUI
+from master.ui.input_panel import InputPanel
+from master.ui.stream_panel import StreamPanel
+
+
+SCREEN_SIZE = (120, 30)
+
+
+@pytest.fixture
+def received():
+    return []
+
+
+@pytest.fixture
+def app(received):
+    async def on_input(text):
+        received.append(text)
+
+    return MasterTUI(on_input=on_input)
+
+
+async def test_all_panels_visible(app):
+    async with app.run_test(size=SCREEN_SIZE) as pilot:
+        stream = app.query_one("#stream", StreamPanel)
+        queue = app.query_one("#task-queues")
+        inp = app.query_one("#task-input", InputPanel)
+
+        assert stream.region.height > 0, "stream panel not visible"
+        assert queue.region.height > 0, "queue panel not visible"
+        assert inp.region.height > 0, "input panel not visible"
+
+
+async def test_input_panel_below_stream(app):
+    async with app.run_test(size=SCREEN_SIZE) as pilot:
+        stream = app.query_one("#stream", StreamPanel)
+        inp = app.query_one("#task-input", InputPanel)
+
+        assert inp.region.y > stream.region.y, "input should be below stream"
+
+
+async def test_input_panel_on_screen(app):
+    async with app.run_test(size=SCREEN_SIZE) as pilot:
+        inp = app.query_one("#task-input", InputPanel)
+        _, screen_h = SCREEN_SIZE
+        bottom = inp.region.y + inp.region.height
+
+        assert bottom <= screen_h, f"input panel bottom ({bottom}) exceeds screen ({screen_h})"
+
+
+async def test_two_column_layout(app):
+    async with app.run_test(size=SCREEN_SIZE) as pilot:
+        stream_pane = app.query_one("#stream-pane")
+        queue_pane = app.query_one("#queue-pane")
+
+        assert stream_pane.region.width > 0
+        assert queue_pane.region.width > 0
+        assert queue_pane.region.x > stream_pane.region.x, "queue should be right of stream"
+
+
+async def test_enter_submits_input(app, received):
+    async with app.run_test(size=SCREEN_SIZE) as pilot:
+        await pilot.press("h", "i")
+        await pilot.press("enter")
+
+        assert received == ["hi"]
+        inp = app.query_one("#task-input", InputPanel)
+        assert inp.text == "", "input should clear after submit"
+
+
+async def test_shift_enter_inserts_newline(app, received):
+    async with app.run_test(size=SCREEN_SIZE) as pilot:
+        await pilot.press("a")
+        await pilot.press("shift+enter")
+        await pilot.press("b")
+
+        inp = app.query_one("#task-input", InputPanel)
+        assert "\n" in inp.text
+        assert received == [], "shift+enter should not submit"
+
+
+async def test_add_event_shows_in_stream(app):
+    async with app.run_test(size=SCREEN_SIZE) as pilot:
+        app.add_event(None, "hello world")
+
+        stream = app.query_one("#stream", StreamPanel)
+        assert len(stream.lines) > 0
+
+
+async def test_clear_stream(app):
+    async with app.run_test(size=SCREEN_SIZE) as pilot:
+        app.add_event(None, "line 1")
+        app.add_event(None, "line 2")
+        app.clear_stream()
+
+        stream = app.query_one("#stream", StreamPanel)
+        assert len(stream.lines) == 0
+
+
+async def test_update_task_queue(app):
+    async with app.run_test(size=SCREEN_SIZE) as pilot:
+        app.update_task_queue("▸ myproject\n  queued  fix the thing")
+        queue = app.query_one("#task-queues")
+        assert len(queue.lines) > 0
+
+
+async def test_ctrl_q_exits(app):
+    async with app.run_test(size=SCREEN_SIZE) as pilot:
+        await pilot.press("ctrl+q")
+        # If we get here without hanging, ctrl+q worked

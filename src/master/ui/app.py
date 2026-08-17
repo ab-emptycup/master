@@ -6,7 +6,7 @@ from collections.abc import Awaitable, Callable
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
-from textual.widgets import Footer, RichLog, Static
+from textual.widgets import RichLog, Static
 
 from master.core.entities import Answer, CompoundCard
 from master.events.types import EventRecord
@@ -33,14 +33,14 @@ class MasterTUI(App):
         min-width: 40;
         background: $background;
         border-right: solid $primary-muted;
-        padding: 0 1 0 1;
+        padding: 0 1 1 1;
     }
 
     #queue-pane {
         width: 2fr;
         min-width: 34;
         background: $background;
-        padding: 0 1 0 1;
+        padding: 0 1 1 1;
     }
 
     .section-heading {
@@ -54,21 +54,16 @@ class MasterTUI(App):
     StreamPanel {
         height: 1fr;
         background: $background;
+        scrollbar-color: $primary-muted;
+        scrollbar-background: $background;
     }
 
     #task-queues {
         height: 1fr;
         background: $background;
         overflow-x: hidden;
-    }
-
-    InputPanel {
-        dock: bottom;
-    }
-
-    Footer {
-        background: $background;
-        color: $text-muted;
+        scrollbar-color: $primary-muted;
+        scrollbar-background: $background;
     }
     """
 
@@ -93,11 +88,13 @@ class MasterTUI(App):
                 yield Static("STREAM", classes="section-heading")
                 yield StreamPanel(id="stream")
                 yield InboxPanel(id="inbox")
+                yield InputPanel(
+                    id="task-input",
+                    placeholder="Give master a task...",
+                )
             with Vertical(id="queue-pane"):
                 yield Static("QUEUE", classes="section-heading")
                 yield RichLog(id="task-queues", wrap=True, highlight=False, markup=False)
-        yield InputPanel(id="task-input", placeholder="Give master a task...")
-        yield Footer()
 
     def on_mount(self) -> None:
         self.query_one("#task-input", InputPanel).focus()
