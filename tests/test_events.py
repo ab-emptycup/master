@@ -104,6 +104,26 @@ async def test_event_type_enum_has_all_spec_types() -> None:
         "hygiene_branch_cleaned", "hygiene_worktree_cleaned",
         "hygiene_events_pruned", "hygiene_completed_pruned",
         "hygiene_uncommitted_rescued", "hygiene_auto_action",
+        "brainstorm_started", "brainstorm_research_started",
+        "brainstorm_research_complete", "brainstorm_round_presented",
+        "brainstorm_round_answered", "brainstorm_design_presented",
+        "brainstorm_design_approved", "brainstorm_design_revised",
+        "brainstorm_spec_written", "brainstorm_spec_approved",
+        "brainstorm_completed", "brainstorm_cancelled",
     }
     actual = {e.value for e in EventType}
     assert actual == expected
+
+
+def test_brainstorm_event_types_exist() -> None:
+    from master.events.types import EventType
+    expected = {
+        "brainstorm_started", "brainstorm_research_started",
+        "brainstorm_research_complete", "brainstorm_round_presented",
+        "brainstorm_round_answered", "brainstorm_design_presented",
+        "brainstorm_design_approved", "brainstorm_design_revised",
+        "brainstorm_spec_written", "brainstorm_spec_approved",
+        "brainstorm_completed", "brainstorm_cancelled",
+    }
+    actual = {e.value for e in EventType}
+    assert expected.issubset(actual)
