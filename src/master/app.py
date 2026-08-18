@@ -98,12 +98,13 @@ class MasterApp:
             self._store, self._bus, self._pool, model=self._config.models.worker,
         )
         self._inbox = InboxManager(self._store, self._bus)
+        self._experiences = ExperienceRecorder(self._store, self._bus)
         self._brainstorm_pool = BrainstormPool(
             store=self._store, bus=self._bus, inbox=self._inbox,
             session_pool=self._pool, data_dir=self._config.data_dir,
+            experiences=self._experiences,
         )
 
-        self._experiences = ExperienceRecorder(self._store, self._bus)
         self._learnings = LearningExtractor(
             self._store, self._bus, self._inbox, self._experiences,
         )

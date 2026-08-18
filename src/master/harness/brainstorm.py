@@ -14,6 +14,7 @@ from master.db.store import Store
 from master.events.bus import EventBus
 from master.events.types import EventType
 from master.inbox.manager import InboxManager, _questions_to_json
+from master.intelligence.experiences import ExperienceCategory, ExperienceRecorder
 from master.sessions.pool import SessionPool
 
 logger = logging.getLogger(__name__)
@@ -37,6 +38,7 @@ class BrainstormRunner:
         pool: SessionPool,
         data_dir: Path,
         model: str | None = None,
+        experiences: ExperienceRecorder | None = None,
     ) -> None:
         self._session = session
         self._project = project
@@ -46,6 +48,7 @@ class BrainstormRunner:
         self._pool = pool
         self._data_dir = data_dir
         self._model = model
+        self._experiences = experiences
         self._opencode_session_id: str | None = None
         self._round_number = 0
 
@@ -169,7 +172,32 @@ class BrainstormRunner:
                 data={"session_id": self._session.session_id, "round": self._round_number},
             )
 
+            await self._record_choices(questions, answers)
+
             accumulated_answers.append(self._format_answers(questions, answers))
+
+    async def _record_choices(self, questions: list[Question], answers: list[Answer]) -> None:
+        if not self._experiences:
+            return
+        for a in answers:
+            q = questions[a.question_index] if a.question_index < len(questions) else None
+            if not q or a.selected_option is None or a.selected_option >= len(q.options):
+                continue
+            other = [opt for i, opt in enumerate(q.options) if i != a.selected_option]
+            content = (
+                f"Q: {q.text}\n"
+                f"Chose: {q.options[a.selected_option]}\n"
+                f"Over: {', '.join(other)}"
+            )
+            if a.clarification:
+                content += f"\nNote: {a.clarification}"
+            await self._experiences.record(
+                project=self._session.project,
+                role=Role.RESEARCHER.value,
+                category=ExperienceCategory.BRAINSTORM_CHOICE,
+                content=content,
+                source_task_id=self._session.session_id,
+            )
 
     def _format_answers(self, questions: list[Question], answers: list[Answer]) -> str:
         parts = []
@@ -250,12 +278,14 @@ class BrainstormPool:
         inbox: InboxManager,
         session_pool: SessionPool,
         data_dir: Path,
+        experiences: ExperienceRecorder | None = None,
     ) -> None:
         self._store = store
         self._bus = bus
         self._inbox = inbox
         self._session_pool = session_pool
         self._data_dir = data_dir
+        self._experiences = experiences
         self._sessions: dict[str, BrainstormSession] = {}
         self._tasks: dict[str, asyncio.Task] = {}
 
@@ -273,7 +303,7 @@ class BrainstormPool:
         runner = BrainstormRunner(
             session=session, project=project, inbox=self._inbox,
             store=self._store, bus=self._bus, pool=self._session_pool,
-            data_dir=self._data_dir, model=model,
+            data_dir=self._data_dir, model=model, experiences=self._experiences,
         )
         task = asyncio.create_task(
             runner.run(), name=f"brainstorm:{session.session_id}",

@@ -84,5 +84,8 @@ async def test_similar_finds_matching(recorder: ExperienceRecorder) -> None:
 
 @pytest.mark.asyncio
 async def test_experience_category_values() -> None:
-    expected = {"correction", "back_and_forth", "user_input", "review_finding", "worker_outcome"}
+    expected = {
+        "correction", "back_and_forth", "user_input", "review_finding",
+        "worker_outcome", "brainstorm_choice",
+    }
     assert {c.value for c in ExperienceCategory} == expected
