@@ -175,9 +175,13 @@ class Planner:
                     except Exception:
                         pass
                     if wt_has_commits:
+                        logger.warning(
+                            "preserving worktree %s for task %s with unmerged commits",
+                            self._worktree_path, task.id,
+                        )
                         await self._bus.emit(
                             EventType.TASK_FAILED, task_id=task.id,
-                            data={"reason": f"worktree preserved at {self._worktree_path} with unmerged commits"},
+                            data={"reason": "unmerged commits preserved — recover manually"},
                         )
                         return
                     try:

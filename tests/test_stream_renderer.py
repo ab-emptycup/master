@@ -10,7 +10,11 @@ def _event(
     worker_id: str | None = None,
     project: str | None = "myapp",
     data: dict | None = None,
+    task_title: str | None = None,
 ) -> EventRecord:
+    d = dict(data) if data else {}
+    if task_id and "task_title" not in d:
+        d["task_title"] = task_title or task_id
     return EventRecord(
         id=1,
         timestamp="2026-08-16T12:00:00.000",
@@ -18,7 +22,7 @@ def _event(
         task_id=task_id,
         worker_id=worker_id,
         project=project,
-        data=data or {},
+        data=d,
     )
 
 
@@ -96,7 +100,6 @@ def test_worker_started() -> None:
     line = r.render(e)
     assert line is not None
     assert "wire up login" in line
-    assert "w3" in line
 
 
 def test_worker_escalation_deviation() -> None:
@@ -183,7 +186,7 @@ def test_review_failed_reports_findings() -> None:
 def test_input_routed_labels_the_project() -> None:
     """The router puts the project on the record, not in data — the label must follow it."""
     r = StreamRenderer()
-    e = _event(EventType.INPUT_ROUTED, data={"summary": "add login", "method": "llm"})
+    e = _event(EventType.INPUT_ROUTED, task_id=None, data={"summary": "add login", "method": "llm"})
     line = r.render(e)
     assert line is not None
     assert "myapp" in line, f"expected project name in label, got: {line!r}"
@@ -197,20 +200,6 @@ def test_input_routed_without_project_falls_back() -> None:
     assert line is not None
     assert "?" not in line
 
-
-def test_colon_alignment() -> None:
-    r = StreamRenderer()
-    e1 = _event(EventType.TASK_COMPLETED, task_id="auth")
-    e2 = _event(EventType.TASK_COMPLETED, task_id="api-v2")
-    line1 = r.render(e1)
-    line2 = r.render(e2)
-    assert line1 is not None and line2 is not None
-    # Strip ANSI codes to find colon position
-    clean1 = _strip_ansi(line1)
-    clean2 = _strip_ansi(line2)
-    pos1 = clean1.index(":")
-    pos2 = clean2.index(":")
-    assert pos1 == pos2, f"Colons not aligned: {pos1} vs {pos2}"
 
 
 def test_color_codes_present() -> None:

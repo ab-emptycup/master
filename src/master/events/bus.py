@@ -25,6 +25,12 @@ class EventBus:
         data: dict[str, Any] | None = None,
     ) -> EventRecord:
         data = data or {}
+        if task_id and "task_title" not in data:
+            row = await self._store.fetch_one(
+                "SELECT summary FROM tasks WHERE id = ?", (task_id,),
+            )
+            if row and row["summary"]:
+                data["task_title"] = row["summary"]
         data_json = json.dumps(data)
         await self._store.db.execute(
             "INSERT INTO events (type, task_id, worker_id, project, data) "

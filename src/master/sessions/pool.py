@@ -139,6 +139,7 @@ class SessionPool:
                 logger.warning("LLM timeout on session %s (attempt %d/%d)", session_id, attempt + 1, max_retries)
                 await self._bus.emit(
                     EventType.SESSION_TIMEOUT,
+                    task_id=task_id,
                     data={"session_id": session_id, "attempt": attempt + 1, "max_retries": max_retries},
                 )
                 try:

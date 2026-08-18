@@ -139,11 +139,15 @@ async def test_harness_stream_capture(tmp_path):
     h = TestHarness(tmp_path)
     await h.setup(scenario)
     try:
+        await h.store.execute(
+            "INSERT INTO tasks (id, project, status, kind, summary) "
+            "VALUES ('t1', 'myapp', 'done', 'feature', 'add greeting')",
+        )
         await h.bus.emit(
             EventType.TASK_COMPLETED, project="myapp", task_id="t1",
             data={"summary": "done"},
         )
-        h.assert_stream("t1")
+        h.assert_stream("add greeting")
     finally:
         await h.teardown()
 

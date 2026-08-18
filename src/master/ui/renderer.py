@@ -11,8 +11,6 @@ _CYAN = "\033[36m"
 _YELLOW = "\033[33m"
 _WHITE = "\033[37m"
 
-# Fixed column width for task identifier alignment
-_TASK_COL = 14
 
 _HIDDEN = frozenset({
     EventType.SESSION_CREATED,
@@ -54,8 +52,8 @@ class StreamRenderer:
 
         icon, label, message = result
         color = self.color_for(event)
-        task_label = (label or event.task_id or "system").ljust(_TASK_COL)
-        return f"{color}{icon} {task_label}: {message}{_RESET}"
+        title = event.data.get("task_title") or label or event.project or "system"
+        return f"{color}{icon} {title}: {message}{_RESET}"
 
     def color_for(self, event: EventRecord) -> str:
         return _COLOR_MAP.get(event.type, _WHITE)
@@ -67,62 +65,49 @@ def _failure_reason(e: EventRecord, default: str) -> str:
 
 
 def _task_completed(e: EventRecord) -> tuple[str, str, str]:
-    return "✓", e.task_id or "", "done"
+    return "✓", "", "done"
 
 
 def _task_failed(e: EventRecord) -> tuple[str, str, str]:
     reason = _failure_reason(e, "unknown error")
-    return "✗", e.task_id or "", f"failed — {reason}"
+    return "✗", "", f"failed — {reason}"
 
 
 def _task_cancelled(e: EventRecord) -> tuple[str, str, str]:
-    return "✗", e.task_id or "", "cancelled"
+    return "✗", "", "cancelled"
 
 
 def _task_started(e: EventRecord) -> tuple[str, str, str]:
-    return "▸", e.task_id or "", "started"
+    return "▸", "", "started"
 
 
 def _merge_complete(e: EventRecord) -> tuple[str, str, str]:
     files = e.data.get("files", [])
     if len(files) <= 4:
         file_list = ", ".join(files)
-        return "✓", e.task_id or "", f"merged — {file_list}"
-    return "✓", e.task_id or "", f"merged — {len(files)} files"
+        return "✓", "", f"merged — {file_list}"
+    return "✓", "", f"merged — {len(files)} files"
 
 
 def _plan_created(e: EventRecord) -> tuple[str, str, str]:
     choices = e.data.get("choices", "plan ready")
-    return "▸", e.task_id or "", choices
+    return "▸", "", choices
 
 
 def _worker_started(e: EventRecord) -> tuple[str, str, str]:
-    worker = e.worker_id or ""
-    task = e.task_id or ""
-    label = f"{task}[{worker}]" if worker else task
-    return "▸", label, e.data.get("summary") or "started"
+    return "▸", "", e.data.get("summary") or "started"
 
 
 def _worker_escalation(e: EventRecord) -> tuple[str, str, str]:
-    worker = e.worker_id or ""
-    msg = e.data.get("message", "escalation")
-    task = e.task_id or ""
-    label = f"{task}[{worker}]" if worker else task
-    return "▸", label, msg
+    return "▸", "", e.data.get("message", "escalation")
 
 
 def _worker_complete(e: EventRecord) -> tuple[str, str, str]:
-    worker = e.worker_id or ""
-    task = e.task_id or ""
-    label = f"{task}[{worker}]" if worker else task
-    return "▸", label, "done"
+    return "▸", "", "done"
 
 
 def _worker_failed(e: EventRecord) -> tuple[str, str, str]:
-    worker = e.worker_id or ""
-    task = e.task_id or ""
-    label = f"{task}[{worker}]" if worker else task
-    return "▸", label, _failure_reason(e, "failed")
+    return "▸", "", _failure_reason(e, "failed")
 
 
 def _rebase_conflict(e: EventRecord) -> tuple[str, str, str]:
@@ -132,7 +117,7 @@ def _rebase_conflict(e: EventRecord) -> tuple[str, str, str]:
 def _questions_queued(e: EventRecord) -> tuple[str, str, str]:
     count = e.data.get("count", 1)
     word = "question" if count == 1 else "questions"
-    return "?", e.task_id or "", f"{count} {word} waiting"
+    return "?", "", f"{count} {word} waiting"
 
 
 def _input_routed(e: EventRecord) -> tuple[str, str, str]:
@@ -161,31 +146,31 @@ def _review_failed(e: EventRecord) -> tuple[str, str, str]:
         detail = f"{len(findings)} {word} — {findings[0]}"
     else:
         detail = _failure_reason(e, "review rejected")
-    return "▸", e.task_id or "", f"review failed — {detail}"
+    return "▸", "", f"review failed — {detail}"
 
 
 def _task_feedback(e: EventRecord) -> tuple[str, str, str]:
     msg = e.data.get("message", "feedback received")
-    return "▸", e.task_id or "", f"feedback — {msg}"
+    return "▸", "", f"feedback — {msg}"
 
 
 def _session_timeout(e: EventRecord) -> tuple[str, str, str]:
     attempt = e.data.get("attempt", "?")
     max_retries = e.data.get("max_retries", "?")
-    return "⚠", e.task_id or "system", f"LLM timeout (attempt {attempt}/{max_retries}, retrying)"
+    return "⚠", "", f"LLM timeout (attempt {attempt}/{max_retries}, retrying)"
 
 
 def _rework_requested(e: EventRecord) -> tuple[str, str, str]:
-    return "▸", e.task_id or "", "rework requested"
+    return "▸", "", "rework requested"
 
 
 def _learning_confirmed(e: EventRecord) -> tuple[str, str, str]:
     content = e.data.get("content", "learning confirmed")
-    return "▸", e.task_id or "system", content
+    return "▸", "", content
 
 
 def _learning_rejected(e: EventRecord) -> tuple[str, str, str]:
-    return "▸", e.task_id or "system", "learning rejected"
+    return "▸", "", "learning rejected"
 
 
 def _hygiene_session_reaped(e: EventRecord) -> tuple[str, str, str]:
