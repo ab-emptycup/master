@@ -35,8 +35,10 @@ logger = logging.getLogger(__name__)
 
 
 def _format_tokens(n: int) -> str:
-    if n < 1000:
+    if n <= 0:
         return ""
+    if n < 1000:
+        return f" {n}"
     if n < 1_000_000:
         return f" {n / 1000:.1f}K"
     return f" {n / 1_000_000:.1f}M"
