@@ -7,6 +7,7 @@ class Role(StrEnum):
     MASTER = "master"
     PLANNER = "planner"
     WORKER = "worker"
+    RESEARCHER = "researcher"
 
 
 class TaskStatus(StrEnum):
@@ -46,6 +47,7 @@ class RouteAction(StrEnum):
     ANSWER = "answer"
     CLARIFY = "clarify"
     FEEDBACK = "feedback"
+    BRAINSTORM = "brainstorm"
 
 
 class TaskKind(StrEnum):
@@ -71,4 +73,23 @@ VALID_TASK_TRANSITIONS: dict[TaskStatus, set[TaskStatus]] = {
     TaskStatus.DONE: set(),
     TaskStatus.FAILED: {TaskStatus.QUEUED},
     TaskStatus.CANCELLED: set(),
+}
+
+
+class BrainstormStatus(StrEnum):
+    RESEARCHING = "researching"
+    WAITING = "waiting"
+    DRAFTING = "drafting"
+    REVIEW = "review"
+    DONE = "done"
+    CANCELLED = "cancelled"
+
+
+VALID_BRAINSTORM_TRANSITIONS: dict[BrainstormStatus, set[BrainstormStatus]] = {
+    BrainstormStatus.RESEARCHING: {BrainstormStatus.WAITING, BrainstormStatus.CANCELLED},
+    BrainstormStatus.WAITING: {BrainstormStatus.RESEARCHING, BrainstormStatus.DRAFTING, BrainstormStatus.CANCELLED},
+    BrainstormStatus.DRAFTING: {BrainstormStatus.REVIEW, BrainstormStatus.CANCELLED},
+    BrainstormStatus.REVIEW: {BrainstormStatus.DRAFTING, BrainstormStatus.DONE, BrainstormStatus.CANCELLED},
+    BrainstormStatus.DONE: set(),
+    BrainstormStatus.CANCELLED: set(),
 }

@@ -4,7 +4,7 @@ import pytest
 
 from master.core.enums import (
     Role, TaskStatus, WorkerStatus, SessionStatus, InboxStatus,
-    TaskKind, EscalationType, VALID_TASK_TRANSITIONS,
+    TaskKind, EscalationType, VALID_TASK_TRANSITIONS, RouteAction,
 )
 from master.core.entities import (
     Task, Worker, Session, Question, Answer, CompoundCard,
@@ -13,8 +13,8 @@ from master.core.entities import (
 )
 
 
-def test_role_enum_has_three_values() -> None:
-    assert set(Role) == {Role.MASTER, Role.PLANNER, Role.WORKER}
+def test_role_enum_has_four_values() -> None:
+    assert set(Role) == {Role.MASTER, Role.PLANNER, Role.WORKER, Role.RESEARCHER}
 
 
 def test_task_status_values() -> None:
@@ -92,3 +92,90 @@ def test_worker_brief_has_required_fields() -> None:
         files=("auth.py",), depends_on=(),
     )
     assert brief.summary == "implement auth"
+
+
+def test_brainstorm_status_values() -> None:
+    from master.core.enums import BrainstormStatus
+    expected = {"researching", "waiting", "drafting", "review", "done", "cancelled"}
+    assert {s.value for s in BrainstormStatus} == expected
+
+
+def test_brainstorm_transitions_cover_all_statuses() -> None:
+    from master.core.enums import BrainstormStatus, VALID_BRAINSTORM_TRANSITIONS
+    assert set(VALID_BRAINSTORM_TRANSITIONS.keys()) == set(BrainstormStatus)
+
+
+def test_brainstorm_terminal_statuses() -> None:
+    from master.core.enums import BrainstormStatus, VALID_BRAINSTORM_TRANSITIONS
+    assert VALID_BRAINSTORM_TRANSITIONS[BrainstormStatus.DONE] == set()
+    assert VALID_BRAINSTORM_TRANSITIONS[BrainstormStatus.CANCELLED] == set()
+
+
+def test_brainstorm_researching_can_go_to_waiting() -> None:
+    from master.core.enums import BrainstormStatus, VALID_BRAINSTORM_TRANSITIONS
+    assert BrainstormStatus.WAITING in VALID_BRAINSTORM_TRANSITIONS[BrainstormStatus.RESEARCHING]
+
+
+def test_route_action_has_brainstorm() -> None:
+    assert RouteAction.BRAINSTORM == "brainstorm"
+
+
+def test_role_has_researcher() -> None:
+    assert Role.RESEARCHER == "researcher"
+
+
+def test_brainstorm_session_is_frozen() -> None:
+    from master.core.entities import BrainstormSession
+    from master.core.enums import BrainstormStatus
+    s = BrainstormSession(
+        session_id="bs-1", project="myapp", topic="caching",
+        status=BrainstormStatus.RESEARCHING,
+    )
+    with pytest.raises(AttributeError):
+        s.status = BrainstormStatus.WAITING
+
+
+def test_brainstorm_round_defaults() -> None:
+    from master.core.entities import BrainstormRound
+    r = BrainstormRound(
+        round_id="r-1", session_id="bs-1", round_number=1,
+        context="found 3 patterns", questions=(),
+    )
+    assert r.answers == ()
+    assert r.answered_at is None
+
+
+def test_question_descriptions_default_empty() -> None:
+    q = Question(text="Q?", options=("a", "b"), recommended=0)
+    assert q.descriptions == ()
+
+
+def test_question_descriptions_set() -> None:
+    q = Question(
+        text="Q?", options=("a", "b"),
+        descriptions=("desc a", "desc b"), recommended=0,
+    )
+    assert q.descriptions == ("desc a", "desc b")
+
+
+def test_compound_card_context_default_empty() -> None:
+    card = CompoundCard(
+        id="c1", task_id="t1",
+        questions=(Question(text="Q?", options=("a",), recommended=0),),
+    )
+    assert card.context == ""
+    assert card.source_type == "task"
+    assert card.session_id is None
+
+
+def test_review_card_is_frozen() -> None:
+    from master.core.entities import ReviewCard
+    from master.core.enums import InboxStatus
+    card = ReviewCard(
+        id="rc-1", session_id="bs-1",
+        section_title="Data Flow", content="Cache entries are...",
+    )
+    assert card.status == InboxStatus.PENDING
+    assert card.feedback == ""
+    with pytest.raises(AttributeError):
+        card.content = "changed"
