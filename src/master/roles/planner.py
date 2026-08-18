@@ -81,36 +81,33 @@ class Planner:
                 await self._set_status(task.id, TaskStatus.DONE)
                 return TaskResult(task_id=task.id, success=True, summary=reason)
 
+            # Create worktree for all code paths
+            wt_path = await self._worktrees.create(
+                self._project.path, task.id,
+            )
+            self._worktree_path = wt_path
+            await self._store.execute(
+                "UPDATE tasks SET worktree_path = ? WHERE id = ?",
+                (str(wt_path), task.id),
+            )
+
             if plan.get("self_execute"):
-                # Planner handles trivial changes directly
-                result = await self._self_execute(task, plan)
+                result = await self._self_execute(task, plan, wt_path)
                 await self._set_status(task.id, TaskStatus.REVIEWING)
                 await self._bus.emit(
                     EventType.PLANNER_SELF_EXECUTED, task_id=task.id,
                     data={"summary": result.summary, "files": result.files_changed},
                 )
             else:
-                # Phase 2: Design (questions if needed)
                 if plan.get("questions"):
                     await self._gather_input(task, plan["questions"])
 
-                # Phase 3: Plan + Phase 4: Execute
                 await self._set_status(task.id, TaskStatus.RUNNING)
                 briefs = plan.get("briefs", [])
 
                 await self._bus.emit(
                     EventType.PLAN_CREATED, task_id=task.id,
                     data={"briefs": len(briefs), "choices": plan.get("choices", [])},
-                )
-
-                # Create worktree
-                wt_path = await self._worktrees.create(
-                    self._project.path, task.id,
-                )
-                self._worktree_path = wt_path
-                await self._store.execute(
-                    "UPDATE tasks SET worktree_path = ? WHERE id = ?",
-                    (str(wt_path), task.id),
                 )
 
                 results = await self._execute_workers(task, briefs, wt_path)
@@ -223,29 +220,22 @@ class Planner:
         except json.JSONDecodeError:
             return {"self_execute": False, "briefs": [{"summary": task.summary, "files": []}]}
 
-    async def _self_execute(self, task: Task, plan: dict) -> TaskResult:
+    async def _self_execute(self, task: Task, plan: dict, wt_path: Path) -> TaskResult:
+        session = await self._pool.acquire(
+            Role.PLANNER, task_id=task.id, cwd=wt_path, model=self._model,
+        )
+        self._worker_session_ids.append(session.id)
         prompt = (
             f"Self-execute this trivial change:\n{task.summary}\n"
-            f"Commit all changes with a clear commit message before returning.\n"
+            f"Run tests and lint when done.\n"
+            f"Stage all changes with git add -A and commit with a clear message.\n"
             f"Return JSON: {{\"summary\": str, \"files\": [str]}}"
         )
-        response = await self._pool.send(self._session_id, prompt)
+        response = await self._pool.send(session.id, prompt)
         try:
             data = json.loads(response)
         except json.JSONDecodeError:
             data = {"summary": response, "files": []}
-        # Safety net: commit any uncommitted changes
-        try:
-            from master.worktree.manager import run_git
-            status = await run_git("status", "--porcelain", cwd=self._project.path)
-            if status.strip():
-                await run_git("add", "-A", cwd=self._project.path)
-                await run_git(
-                    "commit", "-m", f"chore: {task.summary}",
-                    cwd=self._project.path,
-                )
-        except (RuntimeError, OSError):
-            pass
         return TaskResult(
             task_id=task.id, success=True,
             summary=data.get("summary", ""),

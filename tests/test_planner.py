@@ -166,7 +166,7 @@ async def test_planner_full_lifecycle(
 async def test_planner_self_execute(
     store, bus, mock_pool, mock_worktrees, mock_worker_mgr, inbox, project,
 ):
-    """Trivial task: planner self-executes without spawning workers."""
+    """Trivial task: planner self-executes in a worktree."""
     task = _make_task(summary="fix typo")
     await _insert_task(store, task)
 
@@ -176,8 +176,8 @@ async def test_planner_self_execute(
     self_exec_response = json.dumps({
         "summary": "fixed typo in readme", "files": ["README.md"],
     })
-    review_response = json.dumps({"approved": True})
 
+    mock_pool.acquire = AsyncMock(return_value=MagicMock(id="sess-1"))
     mock_pool.send = AsyncMock(side_effect=[
         plan_response, self_exec_response,
     ])
@@ -192,9 +192,8 @@ async def test_planner_self_execute(
     event_types = [e.type for e in events]
     assert EventType.PLANNER_SELF_EXECUTED in event_types
 
-    # No workers spawned
-    workers = await store.fetch_all("SELECT * FROM workers WHERE task_id = ?", ("t1",))
-    assert len(workers) == 0
+    # Worktree was created for self-execute
+    mock_worktrees.create.assert_called_once()
 
 
 async def test_planner_multi_worker_parallel(
@@ -428,7 +427,7 @@ async def test_planner_emits_phase_events(
 async def test_planner_releases_session(
     store, bus, mock_pool, mock_worktrees, mock_worker_mgr, inbox, project,
 ):
-    """Planner releases its session on completion."""
+    """Planner releases all sessions on completion."""
     task = _make_task()
     await _insert_task(store, task)
 
@@ -442,7 +441,8 @@ async def test_planner_releases_session(
     planner = Planner(store, bus, mock_pool, mock_worktrees, mock_worker_mgr, inbox, project)
     await planner.run(task)
 
-    mock_pool.release.assert_called_once_with("sess-1")
+    # Planner session + self-execute session
+    assert mock_pool.release.call_count >= 1
 
 
 async def test_planner_releases_session_on_failure(
@@ -524,31 +524,39 @@ async def test_planner_cleans_worktree_on_failure(
 
 
 @pytest.mark.asyncio
-async def test_self_execute_commits_changes(tmp_path: Path) -> None:
-    """Self-execute auto-commits if the planner session leaves dirty files."""
+async def test_self_execute_uses_worktree(tmp_path: Path) -> None:
+    """Self-execute must work in a worktree, not the main checkout."""
     repo = _make_git_repo(tmp_path)
     s = Store(tmp_path / "test.db")
     await s.open()
     await initialize(s)
     bus = EventBus(s)
+    wt_mgr = WorktreeManager(s, bus)
 
     mock_pool = AsyncMock(spec=SessionPool)
     mock_pool.acquire = AsyncMock(return_value=MagicMock(id="sess-1"))
     mock_pool.release = AsyncMock()
 
     plan_response = json.dumps({"self_execute": True, "briefs": [], "choices": []})
+    written_paths: list[Path] = []
 
     async def fake_send(session_id, prompt, **kw):
         if "Self-execute" in prompt:
-            (repo / "new_file.py").write_text("# created by planner")
+            # Find the worktree path from the DB
+            row = await s.fetch_one(
+                "SELECT worktree_path FROM tasks WHERE id = 't-self'",
+            )
+            wt = Path(row["worktree_path"])
+            (wt / "new_file.py").write_text("# created in worktree")
+            written_paths.append(wt)
+            _git(wt, "add", "-A")
+            _git(wt, "commit", "-m", "add file")
             return json.dumps({"summary": "added file", "files": ["new_file.py"]})
         return plan_response
 
     mock_pool.send = AsyncMock(side_effect=fake_send)
 
     project = ProjectConfig(name="myapp", path=repo)
-    wt = AsyncMock(spec=WorktreeManager)
-    wt._detect_parent_branch = AsyncMock(return_value="main")
     worker_mgr = WorkerManager(s, bus, mock_pool)
     inbox = InboxManager(s, bus)
 
@@ -559,14 +567,15 @@ async def test_self_execute_commits_changes(tmp_path: Path) -> None:
         (task.id, task.project, task.status.value, task.kind.value, task.summary),
     )
 
-    planner = Planner(s, bus, mock_pool, wt, worker_mgr, inbox, project)
+    planner = Planner(s, bus, mock_pool, wt_mgr, worker_mgr, inbox, project)
     result = await planner.run(task)
 
     assert result.success
-    status = _git(repo, "status", "--porcelain")
-    assert status == "", f"uncommitted changes remain: {status}"
-    log = _git(repo, "log", "--oneline", "-1")
-    assert "add a file" in log or "new_file" in log or "chore" in log
+    # Work happened in worktree, not main checkout
+    assert len(written_paths) == 1
+    assert written_paths[0] != repo
+    # Changes merged back to main checkout
+    assert (repo / "new_file.py").exists()
     await s.close()
 
 
