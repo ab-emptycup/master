@@ -491,8 +491,11 @@ class MasterApp:
                     label = f"  {icon} {summary}{tokens}"
                 else:
                     workers = f" [{row['active_workers']}w]" if row["active_workers"] else ""
-                    label = f"  {summary}{workers}{tokens}"
-                lines.append(Text(label, style=_TASK_STATUS_STYLES.get(status, "dim"), no_wrap=True))
+                    label = f"  ☐ {summary}{workers}{tokens}"
+                line = Text(label, style=_TASK_STATUS_STYLES.get(status, "dim"), no_wrap=True)
+                if tokens:
+                    line.stylize("grey50", len(label) - len(tokens))
+                lines.append(line)
         self._tui.update_task_queue(Text("\n").join(lines))
 
     async def _inbox_watcher_loop(self) -> None:

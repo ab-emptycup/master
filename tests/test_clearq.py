@@ -56,6 +56,7 @@ async def test_queue_rows_are_colored_by_status_without_status_words(tmp_path: P
             assert isinstance(rendered, Text)
             for status, (expected_style, summary) in statuses.items():
                 assert f"  {status} " not in rendered.plain
+                assert f"  ☐ {summary}" in rendered.plain
                 summary_offset = rendered.plain.index(summary)
                 assert any(
                     span.start <= summary_offset < span.end and span.style == expected_style
@@ -112,6 +113,49 @@ async def test_completed_queue_rows_are_colored_by_status(tmp_path: Path) -> Non
                     span.start <= summary_offset < span.end and span.style == expected_style
                     for span in rendered.spans
                 )
+        finally:
+            await app.stop()
+
+
+@pytest.mark.asyncio
+async def test_queue_token_counts_are_dark_grey(tmp_path: Path) -> None:
+    project_path = tmp_path / "myapp"
+    project_path.mkdir()
+    app = MasterApp(MasterConfig(
+        root=tmp_path,
+        data_dir=tmp_path / "data",
+        projects=(ProjectConfig(name="myapp", path=project_path),),
+        voice=VoiceConfig(enabled=False),
+        models=ModelConfig(),
+    ))
+
+    with patch("master.app.MasterTUI") as mock_tui_cls, \
+         patch("master.app.SessionPool") as mock_pool_cls, \
+         patch("master.app.OpenCodeClient") as mock_client_cls, \
+         patch("master.app.LiveServer") as mock_live_cls:
+        mock_pool_cls.return_value = AsyncMock()
+        mock_client_cls.return_value = MagicMock()
+        tui = MagicMock()
+        tui.is_running = True
+        mock_tui_cls.return_value = tui
+        mock_live_cls.return_value = AsyncMock()
+        await app.start()
+
+        try:
+            await app._store.execute(
+                "INSERT INTO tasks "
+                "(id, project, status, kind, summary, output_tokens) "
+                "VALUES ('done-task', 'myapp', 'done', 'feature', 'finished task', 23300)"
+            )
+
+            await app._refresh_task_queue()
+
+            rendered = tui.update_task_queue.call_args.args[0]
+            token_offset = rendered.plain.index("[23.3K]")
+            assert any(
+                span.start <= token_offset < span.end and span.style == "grey50"
+                for span in rendered.spans
+            )
         finally:
             await app.stop()
 
