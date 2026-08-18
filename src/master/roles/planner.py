@@ -354,6 +354,18 @@ class Planner:
         )
         if row and row["worktree_path"]:
             wt_path = Path(row["worktree_path"])
+            # Commit any uncommitted changes the worker left behind
+            from master.worktree.manager import run_git
+            try:
+                status = await run_git("status", "--porcelain", cwd=wt_path)
+                if status.strip():
+                    await run_git("add", "-A", cwd=wt_path)
+                    await run_git(
+                        "commit", "-m", f"chore: auto-commit for task {task.id}",
+                        cwd=wt_path,
+                    )
+            except (RuntimeError, OSError):
+                pass
             parent = await self._worktrees._detect_parent_branch(self._project.path)
             rebase_result = await self._worktrees.rebase(wt_path, task.id, onto=parent)
             if not rebase_result.success:

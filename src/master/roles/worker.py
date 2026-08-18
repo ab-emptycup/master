@@ -72,6 +72,7 @@ class WorkerManager:
             prompt = (
                 f"Task: {worker.brief_summary}\n"
                 f"Execute this task. Run tests and lint when done.\n"
+                f"Commit all changes with a clear commit message before returning.\n"
                 f"Return JSON: {{\"status\": \"done\"|\"escalation\", "
                 f"\"summary\": \"<what you did>\", \"files\": [\"<changed files>\"], "
                 f"\"deviations\": [\"<unexpected changes>\"], "
