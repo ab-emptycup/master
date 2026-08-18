@@ -102,7 +102,7 @@ class MasterTUI(App):
                 )
             with Vertical(id="queue-pane"):
                 yield Static("QUEUE — All", id="queue-heading", classes="section-heading")
-                yield RichLog(id="task-queues", wrap=True, highlight=False, markup=False)
+                yield RichLog(id="task-queues", wrap=False, highlight=False, markup=False)
 
     def on_mount(self) -> None:
         self.query_one("#task-input", InputPanel).focus()

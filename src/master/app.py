@@ -485,13 +485,14 @@ class MasterApp:
             for row in grouped_rows[project]:
                 status = row["status"]
                 tokens = _format_tokens(row.get("output_tokens", 0))
+                summary = row["summary"]
                 if status in ("done", "failed", "cancelled"):
                     icon = "✓" if status == "done" else "✗"
-                    label = f"  {icon} {row['summary']}{tokens}"
+                    label = f"  {icon} {summary}{tokens}"
                 else:
                     workers = f" [{row['active_workers']}w]" if row["active_workers"] else ""
-                    label = f"  {row['summary']}{workers}{tokens}"
-                lines.append(Text(label, style=_TASK_STATUS_STYLES.get(status, "dim")))
+                    label = f"  {summary}{workers}{tokens}"
+                lines.append(Text(label, style=_TASK_STATUS_STYLES.get(status, "dim"), no_wrap=True))
         self._tui.update_task_queue(Text("\n").join(lines))
 
     async def _inbox_watcher_loop(self) -> None:
