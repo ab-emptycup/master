@@ -43,7 +43,7 @@ class Task:
     updated_at: str = field(default_factory=_now)
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "summary", self.summary[:40])
+        object.__setattr__(self, "summary", self.summary.strip())
 
 
 @dataclass(frozen=True, slots=True)

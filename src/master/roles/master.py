@@ -11,6 +11,7 @@ from master.db.store import Store
 from master.events.bus import EventBus
 from master.events.types import EventType
 from master.sessions.pool import SessionPool
+from master.ui.renderer import StreamRenderer
 
 
 class MasterRouter:
@@ -29,6 +30,7 @@ class MasterRouter:
         self._projects = projects
         self._batch_window = batch_window
         self._model = model
+        self._renderer = StreamRenderer()
         self._batch_queue: asyncio.Queue[str] = asyncio.Queue()
         self._batching = False
         self._batch_task: asyncio.Task | None = None
@@ -151,21 +153,26 @@ class MasterRouter:
             tasks = await self._store.fetch_all(
                 "SELECT id, project, status, summary FROM tasks ORDER BY created_at DESC LIMIT 20"
             )
-            events = await self._store.fetch_all(
-                "SELECT type, project, data FROM events ORDER BY id DESC LIMIT 50"
-            )
+
+            recent_events = await self._bus.query(limit=30)
+            stream_lines = []
+            for event in reversed(recent_events):
+                rendered = self._renderer.render(event)
+                if rendered:
+                    stream_lines.append(rendered)
+            stream_context = "\n".join(stream_lines) if stream_lines else "(no recent activity)"
 
             context = (
                 f"Projects: {project_names}\n"
-                f"Active tasks: {json.dumps([dict(t) for t in tasks])}\n"
-                f"Recent events: {json.dumps([dict(e) for e in events])}\n"
+                f"Active tasks: {json.dumps([dict(t) for t in tasks])}\n\n"
+                f"Recent activity stream:\n{stream_context}\n\n"
                 f"Input: {text}\n\n"
                 "Classify this input. Return JSON:\n"
                 "{\"items\": [<item>, ...]}\n\n"
                 "Each item is one of:\n"
                 "- Task: {\"action\": \"task\", \"project\": \"<name>\","
                 " \"kind\": \"<feature|bug|investigation|chore>\","
-                " \"summary\": \"<concise title>\"}\n"
+                " \"summary\": \"<meaningful, complete title under 40 chars>\"}\n"
                 "- Feedback: {\"action\": \"feedback\","
                 " \"task_id\": \"<id of active task>\","
                 " \"message\": \"<correction or additional context>\"}\n"
@@ -180,6 +187,7 @@ class MasterRouter:
                 "If a task's target project is unclear, return a clarify item"
                 " for it. Other clear tasks can still be returned as task items.\n"
                 "For status questions or conversation, return a single answer item.\n"
+                "Task summaries must be complete and meaningful — never truncate mid-phrase.\n"
             )
             response = await self._pool.send(session.id, context)
             try:
