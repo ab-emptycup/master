@@ -56,6 +56,8 @@ class StreamRenderer:
         return f"{color}{icon} {title}: {message}{_RESET}"
 
     def color_for(self, event: EventRecord) -> str:
+        if event.type == EventType.TASK_COMPLETED and event.data.get("already_done"):
+            return _YELLOW
         return _COLOR_MAP.get(event.type, _WHITE)
 
 
