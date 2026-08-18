@@ -65,6 +65,9 @@ def _failure_reason(e: EventRecord, default: str) -> str:
 
 
 def _task_completed(e: EventRecord) -> tuple[str, str, str]:
+    if e.data.get("already_done"):
+        reason = e.data.get("reason", "already implemented")
+        return "⚠", "", f"already done — {reason}"
     return "✓", "", "done"
 
 
