@@ -93,7 +93,7 @@ async def test_completed_queue_rows_are_colored_by_status(tmp_path: Path) -> Non
         try:
             statuses = {
                 "done": ("green", "finished task"),
-                "failed": ("red", "broken task"),
+                "failed": ("grey50", "broken task"),
                 "cancelled": ("red", "stopped task"),
             }
             for status, (_, summary) in statuses.items():

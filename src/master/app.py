@@ -51,7 +51,7 @@ _TASK_STATUS_STYLES = {
     "reviewing": "yellow",
     "integrating": "bold cyan",
     "done": "green",
-    "failed": "red",
+    "failed": "grey50",
     "cancelled": "red",
 }
 
