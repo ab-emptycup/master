@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import subprocess
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -18,6 +19,26 @@ from master.roles.planner import Planner, ProjectConfig, TaskResult
 from master.roles.worker import WorkerManager, WorkerResult
 from master.sessions.pool import SessionPool
 from master.worktree.manager import WorktreeManager
+
+
+def _git(repo: Path, *args: str) -> str:
+    result = subprocess.run(
+        ["git", *args], cwd=repo,
+        capture_output=True, text=True, check=True,
+    )
+    return result.stdout.strip()
+
+
+def _make_git_repo(tmp_path: Path, name: str = "project") -> Path:
+    repo = tmp_path / name
+    repo.mkdir()
+    _git(repo, "init")
+    _git(repo, "config", "user.email", "test@test.com")
+    _git(repo, "config", "user.name", "Test")
+    (repo / "README.md").write_text("# Test")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "initial")
+    return repo
 
 
 @pytest.fixture
@@ -474,3 +495,121 @@ async def test_planner_cleans_worktree_on_failure(
 
     assert not result.success
     mock_worktrees.cleanup.assert_called()
+
+
+# --- Commit safety tests (real git repos) ---
+
+
+@pytest.mark.asyncio
+async def test_self_execute_commits_changes(tmp_path: Path) -> None:
+    """Self-execute auto-commits if the planner session leaves dirty files."""
+    repo = _make_git_repo(tmp_path)
+    s = Store(tmp_path / "test.db")
+    await s.open()
+    await initialize(s)
+    bus = EventBus(s)
+
+    mock_pool = AsyncMock(spec=SessionPool)
+    mock_pool.acquire = AsyncMock(return_value=MagicMock(id="sess-1"))
+    mock_pool.release = AsyncMock()
+
+    plan_response = json.dumps({"self_execute": True, "briefs": [], "choices": []})
+
+    async def fake_send(session_id, prompt, **kw):
+        if "Self-execute" in prompt:
+            (repo / "new_file.py").write_text("# created by planner")
+            return json.dumps({"summary": "added file", "files": ["new_file.py"]})
+        return plan_response
+
+    mock_pool.send = AsyncMock(side_effect=fake_send)
+
+    project = ProjectConfig(name="myapp", path=repo)
+    wt = AsyncMock(spec=WorktreeManager)
+    wt._detect_parent_branch = AsyncMock(return_value="main")
+    worker_mgr = WorkerManager(s, bus, mock_pool)
+    inbox = InboxManager(s, bus)
+
+    task = Task(id="t-self", project="myapp", status=TaskStatus.QUEUED,
+                kind=TaskKind.FEATURE, summary="add a file")
+    await s.execute(
+        "INSERT INTO tasks (id, project, status, kind, summary) VALUES (?, ?, ?, ?, ?)",
+        (task.id, task.project, task.status.value, task.kind.value, task.summary),
+    )
+
+    planner = Planner(s, bus, mock_pool, wt, worker_mgr, inbox, project)
+    result = await planner.run(task)
+
+    assert result.success
+    status = _git(repo, "status", "--porcelain")
+    assert status == "", f"uncommitted changes remain: {status}"
+    log = _git(repo, "log", "--oneline", "-1")
+    assert "add a file" in log or "new_file" in log or "chore" in log
+    await s.close()
+
+
+@pytest.mark.asyncio
+async def test_worker_prompt_includes_commit_instruction() -> None:
+    """Worker prompt must tell the session to commit changes."""
+    s = MagicMock(spec=Store)
+    s.execute = AsyncMock()
+    s.fetch_one = AsyncMock(return_value=None)
+    bus = AsyncMock(spec=EventBus)
+    bus.emit = AsyncMock()
+
+    pool = AsyncMock(spec=SessionPool)
+    pool.acquire = AsyncMock(return_value=MagicMock(id="sess-w"))
+    pool.send = AsyncMock(return_value=json.dumps({
+        "status": "done", "summary": "ok", "files": []
+    }))
+    pool.release = AsyncMock()
+
+    from master.core.entities import Worker, WorkerBrief
+    from master.roles.worker import WorkerManager
+
+    mgr = WorkerManager(s, bus, pool)
+    worker = Worker(id="w1", task_id="t1", status=WorkerStatus.STARTING,
+                    brief_summary="add tests")
+    await mgr.run(worker)
+
+    prompt = pool.send.call_args.args[1]
+    assert "commit" in prompt.lower(), f"prompt missing commit instruction: {prompt}"
+
+
+@pytest.mark.asyncio
+async def test_integrate_auto_commits_dirty_worktree(tmp_path: Path) -> None:
+    """Integration auto-commits uncommitted changes left by a worker."""
+    repo = _make_git_repo(tmp_path)
+    s = Store(tmp_path / "test.db")
+    await s.open()
+    await initialize(s)
+    bus = EventBus(s)
+
+    wt_mgr = WorktreeManager(s, bus)
+    wt_path = await wt_mgr.create(repo, "t-dirty")
+
+    # Worker leaves uncommitted changes
+    (wt_path / "dirty.py").write_text("# uncommitted work")
+
+    await s.execute(
+        "INSERT INTO tasks (id, project, status, kind, summary, worktree_path) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        ("t-dirty", "myapp", "integrating", "feature", "dirty test", str(wt_path)),
+    )
+
+    mock_pool = AsyncMock(spec=SessionPool)
+    mock_pool.release = AsyncMock()
+    worker_mgr = WorkerManager(s, bus, mock_pool)
+    inbox = InboxManager(s, bus)
+    project = ProjectConfig(name="myapp", path=repo)
+
+    planner = Planner(s, bus, mock_pool, wt_mgr, worker_mgr, inbox, project)
+    await planner._integrate(Task(
+        id="t-dirty", project="myapp", status=TaskStatus.INTEGRATING,
+        kind=TaskKind.FEATURE, summary="dirty test",
+    ))
+
+    # The dirty file should be committed and merged into repo
+    assert (repo / "dirty.py").exists(), "dirty.py should be merged into project"
+    status = _git(repo, "status", "--porcelain")
+    assert status == "", f"uncommitted changes remain: {status}"
+    await s.close()

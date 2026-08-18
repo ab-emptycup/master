@@ -6,12 +6,12 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from master.core.enums import Role, SessionStatus
-from master.db.store import Store
 from master.db.schema import initialize
+from master.db.store import Store
 from master.events.bus import EventBus
 from master.events.types import EventType
-from master.sessions.pool import SessionPool
 from master.sessions.client import OpenCodeClient
+from master.sessions.pool import DEFAULT_LLM_TIMEOUT, SessionPool
 
 
 @pytest.fixture
@@ -43,6 +43,10 @@ def mock_client() -> OpenCodeClient:
 @pytest.fixture
 def pool(store: Store, bus: EventBus, mock_client: OpenCodeClient) -> SessionPool:
     return SessionPool(store, bus, mock_client, warmup_count=2)
+
+
+def test_default_llm_timeout_is_60_seconds() -> None:
+    assert DEFAULT_LLM_TIMEOUT == 60.0
 
 
 @pytest.mark.asyncio

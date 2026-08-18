@@ -215,6 +215,7 @@ class Planner:
     async def _self_execute(self, task: Task, plan: dict) -> TaskResult:
         prompt = (
             f"Self-execute this trivial change:\n{task.summary}\n"
+            f"Commit all changes with a clear commit message before returning.\n"
             f"Return JSON: {{\"summary\": str, \"files\": [str]}}"
         )
         response = await self._pool.send(self._session_id, prompt)
@@ -222,6 +223,18 @@ class Planner:
             data = json.loads(response)
         except json.JSONDecodeError:
             data = {"summary": response, "files": []}
+        # Safety net: commit any uncommitted changes
+        try:
+            from master.worktree.manager import run_git
+            status = await run_git("status", "--porcelain", cwd=self._project.path)
+            if status.strip():
+                await run_git("add", "-A", cwd=self._project.path)
+                await run_git(
+                    "commit", "-m", f"chore: {task.summary}",
+                    cwd=self._project.path,
+                )
+        except (RuntimeError, OSError):
+            pass
         return TaskResult(
             task_id=task.id, success=True,
             summary=data.get("summary", ""),
