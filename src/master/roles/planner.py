@@ -72,6 +72,15 @@ class Planner:
             # Phase 1: Research
             plan = await self._research_and_plan(task)
 
+            if plan.get("already_done"):
+                reason = plan.get("reason", "already implemented")
+                await self._bus.emit(
+                    EventType.TASK_COMPLETED, task_id=task.id,
+                    data={"already_done": True, "reason": reason},
+                )
+                await self._set_status(task.id, TaskStatus.DONE)
+                return TaskResult(task_id=task.id, success=True, summary=reason)
+
             if plan.get("self_execute"):
                 # Planner handles trivial changes directly
                 result = await self._self_execute(task, plan)
@@ -200,9 +209,11 @@ class Planner:
             f"Kind: {task.kind.value}\n"
             f"Project: {task.project}\n\n"
             f"Research and plan this task. Return JSON:\n"
-            f'{{"self_execute": bool, "briefs": [{{"summary": str, "files": [str]}}], '
+            f'{{"already_done": bool, "reason": str, '
+            f'"self_execute": bool, "briefs": [{{"summary": str, "files": [str]}}], '
             f'"questions": [{{"text": str, "options": [str], "recommended": int}}], '
-            f'"choices": [str]}}'
+            f'"choices": [str]}}\n'
+            f"Set already_done=true with a reason if the task is already implemented."
         )
         response = await self._pool.send(self._session_id, prompt)
         await self._bus.emit(EventType.RESEARCH_COMPLETE, task_id=task.id)
