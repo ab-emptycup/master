@@ -47,7 +47,7 @@ def _format_tokens(n: int) -> str:
 _TASK_STATUS_STYLES = {
     "queued": "dim",
     "planning": "cyan",
-    "running": "green",
+    "running": "yellow",
     "reviewing": "yellow",
     "integrating": "bold cyan",
     "done": "green",
