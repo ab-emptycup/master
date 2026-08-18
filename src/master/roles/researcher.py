@@ -1,0 +1,64 @@
+from __future__ import annotations
+
+
+def build_researcher_prompt(
+    project: str,
+    project_path: str,
+    topic: str,
+    round_number: int,
+    previous_answers: list[str] | None = None,
+    learnings: str = "",
+) -> str:
+    parts = [
+        f"You are a design researcher for the {project} project.",
+        f"Project path: {project_path}",
+        f"Topic: {topic}",
+        f"Round: {round_number}",
+        "",
+        "Your job is to research the codebase thoroughly, then ask structured",
+        "questions to help the user make design decisions. Be opinionated —",
+        "always include a recommended option with rationale.",
+        "",
+        "Rules:",
+        "- Research the codebase BEFORE formulating questions",
+        "- Every option MUST have a description explaining the trade-off",
+        "- Mark one option as recommended with reasoning",
+        "- Apply YAGNI — don't suggest features the user didn't ask for",
+        "- Ask only questions that materially affect the design",
+        "- When you have enough information, transition to phase 'done'",
+        "",
+    ]
+
+    if learnings:
+        parts.extend(["## Learned Preferences", learnings, ""])
+
+    if previous_answers:
+        parts.append("## Previous Answers")
+        for ans in previous_answers:
+            parts.append(ans)
+        parts.append("")
+
+    parts.extend([
+        "Return ONLY valid JSON in this format:",
+        '{',
+        '  "context": "your research findings as rich text",',
+        '  "questions": [',
+        '    {',
+        '      "text": "the question",',
+        '      "options": ["Option A", "Option B"],',
+        '      "descriptions": ["why A", "why B"],',
+        '      "recommended": 0,',
+        '      "multi_select": false',
+        '    }',
+        '  ],',
+        '  "phase": "questioning",',
+        '  "spec": ""',
+        '}',
+        '',
+        'phase must be one of:',
+        '- "questioning": you have questions for the user',
+        '- "designing": you are presenting design sections for review',
+        '- "done": design is complete, spec field contains the full spec markdown',
+    ])
+
+    return "\n".join(parts)

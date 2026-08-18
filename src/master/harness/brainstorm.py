@@ -185,26 +185,20 @@ class BrainstormRunner:
         return "\n".join(parts)
 
     def _build_prompt(self, previous_answers: list[str]) -> str:
-        parts = [
-            f"Project: {self._project.name}",
-            f"Project path: {self._project.path}",
-            f"Topic: {self._session.topic}",
-            f"Round: {self._round_number}",
-        ]
+        from master.roles.researcher import build_researcher_prompt
+        formatted_previous = None
         if previous_answers:
-            parts.append("\nPrevious answers:")
-            for i, ans in enumerate(previous_answers, 1):
-                parts.append(f"Round {i}: {ans}")
-        parts.append(
-            "\nResearch the codebase and return JSON:\n"
-            '{"context": "research findings as rich text", '
-            '"questions": [{"text": "...", "options": ["A", "B"], '
-            '"descriptions": ["desc A", "desc B"], "recommended": 0, '
-            '"multi_select": false}], '
-            '"phase": "questioning" | "designing" | "done", '
-            '"spec": "full spec markdown (only when phase=done)"}'
+            formatted_previous = [
+                f"Round {i}: {ans}"
+                for i, ans in enumerate(previous_answers, 1)
+            ]
+        return build_researcher_prompt(
+            project=self._project.name,
+            project_path=self._project.path,
+            topic=self._session.topic,
+            round_number=self._round_number,
+            previous_answers=formatted_previous,
         )
-        return "\n".join(parts)
 
     async def _write_spec(self, content: str) -> Path:
         plans_dir = self._data_dir / "plans"
