@@ -67,6 +67,14 @@ class VoiceConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class LayoutConfig:
+    left_width: str = "1fr"
+    right_width: str = "1fr"
+    queue_height: str = "2fr"
+    stream_height: str = "3fr"
+
+
+@dataclass(frozen=True, slots=True)
 class ModelConfig:
     router: str | None = None
     manager: str | None = None
@@ -74,6 +82,7 @@ class ModelConfig:
     worker: str | None = None
     reviewer: str | None = None
     integrator: str | None = None
+    researcher: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,6 +92,7 @@ class MasterConfig:
     projects: tuple[ProjectConfig, ...]
     voice: VoiceConfig = field(default_factory=VoiceConfig)
     models: ModelConfig = field(default_factory=ModelConfig)
+    layout: LayoutConfig = field(default_factory=LayoutConfig)
     batch_window: float = 0.25
     backlog_poll_interval: float = 2.0
     idle_timeout: float = 900.0
@@ -146,6 +156,14 @@ class MasterConfig:
             worker=model_row.get("worker"),
             reviewer=model_row.get("reviewer"),
             integrator=model_row.get("integrator"),
+            researcher=model_row.get("researcher"),
+        )
+        layout_row = raw.get("layout", {})
+        layout = LayoutConfig(
+            left_width=str(layout_row.get("left_width", "1fr")),
+            right_width=str(layout_row.get("right_width", "1fr")),
+            queue_height=str(layout_row.get("queue_height", "2fr")),
+            stream_height=str(layout_row.get("stream_height", "3fr")),
         )
         data_dir = (base / str(settings.get("data_dir", "data"))).resolve()
         max_total_workers = max(1, int(settings.get("max_total_workers", 12)))
@@ -157,6 +175,7 @@ class MasterConfig:
             projects=projects,
             voice=voice,
             models=models,
+            layout=layout,
             batch_window=max(0.0, float(settings.get("batch_window", 0.25))),
             backlog_poll_interval=max(0.1, float(settings.get("backlog_poll_interval", 2.0))),
             idle_timeout=max(1.0, float(settings.get("idle_timeout", 900.0))),

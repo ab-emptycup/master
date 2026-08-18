@@ -140,3 +140,67 @@ def test_runtime_validation_reports_missing_commands(tmp_path: Path) -> None:
     object.__setattr__(config, "opencode_command", "definitely-not-a-real-command")
 
     assert "OpenCode executable not found" in config.validate_runtime()[0]
+
+
+def test_layout_config_defaults() -> None:
+    from master.config import LayoutConfig
+    lc = LayoutConfig()
+    assert lc.left_width == "1fr"
+    assert lc.right_width == "1fr"
+    assert lc.queue_height == "2fr"
+    assert lc.stream_height == "3fr"
+
+
+def test_model_config_has_researcher() -> None:
+    from master.config import ModelConfig
+    mc = ModelConfig()
+    assert mc.researcher is None
+
+
+def test_master_config_has_layout(tmp_path: Path) -> None:
+    from master.config import MasterConfig, LayoutConfig
+    toml_content = (
+        '[master]\n'
+        '[[projects]]\n'
+        'name = "app"\n'
+        f'path = "{tmp_path}"\n'
+    )
+    toml_path = tmp_path / "master.toml"
+    toml_path.write_text(toml_content)
+    config = MasterConfig.load(toml_path)
+    assert isinstance(config.layout, LayoutConfig)
+    assert config.layout.left_width == "1fr"
+
+
+def test_master_config_loads_layout_from_toml(tmp_path: Path) -> None:
+    from master.config import MasterConfig
+    toml_content = (
+        '[master]\n'
+        '[[projects]]\n'
+        'name = "app"\n'
+        f'path = "{tmp_path}"\n'
+        '[layout]\n'
+        'left_width = "2fr"\n'
+        'right_width = "3fr"\n'
+    )
+    toml_path = tmp_path / "master.toml"
+    toml_path.write_text(toml_content)
+    config = MasterConfig.load(toml_path)
+    assert config.layout.left_width == "2fr"
+    assert config.layout.right_width == "3fr"
+
+
+def test_master_config_loads_researcher_model(tmp_path: Path) -> None:
+    from master.config import MasterConfig
+    toml_content = (
+        '[master]\n'
+        '[[projects]]\n'
+        'name = "app"\n'
+        f'path = "{tmp_path}"\n'
+        '[models]\n'
+        'researcher = "claude-sonnet-5"\n'
+    )
+    toml_path = tmp_path / "master.toml"
+    toml_path.write_text(toml_content)
+    config = MasterConfig.load(toml_path)
+    assert config.models.researcher == "claude-sonnet-5"
