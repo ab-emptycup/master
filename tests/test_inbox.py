@@ -5,12 +5,12 @@ from pathlib import Path
 
 import pytest
 
-from master.db.store import Store
+from master.core.entities import Answer, Question
+from master.core.enums import InboxStatus
 from master.db.schema import initialize
+from master.db.store import Store
 from master.events.bus import EventBus
 from master.events.types import EventType
-from master.core.enums import InboxStatus
-from master.core.entities import Question, Answer, CompoundCard
 from master.inbox.manager import InboxManager
 
 
@@ -188,3 +188,50 @@ async def test_wait_for_answer_timeout_cleans_waiter(inbox: InboxManager) -> Non
     with pytest.raises(asyncio.TimeoutError):
         await inbox.wait_for_answer(card_id, timeout=0.05)
     assert card_id not in inbox._waiters
+
+
+async def test_answer_serialization_preserves_selected_options(
+    inbox: InboxManager, store: Store
+) -> None:
+    card_id = await inbox.create_card("task-1", _make_questions())
+    answers = [
+        Answer(question_index=0, selected_options=(0, 2), clarification="both"),
+    ]
+    await inbox.answer(card_id, answers)
+    card = await inbox.get_card(card_id)
+    assert card.answers[0].selected_options == (0, 2)
+    assert card.answers[0].clarification == "both"
+
+
+async def test_question_descriptions_round_trip(inbox: InboxManager) -> None:
+    questions = [
+        Question(
+            text="Cache strategy?",
+            options=("LRU", "Write-through"),
+            descriptions=("Fast reads, stale risk", "Consistent, slower writes"),
+            recommended=0,
+        ),
+    ]
+    card_id = await inbox.create_card("task-1", questions)
+    card = await inbox.get_card(card_id)
+    assert card.questions[0].descriptions == ("Fast reads, stale risk", "Consistent, slower writes")
+
+
+async def test_question_descriptions_default_round_trip(inbox: InboxManager) -> None:
+    questions = [Question(text="Q?", options=("a", "b"), recommended=0)]
+    card_id = await inbox.create_card("task-1", questions)
+    card = await inbox.get_card(card_id)
+    assert card.questions[0].descriptions == ()
+
+
+async def test_create_card_with_context(inbox: InboxManager) -> None:
+    card_id = await inbox.create_card(
+        "task-1", _make_questions(),
+        context="Research found 3 patterns",
+        source_type="brainstorm",
+        session_id="bs-1",
+    )
+    card = await inbox.get_card(card_id)
+    assert card.context == "Research found 3 patterns"
+    assert card.source_type == "brainstorm"
+    assert card.session_id == "bs-1"
