@@ -218,6 +218,28 @@ async def test_runner_stores_rounds_in_db(
     assert len(rounds) >= 1
 
 
+async def test_runner_designing_no_questions_treated_as_done(
+    store, bus, inbox, mock_pool, project, session, tmp_path,
+) -> None:
+    """If LLM returns designing phase with no questions, treat as done."""
+    from master.harness.brainstorm import BrainstormRunner
+
+    mock_pool.send = AsyncMock(return_value=json.dumps({
+        "context": "Design complete.",
+        "questions": [],
+        "phase": "designing",
+        "spec": "# Spec\nDesigned.",
+    }))
+    runner = BrainstormRunner(
+        session=session, project=project, inbox=inbox,
+        store=store, bus=bus, pool=mock_pool,
+        data_dir=tmp_path / "data",
+    )
+    spec_path = await runner.run()
+    assert spec_path.exists()
+    assert "Designed" in spec_path.read_text()
+
+
 async def test_pool_start_creates_session(store, bus, inbox, mock_pool, project, tmp_path) -> None:
     from master.harness.brainstorm import BrainstormPool
 

@@ -106,7 +106,11 @@ class BrainstormRunner:
 
             phase = data.get("phase", "done")
 
-            if phase == "done":
+            questions_data = data.get("questions", [])
+
+            if phase == "done" or not questions_data:
+                # No questions and not done would otherwise deadlock on
+                # wait_for_answer with a zero-question card — treat as done.
                 # Fast-forward through the design states — nothing left to gather.
                 await self._set_status(BrainstormStatus.WAITING)
                 await self._set_status(BrainstormStatus.DRAFTING)
@@ -121,7 +125,7 @@ class BrainstormRunner:
                     recommended=q.get("recommended", -1),
                     multi_select=q.get("multi_select", False),
                 )
-                for q in data.get("questions", [])
+                for q in questions_data
             ]
 
             round_entity = BrainstormRound(
