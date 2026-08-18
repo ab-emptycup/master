@@ -321,8 +321,9 @@ class Planner:
     async def _review(self, task: Task, results: list[WorkerResult]) -> dict:
         await self._bus.emit(EventType.REVIEW_STARTED, task_id=task.id)
         summary = "\n".join(
-            f"Worker {r.worker_id}: {r.summary} (files: {r.files_changed})"
-            for r in results if r.success
+            f"Worker {r.worker_id} ({'succeeded' if r.success else 'failed'}): "
+            f"{r.summary or r.error or 'no details'} (files: {r.files_changed})"
+            for r in results
         )
         prompt = (
             f"Review these worker results for plan adherence, correctness, security:\n"

@@ -302,6 +302,29 @@ async def test_planner_review_rejection_triggers_rework(
     assert len(workers) == 2
 
 
+async def test_planner_review_includes_failed_worker_results(
+    store, bus, mock_pool, mock_worktrees, mock_worker_mgr, inbox, project,
+):
+    task = _make_task()
+    planner = Planner(store, bus, mock_pool, mock_worktrees, mock_worker_mgr, inbox, project)
+    planner._session_id = "sess-1"
+    results = [
+        WorkerResult(
+            worker_id="worker-1",
+            success=False,
+            summary="",
+            error="LLM request timed out",
+        ),
+    ]
+
+    await planner._review(task, results)
+
+    prompt = mock_pool.send.call_args.args[1]
+    assert "worker-1" in prompt
+    assert "failed" in prompt
+    assert "LLM request timed out" in prompt
+
+
 async def test_planner_with_questions(
     store, bus, mock_pool, mock_worktrees, mock_worker_mgr, inbox, project,
 ):
@@ -572,7 +595,7 @@ async def test_worker_prompt_includes_commit_instruction() -> None:
     await mgr.run(worker)
 
     prompt = pool.send.call_args.args[1]
-    assert "commit" in prompt.lower(), f"prompt missing commit instruction: {prompt}"
+    assert "commit all changes with a clear commit message" in prompt.lower()
 
 
 @pytest.mark.asyncio
