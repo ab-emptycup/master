@@ -177,3 +177,4 @@ class RouteResult:
     answer: str = ""
     question: str = ""
     feedback_message: str = ""
+    topic: str = ""

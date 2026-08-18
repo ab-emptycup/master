@@ -451,3 +451,60 @@ async def test_route_feedback_prompt_includes_feedback_option(
     await router.route("do something vague")
     prompt = mock_pool.send.call_args.args[1]
     assert "feedback" in prompt.lower()
+
+
+# --- Brainstorm routing ---
+
+@pytest.mark.asyncio
+async def test_route_brainstorm_action(
+    router: MasterRouter, mock_pool: SessionPool,
+) -> None:
+    """LLM can classify input as brainstorming."""
+    mock_pool.send = AsyncMock(return_value=json.dumps({"items": [
+        {"action": "brainstorm", "project": "myapp", "topic": "caching strategy",
+         "summary": "brainstorm caching strategy"},
+    ]}))
+    items = await router.route("let's think about how caching should work")
+    assert len(items) == 1
+    assert items[0].action == RouteAction.BRAINSTORM
+    assert items[0].project == "myapp"
+    assert items[0].topic == "caching strategy"
+
+
+@pytest.mark.asyncio
+async def test_route_brainstorm_emits_event(
+    router: MasterRouter, mock_pool: SessionPool, bus: EventBus,
+) -> None:
+    mock_pool.send = AsyncMock(return_value=json.dumps({"items": [
+        {"action": "brainstorm", "project": "myapp", "topic": "auth redesign",
+         "summary": "brainstorm auth redesign"},
+    ]}))
+    await router.route("brainstorm the auth redesign")
+    routed = await bus.query(types=[EventType.INPUT_ROUTED])
+    assert len(routed) >= 1
+
+
+@pytest.mark.asyncio
+async def test_route_brainstorm_prompt_includes_brainstorm_option(
+    router: MasterRouter, mock_pool: SessionPool,
+) -> None:
+    """The LLM prompt must describe the brainstorm action."""
+    await router.route("do something vague")
+    prompt = mock_pool.send.call_args.args[1]
+    assert "brainstorm" in prompt.lower()
+
+
+@pytest.mark.asyncio
+async def test_route_brainstorm_mixed_with_task(
+    router: MasterRouter, mock_pool: SessionPool,
+) -> None:
+    mock_pool.send = AsyncMock(return_value=json.dumps({"items": [
+        {"action": "brainstorm", "project": "myapp", "topic": "caching",
+         "summary": "brainstorm caching"},
+        {"action": "task", "project": "backend", "kind": "bug",
+         "summary": "fix crash"},
+    ]}))
+    items = await router.route("think about caching and fix the crash")
+    assert len(items) == 2
+    assert items[0].action == RouteAction.BRAINSTORM
+    assert items[1].action == RouteAction.TASK

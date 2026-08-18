@@ -66,6 +66,12 @@ class MasterRouter:
                     task_id=item.task_id,
                     data={"message": item.feedback_message, "method": "llm"},
                 )
+            elif item.action == RouteAction.BRAINSTORM:
+                await self._bus.emit(
+                    EventType.INPUT_ROUTED,
+                    project=item.project,
+                    data={"summary": item.summary, "topic": item.topic, "method": "llm"},
+                )
             else:
                 await self._bus.emit(
                     EventType.INPUT_ROUTED, project=item.project,
@@ -117,6 +123,22 @@ class MasterRouter:
                 task_id=data.get("task_id"),
                 feedback_message=data.get("message", ""),
                 summary=original_text,
+            )
+        if action == RouteAction.BRAINSTORM:
+            raw_project = data.get("project", "")
+            canonical = self._resolve_project(raw_project)
+            if not canonical:
+                return RouteResult(
+                    project="",
+                    action=RouteAction.CLARIFY,
+                    question=f"Which project for brainstorming: {data.get('topic', original_text)}",
+                    summary=original_text,
+                )
+            return RouteResult(
+                project=canonical,
+                action=RouteAction.BRAINSTORM,
+                topic=data.get("topic", data.get("summary", original_text)),
+                summary=data.get("summary", original_text),
             )
         raw_project = data.get("project", "")
         canonical = self._resolve_project(raw_project)
@@ -179,7 +201,10 @@ class MasterRouter:
                 "- Direct answer: {\"action\": \"answer\","
                 " \"answer\": \"<your response>\"}\n"
                 "- Clarify: {\"action\": \"clarify\","
-                " \"question\": \"<what you need to know>\"}\n\n"
+                " \"question\": \"<what you need to know>\"}\n"
+                "- Brainstorm: {\"action\": \"brainstorm\", \"project\": \"<name>\","
+                " \"topic\": \"<short topic slug>\","
+                " \"summary\": \"<concise description>\"}\n\n"
                 "If the input corrects, amends, or adds context to an active"
                 " task, return a feedback item targeting that task's id.\n"
                 "If the input contains multiple independent tasks, return one"
@@ -188,6 +213,8 @@ class MasterRouter:
                 " for it. Other clear tasks can still be returned as task items.\n"
                 "For status questions or conversation, return a single answer item.\n"
                 "Task summaries must be complete and meaningful — never truncate mid-phrase.\n"
+                "If the input asks to brainstorm, design, think through, or explore\n"
+                " how something should work, return a brainstorm item.\n"
             )
             response = await self._pool.send(session.id, context)
             try:
