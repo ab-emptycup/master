@@ -408,3 +408,148 @@ async def test_app_planner_crash_logged(app: MasterApp, caplog) -> None:
         assert any("planner exploded" in r.message for r in caplog.records)
 
         await app.stop()
+
+
+@pytest.mark.asyncio
+async def test_handle_brainstorm_route_starts_session(app: MasterApp) -> None:
+    """BRAINSTORM route calls brainstorm_pool.start with project cfg, topic, model."""
+    from master.core.entities import RouteResult
+    from master.core.enums import RouteAction
+
+    app._store = AsyncMock()
+    app._bus = AsyncMock()
+    app._router = MagicMock()
+    app._tui = MagicMock()
+    app._brainstorm_pool = AsyncMock()
+
+    async def route(text: str) -> list[RouteResult]:
+        return [RouteResult(
+            project="myapp", action=RouteAction.BRAINSTORM,
+            topic="caching", summary="brainstorm caching",
+        )]
+
+    app._router.route = route
+
+    await app._handle_input("let's brainstorm caching")
+
+    app._brainstorm_pool.start.assert_awaited_once()
+    call_args = app._brainstorm_pool.start.call_args
+    assert call_args.args[0].name == "myapp"
+    assert call_args.args[1] == "caching"
+    assert call_args.kwargs["model"] == app._config.models.researcher
+
+
+@pytest.mark.asyncio
+async def test_handle_brainstorm_route_unknown_project_skips(app: MasterApp) -> None:
+    """BRAINSTORM route for an unknown project doesn't call the pool."""
+    from master.core.entities import RouteResult
+    from master.core.enums import RouteAction
+
+    app._store = AsyncMock()
+    app._bus = AsyncMock()
+    app._router = MagicMock()
+    app._tui = MagicMock()
+    app._brainstorm_pool = AsyncMock()
+
+    async def route(text: str) -> list[RouteResult]:
+        return [RouteResult(
+            project="ghost", action=RouteAction.BRAINSTORM,
+            topic="caching", summary="brainstorm caching",
+        )]
+
+    app._router.route = route
+
+    await app._handle_input("let's brainstorm caching")
+
+    app._brainstorm_pool.start.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_brainstorm_command_lists_sessions(app: MasterApp) -> None:
+    """'/brainstorm' lists active brainstorm sessions."""
+    from master.core.entities import BrainstormSession
+    from master.core.enums import BrainstormStatus
+
+    app._tui = MagicMock()
+    app._brainstorm_pool = MagicMock()
+    session = BrainstormSession(
+        session_id="bs-1", project="myapp", topic="caching",
+        status=BrainstormStatus.RESEARCHING,
+    )
+    app._brainstorm_pool.active = MagicMock(return_value=[session])
+
+    await app._handle_command("/brainstorm")
+
+    app._tui.add_event.assert_called_once()
+    rendered = app._tui.add_event.call_args.args[1]
+    assert "myapp:caching" in rendered
+    assert "researching" in rendered
+
+
+@pytest.mark.asyncio
+async def test_brainstorm_command_no_sessions(app: MasterApp) -> None:
+    """'/brainstorm' with no active sessions reports that, without erroring."""
+    app._tui = MagicMock()
+    app._brainstorm_pool = MagicMock()
+    app._brainstorm_pool.active = MagicMock(return_value=[])
+
+    await app._handle_command("/brainstorm")
+
+    app._tui.add_event.assert_called_once_with(None, "no active brainstorm sessions")
+
+
+@pytest.mark.asyncio
+async def test_brainstorm_cancel_command(app: MasterApp) -> None:
+    """'/brainstorm cancel <id>' cancels the session."""
+    app._tui = MagicMock()
+    app._brainstorm_pool = AsyncMock()
+
+    await app._handle_command("/brainstorm cancel bs-1")
+
+    app._brainstorm_pool.cancel.assert_awaited_once_with("bs-1")
+    app._tui.add_event.assert_called_once_with(None, "cancelled brainstorm bs-1")
+
+
+@pytest.mark.asyncio
+async def test_refresh_task_queue_includes_brainstorm_sessions(tmp_path: Path) -> None:
+    """Active brainstorm sessions appear in the task queue display."""
+    from master.core.entities import BrainstormSession
+    from master.core.enums import BrainstormStatus
+
+    project_path = tmp_path / "myapp"
+    project_path.mkdir()
+    app = MasterApp(MasterConfig(
+        root=tmp_path,
+        data_dir=tmp_path / "data",
+        projects=(ProjectConfig(name="myapp", path=project_path),),
+        voice=VoiceConfig(enabled=False),
+        models=ModelConfig(),
+    ))
+
+    with patch("master.app.MasterTUI") as mock_tui_cls, \
+         patch("master.app.SessionPool") as mock_pool_cls, \
+         patch("master.app.OpenCodeClient") as mock_client_cls, \
+         patch("master.app.LiveServer") as mock_live_cls:
+        mock_pool_cls.return_value = AsyncMock()
+        mock_client_cls.return_value = MagicMock()
+        tui = MagicMock()
+        tui.is_running = True
+        mock_tui_cls.return_value = tui
+        mock_live_cls.return_value = AsyncMock()
+        await app.start()
+
+        try:
+            app._brainstorm_pool.active = MagicMock(return_value=[
+                BrainstormSession(
+                    session_id="bs-1", project="myapp", topic="caching",
+                    status=BrainstormStatus.RESEARCHING,
+                ),
+            ])
+
+            await app._refresh_task_queue()
+
+            rendered = tui.update_task_queue.call_args.args[0]
+            assert "▸ brainstorming" in rendered.plain
+            assert "myapp:caching (researching)" in rendered.plain
+        finally:
+            await app.stop()
