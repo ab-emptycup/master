@@ -93,6 +93,14 @@ def test_plan_created_cyan() -> None:
     assert "JWT" in line
 
 
+def test_master_answer_cyan() -> None:
+    r = StreamRenderer()
+    e = _event(EventType.MASTER_ANSWER, data={"answer": "The queue is empty."})
+    line = r.render(e)
+    assert line is not None
+    assert line.startswith("\033[36m")
+
+
 def test_worker_started() -> None:
     """WorkerManager emits one event per worker carrying its brief summary."""
     r = StreamRenderer()

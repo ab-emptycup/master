@@ -280,19 +280,19 @@ _COLOR_MAP: dict[EventType, str] = {
     EventType.REBASE_CONFLICT: _RED,
     EventType.ROUTE_FAILED: _RED,
     EventType.REVIEW_FAILED: _RED,
-    # Cyan — planner choices
+    # Cyan — planner choices and router answers
     EventType.PLAN_CREATED: _CYAN,
+    EventType.MASTER_ANSWER: _CYAN,
     EventType.TASK_FEEDBACK: _CYAN,
     EventType.REWORK_REQUESTED: _CYAN,
     # Yellow — attention
     EventType.WORKER_ESCALATION: _YELLOW,
     EventType.QUESTIONS_QUEUED: _YELLOW,
     EventType.SESSION_TIMEOUT: _YELLOW,
-    # White — progress / answers
+    # White — progress
     EventType.TASK_STARTED: _WHITE,
     EventType.WORKER_STARTED: _WHITE,
     EventType.INPUT_ROUTED: _DIM,
-    EventType.MASTER_ANSWER: _WHITE,
     EventType.MASTER_CLARIFY: _YELLOW,
     EventType.LEARNING_CONFIRMED: _DIM,
     EventType.LEARNING_REJECTED: _DIM,
