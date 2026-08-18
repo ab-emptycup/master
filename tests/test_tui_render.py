@@ -54,12 +54,22 @@ async def test_input_panel_on_screen(app):
 
 async def test_two_column_layout(app):
     async with app.run_test(size=SCREEN_SIZE):
+        left_pane = app.query_one("#left-pane")
+        inputs_pane = app.query_one("#inputs-pane")
+
+        assert left_pane.region.width > 0
+        assert inputs_pane.region.width > 0
+        assert inputs_pane.region.x > left_pane.region.x, "inputs should be right of left-pane"
+
+
+async def test_queue_above_stream(app):
+    async with app.run_test(size=SCREEN_SIZE):
         stream_pane = app.query_one("#stream-pane")
         queue_pane = app.query_one("#queue-pane")
 
         assert stream_pane.region.width > 0
         assert queue_pane.region.width > 0
-        assert queue_pane.region.x > stream_pane.region.x, "queue should be right of stream"
+        assert queue_pane.region.y < stream_pane.region.y, "queue should be above stream"
 
 
 async def test_enter_submits_input(app, received):

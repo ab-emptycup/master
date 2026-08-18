@@ -2,13 +2,12 @@ from __future__ import annotations
 
 import pytest
 
-from master.core.entities import Question, Answer, CompoundCard
+from master.core.entities import CompoundCard, Question
 from master.core.enums import InboxStatus
-from master.events.types import EventRecord, EventType
 from master.ui.app import MasterTUI
-from master.ui.stream_panel import StreamPanel
-from master.ui.inbox_panel import InboxPanel
 from master.ui.input_panel import InputPanel
+from master.ui.inputs_panel import InputsPanel
+from master.ui.stream_panel import StreamPanel
 
 
 def _make_card(
@@ -63,26 +62,43 @@ async def test_tui_has_three_panels():
     app = _make_tui()
     async with app.run_test(size=(80, 24)) as pilot:
         assert app.query_one(StreamPanel) is not None
-        assert app.query_one(InboxPanel) is not None
+        assert app.query_one(InputsPanel) is not None
         assert app.query_one(InputPanel) is not None
+
+
+@pytest.mark.asyncio
+async def test_tui_has_inputs_panel():
+    app = _make_tui()
+    async with app.run_test(size=(80, 24)):
+        panel = app.query_one("#inputs", expect_type=None)
+        assert panel is not None
+
+
+@pytest.mark.asyncio
+async def test_tui_has_three_regions():
+    app = _make_tui()
+    async with app.run_test(size=(80, 24)):
+        assert app.query_one("#queue-pane") is not None
+        assert app.query_one("#stream-pane") is not None
+        assert app.query_one("#inputs-pane") is not None
 
 
 @pytest.mark.asyncio
 async def test_inbox_hidden_when_empty():
     app = _make_tui()
     async with app.run_test(size=(80, 24)) as pilot:
-        inbox = app.query_one(InboxPanel)
-        assert not inbox.has_class("has-cards")
+        inputs = app.query_one(InputsPanel)
+        assert not inputs.has_class("has-cards")
 
 
 @pytest.mark.asyncio
 async def test_inbox_shows_when_cards_added():
     app = _make_tui()
     async with app.run_test(size=(80, 24)) as pilot:
-        inbox = app.query_one(InboxPanel)
-        inbox.set_cards([_make_card()])
+        inputs = app.query_one(InputsPanel)
+        inputs.set_question_cards([_make_card()])
         await pilot.pause()
-        assert inbox.has_class("has-cards")
+        assert inputs.has_class("has-cards")
 
 
 @pytest.mark.asyncio
@@ -128,25 +144,13 @@ async def test_input_sends_text():
 async def test_inbox_card_renders_questions():
     app = _make_tui()
     async with app.run_test(size=(80, 24)) as pilot:
-        inbox = app.query_one(InboxPanel)
+        inputs = app.query_one(InputsPanel)
         card = _make_card()
-        inbox.set_cards([card])
+        inputs.set_question_cards([card])
         await pilot.pause()
-        rendered = inbox.render_card(card)
+        rendered = inputs.render_active_card()
         assert "Session storage?" in rendered
         assert "Token expiry?" in rendered
-
-
-@pytest.mark.asyncio
-async def test_inbox_card_voice_mode():
-    app = _make_tui()
-    async with app.run_test(size=(80, 24)) as pilot:
-        inbox = app.query_one(InboxPanel)
-        inbox.voice_mode = True
-        card = _make_card()
-        rendered = inbox.render_card(card)
-        assert "a." in rendered
-        assert "b." in rendered
 
 
 @pytest.mark.asyncio
@@ -158,10 +162,10 @@ async def test_inbox_submit_answers():
 
     app = _make_tui(on_answer=on_answer)
     async with app.run_test(size=(80, 24)) as pilot:
-        inbox = app.query_one(InboxPanel)
-        inbox.set_cards([_make_card()])
+        inputs = app.query_one(InputsPanel)
+        inputs.set_question_cards([_make_card()])
         await pilot.pause()
-        answers = inbox.submit_answers()
+        answers = inputs.submit_answers()
         await pilot.pause()
         assert len(answers) == 2
         assert answers[0].question_index == 0
@@ -172,11 +176,11 @@ async def test_inbox_submit_answers():
 async def test_inbox_option_navigation():
     app = _make_tui()
     async with app.run_test(size=(80, 24)) as pilot:
-        inbox = app.query_one(InboxPanel)
-        inbox.set_cards([_make_card()])
+        inputs = app.query_one(InputsPanel)
+        inputs.set_question_cards([_make_card()])
         await pilot.pause()
-        inbox.select_option(1)
-        rendered = inbox.render_card(inbox.active_card)
+        inputs.select_option(1)
+        rendered = inputs.render_active_card()
         assert "● opaque" in rendered
         assert "○ JWT" in rendered
 
@@ -185,7 +189,7 @@ async def test_inbox_option_navigation():
 async def test_inbox_multi_select():
     app = _make_tui()
     async with app.run_test(size=(80, 24)) as pilot:
-        inbox = app.query_one(InboxPanel)
+        inputs = app.query_one(InputsPanel)
         card = CompoundCard(
             id="card-ms",
             task_id="auth",
@@ -196,21 +200,21 @@ async def test_inbox_multi_select():
                 multi_select=True,
             ),),
         )
-        inbox.set_cards([card])
+        inputs.set_question_cards([card])
         await pilot.pause()
 
         # Toggle two options
-        inbox._selections[0] = 0
-        inbox.toggle_option()
-        inbox._selections[0] = 2
-        inbox.toggle_option()
+        inputs._selections[0] = 0
+        inputs.toggle_option()
+        inputs._selections[0] = 2
+        inputs.toggle_option()
 
-        rendered = inbox.render_card(inbox.active_card)
+        rendered = inputs.render_active_card()
         assert "☑ logging" in rendered
         assert "☐ metrics" in rendered
         assert "☑ tracing" in rendered
 
-        answers = inbox.submit_answers()
+        answers = inputs.submit_answers()
         assert answers[0].selected_options == (0, 2)
 
 
@@ -218,12 +222,12 @@ async def test_inbox_multi_select():
 async def test_inbox_space_toggles_single_select():
     app = _make_tui()
     async with app.run_test(size=(80, 24)) as pilot:
-        inbox = app.query_one(InboxPanel)
-        inbox.set_cards([_make_card()])
+        inputs = app.query_one(InputsPanel)
+        inputs.set_question_cards([_make_card()])
         await pilot.pause()
-        inbox.select_option(1)
-        inbox.toggle_option()
-        answers = inbox.submit_answers()
+        inputs.select_option(1)
+        inputs.toggle_option()
+        answers = inputs.submit_answers()
         assert answers[0].selected_option == 1
 
 
@@ -232,9 +236,24 @@ async def test_inbox_up_down_navigates_options():
     """Up/down arrows move between options within a question."""
     app = _make_tui()
     async with app.run_test(size=(80, 24)) as pilot:
-        inbox = app.query_one(InboxPanel)
-        inbox.set_cards([_make_card()])
-        inbox.focus()
+        inputs = app.query_one(InputsPanel)
+        inputs.set_question_cards([_make_card()])
+        inputs.focus()
         await pilot.pause()
         await pilot.press("down")
-        assert inbox._selections.get(0, 0) == 1
+        assert inputs._selections.get(0, 0) == 1
+
+
+@pytest.mark.asyncio
+async def test_inbox_shift_up_down_cycles_cards():
+    app = _make_tui()
+    async with app.run_test(size=(80, 24)) as pilot:
+        inputs = app.query_one(InputsPanel)
+        inputs.set_question_cards([_make_card("c1", "t1"), _make_card("c2", "t2")])
+        inputs.focus()
+        await pilot.pause()
+        assert inputs.active_card.id == "c2"
+        await pilot.press("shift+up")
+        assert inputs.active_card.id == "c1"
+        await pilot.press("shift+down")
+        assert inputs.active_card.id == "c2"

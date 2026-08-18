@@ -11,13 +11,13 @@ from textual.widgets import RichLog, Static
 
 from master.core.entities import CompoundCard
 from master.events.types import EventRecord
-from master.ui.inbox_panel import InboxPanel
 from master.ui.input_panel import InputPanel
+from master.ui.inputs_panel import InputsPanel
 from master.ui.stream_panel import StreamPanel
 
 
 class MasterTUI(App):
-    """Master orchestrator TUI — stream + queue layout."""
+    """Master orchestrator TUI — left column (queue + stream + input), right column (inputs)."""
 
     CSS = """
     Screen {
@@ -29,17 +29,25 @@ class MasterTUI(App):
         background: $background;
     }
 
-    #stream-pane {
-        width: 3fr;
-        min-width: 40;
+    #left-pane {
+        width: 1fr;
         background: $background;
         border-right: solid $primary-muted;
         padding: 0 1 1 1;
     }
 
     #queue-pane {
-        width: 2fr;
-        min-width: 34;
+        height: 2fr;
+        background: $background;
+    }
+
+    #stream-pane {
+        height: 3fr;
+        background: $background;
+    }
+
+    #inputs-pane {
+        width: 1fr;
         background: $background;
         padding: 0 1 1 1;
     }
@@ -92,17 +100,20 @@ class MasterTUI(App):
 
     def compose(self) -> ComposeResult:
         with Horizontal(id="workspace"):
-            with Vertical(id="stream-pane"):
-                yield Static("STREAM", classes="section-heading")
-                yield StreamPanel(id="stream")
-                yield InboxPanel(id="inbox")
+            with Vertical(id="left-pane"):
+                with Vertical(id="queue-pane"):
+                    yield Static("QUEUE — All", id="queue-heading", classes="section-heading")
+                    yield RichLog(id="task-queues", wrap=False, highlight=False, markup=False)
+                with Vertical(id="stream-pane"):
+                    yield Static("STREAM", classes="section-heading")
+                    yield StreamPanel(id="stream")
                 yield InputPanel(
                     id="task-input",
                     placeholder="Give master a task...",
                 )
-            with Vertical(id="queue-pane"):
-                yield Static("QUEUE — All", id="queue-heading", classes="section-heading")
-                yield RichLog(id="task-queues", wrap=False, highlight=False, markup=False)
+            with Vertical(id="inputs-pane"):
+                yield Static("INPUTS", classes="section-heading")
+                yield InputsPanel(id="inputs")
 
     def on_mount(self) -> None:
         self.query_one("#task-input", InputPanel).focus()
@@ -115,7 +126,7 @@ class MasterTUI(App):
                 if asyncio.iscoroutine(result):
                     asyncio.create_task(result)
 
-    def on_inbox_panel_answer_submitted(self, event: InboxPanel.AnswerSubmitted) -> None:
+    def on_inputs_panel_answer_submitted(self, event: InputsPanel.AnswerSubmitted) -> None:
         if self._on_answer:
             result = self._on_answer(event.card_id, event.answers)
             if asyncio.iscoroutine(result):
@@ -125,7 +136,7 @@ class MasterTUI(App):
         self.query_one("#stream", StreamPanel).append_line(rendered)
 
     def set_inbox_cards(self, cards: list[CompoundCard]) -> None:
-        self.query_one("#inbox", InboxPanel).set_cards(cards)
+        self.query_one("#inputs", InputsPanel).set_question_cards(cards)
 
     def update_task_queue(self, text: RenderableType) -> None:
         queue = self.query_one("#task-queues", RichLog)
@@ -133,13 +144,13 @@ class MasterTUI(App):
         queue.write(text)
 
     def action_toggle_inbox_focus(self) -> None:
-        inbox = self.query_one("#inbox", InboxPanel)
-        if not inbox.has_class("has-cards"):
+        inputs = self.query_one("#inputs", InputsPanel)
+        if not inputs.has_class("has-cards"):
             return
-        if inbox.has_focus:
+        if inputs.has_focus:
             self.query_one("#task-input", InputPanel).focus()
         else:
-            inbox.focus()
+            inputs.focus()
 
     def action_cycle_queue_project(self) -> None:
         self._queue_project_index = (
