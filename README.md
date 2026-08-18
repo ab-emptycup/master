@@ -108,6 +108,10 @@ input path.
 `/clear` resets the Master conversation session and clears the stream.
 `/clearq` cancels all active work and empties all manager task queues.
 
+The queue defaults to `All`. Press `Ctrl+P` to cycle through configured projects and back to `All`;
+the active project appears in the `QUEUE` heading. This filter affects only the visible queue for the
+current run. Refreshes preserve it, and `/clearq` continues to cancel active work in every project.
+
 The composer starts at one row, wraps and grows to ten terminal rows, then scrolls internally.
 `Enter` submits and `Shift+Enter` inserts a newline. Internal newlines are preserved. `Escape` cancels
 a voice draft, and typing `vv` with no active draft toggles recording. `Ctrl+Q` or `Ctrl+C` exits

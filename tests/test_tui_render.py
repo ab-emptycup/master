@@ -1,14 +1,12 @@
 """TUI rendering tests — verify layout, visibility, and interaction."""
 from __future__ import annotations
 
-import asyncio
-
 import pytest
+from textual.widgets import Static
 
 from master.ui.app import MasterTUI
 from master.ui.input_panel import InputPanel
 from master.ui.stream_panel import StreamPanel
-
 
 SCREEN_SIZE = (120, 30)
 
@@ -27,7 +25,7 @@ def app(received):
 
 
 async def test_all_panels_visible(app):
-    async with app.run_test(size=SCREEN_SIZE) as pilot:
+    async with app.run_test(size=SCREEN_SIZE):
         stream = app.query_one("#stream", StreamPanel)
         queue = app.query_one("#task-queues")
         inp = app.query_one("#task-input", InputPanel)
@@ -38,7 +36,7 @@ async def test_all_panels_visible(app):
 
 
 async def test_input_panel_below_stream(app):
-    async with app.run_test(size=SCREEN_SIZE) as pilot:
+    async with app.run_test(size=SCREEN_SIZE):
         stream = app.query_one("#stream", StreamPanel)
         inp = app.query_one("#task-input", InputPanel)
 
@@ -46,7 +44,7 @@ async def test_input_panel_below_stream(app):
 
 
 async def test_input_panel_on_screen(app):
-    async with app.run_test(size=SCREEN_SIZE) as pilot:
+    async with app.run_test(size=SCREEN_SIZE):
         inp = app.query_one("#task-input", InputPanel)
         _, screen_h = SCREEN_SIZE
         bottom = inp.region.y + inp.region.height
@@ -55,7 +53,7 @@ async def test_input_panel_on_screen(app):
 
 
 async def test_two_column_layout(app):
-    async with app.run_test(size=SCREEN_SIZE) as pilot:
+    async with app.run_test(size=SCREEN_SIZE):
         stream_pane = app.query_one("#stream-pane")
         queue_pane = app.query_one("#queue-pane")
 
@@ -86,7 +84,7 @@ async def test_shift_enter_inserts_newline(app, received):
 
 
 async def test_add_event_shows_in_stream(app):
-    async with app.run_test(size=SCREEN_SIZE) as pilot:
+    async with app.run_test(size=SCREEN_SIZE):
         app.add_event(None, "hello world")
 
         stream = app.query_one("#stream", StreamPanel)
@@ -108,7 +106,7 @@ async def test_long_stream_events_wrap_without_horizontal_scrolling(app):
 
 
 async def test_clear_stream(app):
-    async with app.run_test(size=SCREEN_SIZE) as pilot:
+    async with app.run_test(size=SCREEN_SIZE):
         app.add_event(None, "line 1")
         app.add_event(None, "line 2")
         app.clear_stream()
@@ -118,16 +116,53 @@ async def test_clear_stream(app):
 
 
 async def test_update_task_queue(app):
-    async with app.run_test(size=SCREEN_SIZE) as pilot:
+    async with app.run_test(size=SCREEN_SIZE):
         app.update_task_queue("▸ myproject\n  queued  fix the thing")
         queue = app.query_one("#task-queues")
         assert len(queue.lines) > 0
 
 
+async def test_queue_project_filter_defaults_to_all():
+    app = MasterTUI(projects=("alpha", "beta"))
+
+    async with app.run_test(size=SCREEN_SIZE):
+        heading = app.query_one("#queue-heading", Static)
+
+        assert str(heading.render()) == "QUEUE — All"
+
+
+async def test_ctrl_p_cycles_queue_project_and_returns_to_all():
+    selected = []
+
+    async def on_queue_project(project):
+        selected.append(project)
+
+    app = MasterTUI(
+        projects=("alpha", "beta"),
+        on_queue_project=on_queue_project,
+    )
+
+    async with app.run_test(size=SCREEN_SIZE) as pilot:
+        heading = app.query_one("#queue-heading", Static)
+
+        await pilot.press("ctrl+p")
+        await pilot.pause()
+        assert str(heading.render()) == "QUEUE — alpha"
+
+        await pilot.press("ctrl+p")
+        await pilot.pause()
+        assert str(heading.render()) == "QUEUE — beta"
+
+        await pilot.press("ctrl+p")
+        await pilot.pause()
+        assert str(heading.render()) == "QUEUE — All"
+        assert selected == ["alpha", "beta", None]
+
+
 async def test_route_failed_shows_reason_in_stream():
     """ROUTE_FAILED events should render with a visible reason, never empty."""
-    from master.ui.renderer import StreamRenderer
     from master.events.types import EventRecord, EventType
+    from master.ui.renderer import StreamRenderer
 
     renderer = StreamRenderer()
 

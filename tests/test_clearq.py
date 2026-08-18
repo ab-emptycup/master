@@ -311,6 +311,156 @@ async def test_queue_global_limit_prioritizes_active_tasks_across_projects(
 
 
 @pytest.mark.asyncio
+async def test_queue_project_filter_survives_refresh_and_can_return_to_all(
+    tmp_path: Path,
+) -> None:
+    alpha_path = tmp_path / "alpha"
+    beta_path = tmp_path / "beta"
+    alpha_path.mkdir()
+    beta_path.mkdir()
+    app = MasterApp(MasterConfig(
+        root=tmp_path,
+        data_dir=tmp_path / "data",
+        projects=(
+            ProjectConfig(name="alpha", path=alpha_path),
+            ProjectConfig(name="beta", path=beta_path),
+        ),
+        voice=VoiceConfig(enabled=False),
+        models=ModelConfig(),
+    ))
+
+    with patch("master.app.MasterTUI") as mock_tui_cls, \
+         patch("master.app.SessionPool") as mock_pool_cls, \
+         patch("master.app.OpenCodeClient") as mock_client_cls, \
+         patch("master.app.LiveServer") as mock_live_cls:
+        mock_pool_cls.return_value = AsyncMock()
+        mock_client_cls.return_value = MagicMock()
+        tui = MagicMock()
+        tui.is_running = True
+        mock_tui_cls.return_value = tui
+        mock_live_cls.return_value = AsyncMock()
+        await app.start()
+
+        try:
+            for project in ("alpha", "beta"):
+                await app._store.execute(
+                    "INSERT INTO tasks (id, project, status, kind, summary) "
+                    "VALUES (?, ?, 'queued', 'feature', ?)",
+                    (f"{project}-task", project, f"{project} task"),
+                )
+
+            await app._set_queue_project("alpha")
+            filtered = tui.update_task_queue.call_args.args[0].plain
+            assert "alpha task" in filtered
+            assert "beta task" not in filtered
+
+            await app._refresh_task_queue()
+            refreshed = tui.update_task_queue.call_args.args[0].plain
+            assert "alpha task" in refreshed
+            assert "beta task" not in refreshed
+
+            await app._set_queue_project(None)
+            unfiltered = tui.update_task_queue.call_args.args[0].plain
+            assert "alpha task" in unfiltered
+            assert "beta task" in unfiltered
+        finally:
+            await app.stop()
+
+
+@pytest.mark.asyncio
+async def test_queue_project_filter_shows_empty_state(tmp_path: Path) -> None:
+    alpha_path = tmp_path / "alpha"
+    beta_path = tmp_path / "beta"
+    alpha_path.mkdir()
+    beta_path.mkdir()
+    app = MasterApp(MasterConfig(
+        root=tmp_path,
+        data_dir=tmp_path / "data",
+        projects=(
+            ProjectConfig(name="alpha", path=alpha_path),
+            ProjectConfig(name="beta", path=beta_path),
+        ),
+        voice=VoiceConfig(enabled=False),
+        models=ModelConfig(),
+    ))
+
+    with patch("master.app.MasterTUI") as mock_tui_cls, \
+         patch("master.app.SessionPool") as mock_pool_cls, \
+         patch("master.app.OpenCodeClient") as mock_client_cls, \
+         patch("master.app.LiveServer") as mock_live_cls:
+        mock_pool_cls.return_value = AsyncMock()
+        mock_client_cls.return_value = MagicMock()
+        tui = MagicMock()
+        tui.is_running = True
+        mock_tui_cls.return_value = tui
+        mock_live_cls.return_value = AsyncMock()
+        await app.start()
+
+        try:
+            await app._store.execute(
+                "INSERT INTO tasks (id, project, status, kind, summary) "
+                "VALUES ('alpha-task', 'alpha', 'queued', 'feature', 'alpha task')",
+            )
+
+            await app._set_queue_project("beta")
+
+            assert tui.update_task_queue.call_args.args[0] == "  (no tasks for beta)"
+        finally:
+            await app.stop()
+
+
+@pytest.mark.asyncio
+async def test_queue_project_filter_is_applied_before_row_limit(tmp_path: Path) -> None:
+    alpha_path = tmp_path / "alpha"
+    beta_path = tmp_path / "beta"
+    alpha_path.mkdir()
+    beta_path.mkdir()
+    app = MasterApp(MasterConfig(
+        root=tmp_path,
+        data_dir=tmp_path / "data",
+        projects=(
+            ProjectConfig(name="alpha", path=alpha_path),
+            ProjectConfig(name="beta", path=beta_path),
+        ),
+        voice=VoiceConfig(enabled=False),
+        models=ModelConfig(),
+    ))
+
+    with patch("master.app.MasterTUI") as mock_tui_cls, \
+         patch("master.app.SessionPool") as mock_pool_cls, \
+         patch("master.app.OpenCodeClient") as mock_client_cls, \
+         patch("master.app.LiveServer") as mock_live_cls:
+        mock_pool_cls.return_value = AsyncMock()
+        mock_client_cls.return_value = MagicMock()
+        tui = MagicMock()
+        tui.is_running = True
+        mock_tui_cls.return_value = tui
+        mock_live_cls.return_value = AsyncMock()
+        await app.start()
+
+        try:
+            for index in range(30):
+                await app._store.execute(
+                    "INSERT INTO tasks (id, project, status, kind, summary, created_at) "
+                    "VALUES (?, 'alpha', 'queued', 'feature', ?, ?)",
+                    (f"alpha-{index:02d}", f"alpha {index:02d}", f"2026-01-01T00:{index:02d}:00"),
+                )
+            await app._store.execute(
+                "INSERT INTO tasks (id, project, status, kind, summary, created_at) "
+                "VALUES ('beta-task', 'beta', 'queued', 'feature', 'beta visible', "
+                "'2026-01-02T00:00:00')",
+            )
+
+            await app._set_queue_project("beta")
+
+            rendered = tui.update_task_queue.call_args.args[0]
+            assert isinstance(rendered, Text)
+            assert "beta visible" in rendered.plain
+        finally:
+            await app.stop()
+
+
+@pytest.mark.asyncio
 async def test_queue_selection_does_not_delete_tasks_and_survives_restart(
     tmp_path: Path,
 ) -> None:
@@ -365,13 +515,18 @@ async def test_queue_selection_does_not_delete_tasks_and_survives_restart(
 
 
 @pytest.mark.asyncio
-async def test_clearq_cancels_active_tasks_and_preserves_history(tmp_path: Path) -> None:
-    project_path = tmp_path / "myapp"
-    project_path.mkdir()
+async def test_clearq_is_global_while_queue_is_project_filtered(tmp_path: Path) -> None:
+    alpha_path = tmp_path / "alpha"
+    beta_path = tmp_path / "beta"
+    alpha_path.mkdir()
+    beta_path.mkdir()
     app = MasterApp(MasterConfig(
         root=tmp_path,
         data_dir=tmp_path / "data",
-        projects=(ProjectConfig(name="myapp", path=project_path),),
+        projects=(
+            ProjectConfig(name="alpha", path=alpha_path),
+            ProjectConfig(name="beta", path=beta_path),
+        ),
         voice=VoiceConfig(enabled=False),
         models=ModelConfig(),
     ))
@@ -387,15 +542,15 @@ async def test_clearq_cancels_active_tasks_and_preserves_history(tmp_path: Path)
         await app.start()
 
         try:
-            for task_id, status in (
-                ("queued-task", "queued"),
-                ("running-task", "running"),
-                ("done-task", "done"),
+            for task_id, project, status in (
+                ("queued-task", "alpha", "queued"),
+                ("running-task", "beta", "running"),
+                ("done-task", "beta", "done"),
             ):
                 await app._store.execute(
                     "INSERT INTO tasks (id, project, status, kind, summary) "
-                    "VALUES (?, 'myapp', ?, 'feature', ?)",
-                    (task_id, status, task_id),
+                    "VALUES (?, ?, ?, 'feature', ?)",
+                    (task_id, project, status, task_id),
                 )
 
             planner = asyncio.create_task(
@@ -404,6 +559,7 @@ async def test_clearq_cancels_active_tasks_and_preserves_history(tmp_path: Path)
             app._planner_tasks.add(planner)
             planner.add_done_callback(app._on_planner_done)
 
+            await app._set_queue_project("alpha")
             await app._handle_input("/clearq")
 
             rows = await app._store.fetch_all(

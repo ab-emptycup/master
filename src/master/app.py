@@ -74,6 +74,7 @@ class MasterApp:
         self._planner_tasks: set[asyncio.Task] = set()
         self._background_tasks: list[asyncio.Task] = []
         self._queue_cleared = False
+        self._queue_project: str | None = None
 
     async def start(self) -> None:
         self._config.data_dir.mkdir(parents=True, exist_ok=True)
@@ -117,6 +118,8 @@ class MasterApp:
         self._tui = MasterTUI(
             on_input=self._handle_input,
             on_answer=self._handle_answer,
+            projects=tuple(project.name for project in self._config.projects),
+            on_queue_project=self._set_queue_project,
         )
 
         async def _on_event(record: EventRecord) -> None:
@@ -435,26 +438,40 @@ class MasterApp:
             except Exception:
                 logger.exception("queue refresh error")
 
+    async def _set_queue_project(self, project: str | None) -> None:
+        self._queue_project = project
+        await self._refresh_task_queue()
+
     async def _refresh_task_queue(self) -> None:
         if not self._store or not self._tui or not self._tui.is_running:
             return
         if self._queue_cleared:
             self._tui.update_task_queue("  (no tasks)")
             return
-        rows = await self._store.fetch_all(
+        project_filter = "WHERE t.project = ? " if self._queue_project else ""
+        params = (self._queue_project,) if self._queue_project else ()
+        query = (
             "SELECT t.id, t.project, t.status, t.summary, t.output_tokens, "
             "(SELECT COUNT(*) FROM workers w WHERE w.task_id = t.id "
             " AND w.status IN ('starting', 'running')) as active_workers "
             "FROM tasks t "
+            + project_filter
+            +
             "ORDER BY CASE WHEN t.status IN ('done', 'failed', 'cancelled') "
             "THEN 1 ELSE 0 END, "
             "CASE WHEN t.status NOT IN ('done', 'failed', 'cancelled') "
             "THEN t.created_at END ASC, "
             "CASE WHEN t.status IN ('done', 'failed', 'cancelled') "
-            "THEN t.updated_at END DESC, t.id ASC LIMIT 30",
+            "THEN t.updated_at END DESC, t.id ASC LIMIT 30"
         )
+        rows = await self._store.fetch_all(query, params)
         if not rows:
-            self._tui.update_task_queue("  (no tasks)")
+            empty_state = (
+                f"  (no tasks for {self._queue_project})"
+                if self._queue_project
+                else "  (no tasks)"
+            )
+            self._tui.update_task_queue(empty_state)
             return
 
         grouped_rows: dict[str, list[Any]] = {}

@@ -71,6 +71,7 @@ class MasterTUI(App):
     BINDINGS = [
         Binding("ctrl+q", "quit", "Quit", priority=True),
         Binding("ctrl+c", "quit", "Quit", show=False, priority=True),
+        Binding("ctrl+p", "cycle_queue_project", "Queue project", priority=True),
         Binding("tab", "toggle_inbox_focus", "Inbox", show=False),
     ]
 
@@ -78,11 +79,16 @@ class MasterTUI(App):
         self,
         on_input: Callable[[str], Awaitable[None]] | None = None,
         on_answer: Callable[[str, list], Awaitable[None]] | None = None,
+        projects: tuple[str, ...] = (),
+        on_queue_project: Callable[[str | None], Awaitable[None]] | None = None,
         **kwargs,
     ) -> None:
         super().__init__(**kwargs)
         self._on_input = on_input
         self._on_answer = on_answer
+        self._queue_projects = (None, *projects)
+        self._queue_project_index = 0
+        self._on_queue_project = on_queue_project
 
     def compose(self) -> ComposeResult:
         with Horizontal(id="workspace"):
@@ -95,7 +101,7 @@ class MasterTUI(App):
                     placeholder="Give master a task...",
                 )
             with Vertical(id="queue-pane"):
-                yield Static("QUEUE", classes="section-heading")
+                yield Static("QUEUE — All", id="queue-heading", classes="section-heading")
                 yield RichLog(id="task-queues", wrap=True, highlight=False, markup=False)
 
     def on_mount(self) -> None:
@@ -134,6 +140,18 @@ class MasterTUI(App):
             self.query_one("#task-input", InputPanel).focus()
         else:
             inbox.focus()
+
+    def action_cycle_queue_project(self) -> None:
+        self._queue_project_index = (
+            self._queue_project_index + 1
+        ) % len(self._queue_projects)
+        project = self._queue_projects[self._queue_project_index]
+        label = project or "All"
+        self.query_one("#queue-heading", Static).update(f"QUEUE — {label}")
+        if self._on_queue_project:
+            result = self._on_queue_project(project)
+            if asyncio.iscoroutine(result):
+                asyncio.create_task(result)
 
     def clear_stream(self) -> None:
         self.query_one("#stream", StreamPanel).clear()
