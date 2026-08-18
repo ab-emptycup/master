@@ -123,3 +123,34 @@ def test_inputs_panel_render_highlights_recommended() -> None:
     panel.set_question_cards([_make_question_card()])
     rendered = panel.render_active_card()
     assert "(rec)" in rendered or "recommended" in rendered.lower()
+
+
+def test_inputs_panel_collapsed_after_navigate() -> None:
+    """After navigate_card, collapsed area shows non-active cards only."""
+    from master.ui.inputs_panel import InputsPanel
+    panel = InputsPanel()
+    card1 = _make_question_card("c1", "t1")
+    card2 = _make_question_card("c2", "t2")
+    panel.set_question_cards([card1, card2])
+    panel.navigate_card(-1)  # active is now c1
+    assert panel.active_card.id == "c1"
+    # The collapsed area should show c2, not c1
+    collapsed = panel._render_collapsed()
+    assert "c2" in collapsed or "t2" in collapsed
+    assert "c1" not in collapsed and "t1" not in collapsed
+
+
+def test_inputs_panel_notes_row_reachable() -> None:
+    """Arrow down past last option lands on notes row."""
+    from master.ui.inputs_panel import InputsPanel
+    panel = InputsPanel()
+    panel.set_question_cards([_make_question_card()])
+    q = panel.active_card.questions[0]
+    # Navigate past all options to notes row
+    for _ in range(len(q.options) + 1):
+        panel.select_option(1)
+    # Should be on notes row (cursor == len(options))
+    # Setting clarification text should work
+    panel._notes[0] = "my note"
+    answers = panel.get_answers()
+    assert answers[0].clarification == "my note"

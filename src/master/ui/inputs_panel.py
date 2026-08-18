@@ -9,9 +9,6 @@ from textual.widgets import Static
 
 from master.core.entities import Answer, CompoundCard, Question
 
-# Sentinel option index for the trailing notes row.
-NOTES_ROW = -1
-
 
 class InputsPanel(Widget):
     """Right-column panel showing stacked compound question cards."""
@@ -117,7 +114,7 @@ class InputsPanel(Widget):
             return
         q = card.questions[self._question_index]
         cursor = self._selections.get(self._question_index, q.recommended)
-        if cursor == NOTES_ROW or cursor >= len(q.options):
+        if cursor >= len(q.options):
             return
         if q.multi_select:
             selected = self._multi_selections.setdefault(self._question_index, set())
@@ -186,7 +183,7 @@ class InputsPanel(Widget):
                     typed = self._other_text.get(i, "")
                     line += f" [italic]{typed}▏[/italic]"
                 lines.append(line)
-            notes_pointer = "▸ " if is_focused and cursor == NOTES_ROW else "  "
+            notes_pointer = "▸ " if is_focused and cursor == len(q.options) else "  "
             notes_text = self._notes.get(i, "")
             lines.append(f"  {notes_pointer}[dim]notes: {notes_text}[/dim]")
         return "\n".join(lines)
@@ -196,7 +193,8 @@ class InputsPanel(Widget):
             return ""
         return "\n".join(
             f"▪ {card.task_id} ({len(card.questions)} questions)"
-            for card in self._cards[:-1]
+            for i, card in enumerate(self._cards)
+            if i != self._active_index
         )
 
     def _refresh_display(self) -> None:
@@ -217,7 +215,7 @@ class InputsPanel(Widget):
             cursor < len(q.options)
             and q.options[cursor].lower() == "other"
         )
-        typing_notes = cursor == NOTES_ROW
+        typing_notes = cursor == len(q.options)
 
         if event.key == "shift+up":
             self.navigate_card(-1)
