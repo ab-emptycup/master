@@ -42,6 +42,9 @@ class Task:
     created_at: str = field(default_factory=_now)
     updated_at: str = field(default_factory=_now)
 
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "summary", self.summary[:40])
+
 
 @dataclass(frozen=True, slots=True)
 class Worker:

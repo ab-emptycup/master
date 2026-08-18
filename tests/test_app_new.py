@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from master.app import MasterApp
+from master.app import MasterApp, _format_tokens
 from master.config import MasterConfig, ProjectConfig, VoiceConfig, ModelConfig
 
 
@@ -34,6 +34,10 @@ def test_app_initializes(app: MasterApp) -> None:
     assert app is not None
     assert app._store is None
     assert app._bus is None
+
+
+def test_format_tokens_wraps_compact_count_in_brackets() -> None:
+    assert _format_tokens(23_300) == " [23.3K]"
 
 
 @pytest.mark.asyncio

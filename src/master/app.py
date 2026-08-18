@@ -38,10 +38,10 @@ def _format_tokens(n: int) -> str:
     if n <= 0:
         return ""
     if n < 1000:
-        return f" {n}"
+        return f" [{n}]"
     if n < 1_000_000:
-        return f" {n / 1000:.1f}K"
-    return f" {n / 1_000_000:.1f}M"
+        return f" [{n / 1000:.1f}K]"
+    return f" [{n / 1_000_000:.1f}M]"
 
 
 _TASK_STATUS_STYLES = {
