@@ -19,11 +19,16 @@ clarification_timeout = 60
 vad_threshold = 0.6
 explicit_send = true
 
+[backends]
+router = "claude"
+planner = "claude"
+worker = "claude"
+
 [models]
-router = "azure-cognitive-services/gpt-5.6-luna"
-manager = "azure-cognitive-services/gpt-5.6-luna"
-planner = "azure-cognitive-services/gpt-5.6-sol"
-worker = "azure-cognitive-services/gpt-5.6-terra"
+router = "claude-haiku-4-5"
+planner = "claude-opus-5"
+worker = "claude-sonnet-5"
+researcher = "claude-opus-5"
 
 [[projects]]
 name = "master"

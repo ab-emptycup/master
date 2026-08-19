@@ -72,12 +72,15 @@ VALID_BACKENDS = frozenset({"acp", "openai-agents", "claude"})
 @dataclass(frozen=True, slots=True)
 class BackendConfig:
     router: str = "acp"
-    manager: str = "acp"
     planner: str = "acp"
     worker: str = "acp"
+    researcher: str = "acp"
+
+    _ROLE_TO_FIELD = {"master": "router"}
 
     def for_role(self, role: str) -> str:
-        return getattr(self, role, "acp")
+        field = self._ROLE_TO_FIELD.get(role, role)
+        return getattr(self, field, "acp")
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,9 +189,9 @@ class MasterConfig:
                 raise ValueError(f"unknown backend {val!r} for role {key!r}")
         backends = BackendConfig(
             router=backend_row.get("router", "acp"),
-            manager=backend_row.get("manager", "acp"),
             planner=backend_row.get("planner", "acp"),
             worker=backend_row.get("worker", "acp"),
+            researcher=backend_row.get("researcher", "acp"),
         )
         data_dir = (base / str(settings.get("data_dir", "data"))).resolve()
         max_total_workers = max(1, int(settings.get("max_total_workers", 12)))

@@ -29,7 +29,7 @@ def test_backends_default_all_roles_to_acp(tmp_path: Path) -> None:
     assert config.backends.router == "acp"
     assert config.backends.planner == "acp"
     assert config.backends.worker == "acp"
-    assert config.backends.manager == "acp"
+    assert config.backends.researcher == "acp"
 
 
 def test_backends_parsed_from_toml(tmp_path: Path) -> None:
@@ -44,7 +44,7 @@ def test_backends_parsed_from_toml(tmp_path: Path) -> None:
     assert config.backends.router == "acp"
     assert config.backends.planner == "openai-agents"
     assert config.backends.worker == "openai-agents"
-    assert config.backends.manager == "acp"
+    assert config.backends.researcher == "acp"
 
 
 def test_backends_reject_unknown_backend_name(tmp_path: Path) -> None:
@@ -71,4 +71,5 @@ def test_backends_for_role_returns_backend_by_role_enum(tmp_path: Path) -> None:
 
     assert config.backends.for_role(Role.WORKER) == "openai-agents"
     assert config.backends.for_role(Role.PLANNER) == "acp"
-    assert config.backends.for_role(Role.MASTER) == "acp"
+    assert config.backends.for_role(Role.MASTER) == "acp"  # maps to 'router' field
+    assert config.backends.for_role(Role.RESEARCHER) == "acp"
