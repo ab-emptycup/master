@@ -275,7 +275,7 @@ class BrainstormRunner:
         )
 
 
-class BrainstormPool:
+class ResearcherPool:
     """Tracks and supervises concurrently running brainstorm sessions."""
 
     def __init__(
@@ -323,7 +323,9 @@ class BrainstormPool:
         task = self._tasks.pop(session_id, None)
         if task and not task.done():
             task.cancel()
-        self._sessions.pop(session_id, None)
+        session = self._sessions.get(session_id)
+        if session:
+            object.__setattr__(session, "status", BrainstormStatus.CANCELLED)
         await self._store.execute(
             "UPDATE brainstorm_sessions SET status = ? WHERE id = ?",
             (BrainstormStatus.CANCELLED.value, session_id),
@@ -334,6 +336,13 @@ class BrainstormPool:
         )
 
     def active(self, project: str | None = None) -> list[BrainstormSession]:
+        terminal = {BrainstormStatus.DONE, BrainstormStatus.CANCELLED}
+        sessions = [s for s in self._sessions.values() if s.status not in terminal]
+        if project:
+            sessions = [s for s in sessions if s.project == project]
+        return sessions
+
+    def all_sessions(self, project: str | None = None) -> list[BrainstormSession]:
         sessions = list(self._sessions.values())
         if project:
             sessions = [s for s in sessions if s.project == project]
@@ -343,7 +352,6 @@ class BrainstormPool:
         return self._sessions.get(session_id)
 
     def _on_done(self, session_id: str, task: asyncio.Task) -> None:
-        self._sessions.pop(session_id, None)
         self._tasks.pop(session_id, None)
         if not task.cancelled() and task.exception():
             logger.warning(

@@ -420,7 +420,7 @@ async def test_handle_brainstorm_route_starts_session(app: MasterApp) -> None:
     app._bus = AsyncMock()
     app._router = MagicMock()
     app._tui = MagicMock()
-    app._brainstorm_pool = AsyncMock()
+    app._researcher_pool = AsyncMock()
 
     async def route(text: str) -> list[RouteResult]:
         return [RouteResult(
@@ -432,8 +432,8 @@ async def test_handle_brainstorm_route_starts_session(app: MasterApp) -> None:
 
     await app._handle_input("let's brainstorm caching")
 
-    app._brainstorm_pool.start.assert_awaited_once()
-    call_args = app._brainstorm_pool.start.call_args
+    app._researcher_pool.start.assert_awaited_once()
+    call_args = app._researcher_pool.start.call_args
     assert call_args.args[0].name == "myapp"
     assert call_args.args[1] == "caching"
     assert call_args.kwargs["model"] == app._config.models.researcher
@@ -449,7 +449,7 @@ async def test_handle_brainstorm_route_unknown_project_skips(app: MasterApp) -> 
     app._bus = AsyncMock()
     app._router = MagicMock()
     app._tui = MagicMock()
-    app._brainstorm_pool = AsyncMock()
+    app._researcher_pool = AsyncMock()
 
     async def route(text: str) -> list[RouteResult]:
         return [RouteResult(
@@ -461,7 +461,7 @@ async def test_handle_brainstorm_route_unknown_project_skips(app: MasterApp) -> 
 
     await app._handle_input("let's brainstorm caching")
 
-    app._brainstorm_pool.start.assert_not_awaited()
+    app._researcher_pool.start.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -471,12 +471,12 @@ async def test_brainstorm_command_lists_sessions(app: MasterApp) -> None:
     from master.core.enums import BrainstormStatus
 
     app._tui = MagicMock()
-    app._brainstorm_pool = MagicMock()
+    app._researcher_pool = MagicMock()
     session = BrainstormSession(
         session_id="bs-1", project="myapp", topic="caching",
         status=BrainstormStatus.RESEARCHING,
     )
-    app._brainstorm_pool.active = MagicMock(return_value=[session])
+    app._researcher_pool.active = MagicMock(return_value=[session])
 
     await app._handle_command("/brainstorm")
 
@@ -490,8 +490,8 @@ async def test_brainstorm_command_lists_sessions(app: MasterApp) -> None:
 async def test_brainstorm_command_no_sessions(app: MasterApp) -> None:
     """'/brainstorm' with no active sessions reports that, without erroring."""
     app._tui = MagicMock()
-    app._brainstorm_pool = MagicMock()
-    app._brainstorm_pool.active = MagicMock(return_value=[])
+    app._researcher_pool = MagicMock()
+    app._researcher_pool.active = MagicMock(return_value=[])
 
     await app._handle_command("/brainstorm")
 
@@ -502,11 +502,11 @@ async def test_brainstorm_command_no_sessions(app: MasterApp) -> None:
 async def test_brainstorm_cancel_command(app: MasterApp) -> None:
     """'/brainstorm cancel <id>' cancels the session."""
     app._tui = MagicMock()
-    app._brainstorm_pool = AsyncMock()
+    app._researcher_pool = AsyncMock()
 
     await app._handle_command("/brainstorm cancel bs-1")
 
-    app._brainstorm_pool.cancel.assert_awaited_once_with("bs-1")
+    app._researcher_pool.cancel.assert_awaited_once_with("bs-1")
     app._tui.add_event.assert_called_once_with(None, "cancelled brainstorm bs-1")
 
 
@@ -539,7 +539,7 @@ async def test_refresh_task_queue_includes_brainstorm_sessions(tmp_path: Path) -
         await app.start()
 
         try:
-            app._brainstorm_pool.active = MagicMock(return_value=[
+            app._researcher_pool.active = MagicMock(return_value=[
                 BrainstormSession(
                     session_id="bs-1", project="myapp", topic="caching",
                     status=BrainstormStatus.RESEARCHING,

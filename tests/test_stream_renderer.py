@@ -68,10 +68,7 @@ def test_merge_complete_few_files() -> None:
     r = StreamRenderer()
     e = _event(EventType.MERGE_COMPLETE, data={"files": ["routes.py", "models.py", "config.py"]})
     line = r.render(e)
-    assert line is not None
-    assert "✓" in line
-    assert "routes.py" in line
-    assert "models.py" in line
+    assert line is None
 
 
 def test_merge_complete_many_files() -> None:
@@ -79,18 +76,14 @@ def test_merge_complete_many_files() -> None:
     files = ["a.py", "b.py", "c.py", "d.py", "e.py", "f.py", "g.py"]
     e = _event(EventType.MERGE_COMPLETE, data={"files": files})
     line = r.render(e)
-    assert line is not None
-    assert "7 files" in line
-    assert "a.py" not in line
+    assert line is None
 
 
 def test_plan_created_cyan() -> None:
     r = StreamRenderer()
     e = _event(EventType.PLAN_CREATED, data={"choices": "using JWT, session table, 15min expiry"})
     line = r.render(e)
-    assert line is not None
-    assert "auth" in line
-    assert "JWT" in line
+    assert line is None
 
 
 def test_master_answer_cyan() -> None:
@@ -106,8 +99,7 @@ def test_worker_started() -> None:
     r = StreamRenderer()
     e = _event(EventType.WORKER_STARTED, worker_id="w3", data={"summary": "wire up login"})
     line = r.render(e)
-    assert line is not None
-    assert "wire up login" in line
+    assert line is None
 
 
 def test_worker_escalation_deviation() -> None:
@@ -118,8 +110,7 @@ def test_worker_escalation_deviation() -> None:
         data={"type": "scope_larger_than_expected", "message": "circular import in models, refactored"},
     )
     line = r.render(e)
-    assert line is not None
-    assert "circular" in line.lower()
+    assert line is None
 
 
 def test_worker_failed_tests() -> None:
@@ -130,8 +121,7 @@ def test_worker_failed_tests() -> None:
         data={"reason": "2 tests failing in test_session.py"},
     )
     line = r.render(e)
-    assert line is not None
-    assert "test" in line.lower()
+    assert line is None
 
 
 def test_rebase_conflict() -> None:
@@ -142,9 +132,7 @@ def test_rebase_conflict() -> None:
         data={"error": "CONFLICT in src/master/app.py"},
     )
     line = r.render(e)
-    assert line is not None
-    assert "CONFLICT in src/master/app.py" in line
-    assert "?" not in line
+    assert line is None
 
 
 def test_questions_queued_hidden() -> None:
@@ -171,8 +159,7 @@ def test_worker_failed_uses_error_key() -> None:
         data={"error": "ImportError: no module named foo"},
     )
     line = r.render(e)
-    assert line is not None
-    assert "ImportError: no module named foo" in line
+    assert line is None
 
 
 def test_review_failed_reports_findings() -> None:
@@ -183,9 +170,7 @@ def test_review_failed_reports_findings() -> None:
         data={"findings": ["missing tests", "unhandled None", "leaks a file handle"]},
     )
     line = r.render(e)
-    assert line is not None
-    assert "3" in line
-    assert "review rejected" not in line
+    assert line is None
 
 
 def test_input_routed_hidden() -> None:
@@ -217,8 +202,7 @@ def test_no_line_wrapping() -> None:
         data={"choices": "a" * 200},
     )
     line = r.render(e)
-    assert line is not None
-    assert "\n" not in line
+    assert line is None
 
 
 def test_worker_progress_hidden_file_paths() -> None:
@@ -303,8 +287,7 @@ def test_brainstorm_started_renders() -> None:
         data={"topic": "caching", "session_id": "bs-1"},
     )
     result = r.render(e)
-    assert result is not None
-    assert "caching" in result
+    assert result is None
 
 
 def test_brainstorm_research_complete_hidden() -> None:

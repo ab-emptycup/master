@@ -14,7 +14,7 @@ from master.db.schema import initialize
 from master.db.store import Store
 from master.events.bus import EventBus
 from master.events.types import EventType
-from master.harness.brainstorm import BrainstormPool
+from master.harness.brainstorm import ResearcherPool
 from master.inbox.manager import InboxManager
 from master.sessions.pool import SessionPool
 
@@ -95,7 +95,7 @@ async def test_full_brainstorm_flow(
 
     mock_pool.send = AsyncMock(side_effect=mock_send)
 
-    pool = BrainstormPool(
+    pool = ResearcherPool(
         store=store, bus=bus, inbox=inbox,
         session_pool=mock_pool, data_dir=tmp_path / "data",
     )
@@ -156,7 +156,7 @@ async def test_brainstorm_cancel(
     # LLM hangs (never responds) to simulate long research
     mock_pool.send = AsyncMock(side_effect=asyncio.CancelledError)
 
-    pool = BrainstormPool(
+    pool = ResearcherPool(
         store=store, bus=bus, inbox=inbox,
         session_pool=mock_pool, data_dir=tmp_path / "data",
     )
@@ -188,7 +188,7 @@ async def test_brainstorm_multiple_parallel_sessions(
     other_project = ProjectConfig(name="other", path=tmp_path / "other")
     (tmp_path / "other").mkdir()
 
-    pool = BrainstormPool(
+    pool = ResearcherPool(
         store=store, bus=bus, inbox=inbox,
         session_pool=mock_pool, data_dir=tmp_path / "data",
     )

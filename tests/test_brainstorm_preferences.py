@@ -13,7 +13,7 @@ from master.core.enums import BrainstormStatus
 from master.db.schema import initialize
 from master.db.store import Store
 from master.events.bus import EventBus
-from master.harness.brainstorm import BrainstormPool, BrainstormRunner
+from master.harness.brainstorm import ResearcherPool, BrainstormRunner
 from master.inbox.manager import InboxManager
 from master.intelligence.experiences import ExperienceRecorder
 from master.sessions.pool import SessionPool
@@ -214,7 +214,7 @@ async def test_brainstorm_pool_passes_experiences_through(
 
     mock_pool.send = AsyncMock(side_effect=mock_send)
 
-    pool = BrainstormPool(
+    pool = ResearcherPool(
         store=store, bus=bus, inbox=inbox,
         session_pool=mock_pool, data_dir=tmp_path / "data",
         experiences=experiences,

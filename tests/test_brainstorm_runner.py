@@ -241,13 +241,13 @@ async def test_runner_designing_no_questions_treated_as_done(
 
 
 async def test_pool_start_creates_session(store, bus, inbox, mock_pool, project, tmp_path) -> None:
-    from master.harness.brainstorm import BrainstormPool
+    from master.harness.brainstorm import ResearcherPool
 
     mock_pool.send = AsyncMock(return_value=json.dumps({
         "context": "", "questions": [], "phase": "done", "spec": "# Spec",
     }))
 
-    pool = BrainstormPool(
+    pool = ResearcherPool(
         store=store, bus=bus, inbox=inbox, session_pool=mock_pool,
         data_dir=tmp_path / "data",
     )
@@ -260,13 +260,13 @@ async def test_pool_start_creates_session(store, bus, inbox, mock_pool, project,
 async def test_pool_active_returns_sessions(
     store, bus, inbox, mock_pool, project, tmp_path,
 ) -> None:
-    from master.harness.brainstorm import BrainstormPool
+    from master.harness.brainstorm import ResearcherPool
 
     mock_pool.send = AsyncMock(return_value=json.dumps({
         "context": "", "questions": [], "phase": "done", "spec": "# Spec",
     }))
 
-    pool = BrainstormPool(
+    pool = ResearcherPool(
         store=store, bus=bus, inbox=inbox, session_pool=mock_pool,
         data_dir=tmp_path / "data",
     )
@@ -279,7 +279,7 @@ async def test_pool_active_returns_sessions(
 async def test_pool_active_filters_by_project(
     store, bus, inbox, mock_pool, project, tmp_path,
 ) -> None:
-    from master.harness.brainstorm import BrainstormPool
+    from master.harness.brainstorm import ResearcherPool
 
     mock_pool.send = AsyncMock(return_value=json.dumps({
         "context": "", "questions": [], "phase": "done", "spec": "# Spec",
@@ -288,7 +288,7 @@ async def test_pool_active_filters_by_project(
     other_project = ProjectConfig(name="other", path=tmp_path / "other")
     (tmp_path / "other").mkdir()
 
-    pool = BrainstormPool(
+    pool = ResearcherPool(
         store=store, bus=bus, inbox=inbox, session_pool=mock_pool,
         data_dir=tmp_path / "data",
     )
@@ -301,13 +301,13 @@ async def test_pool_active_filters_by_project(
 
 
 async def test_pool_cancel(store, bus, inbox, mock_pool, project, tmp_path) -> None:
-    from master.harness.brainstorm import BrainstormPool
+    from master.harness.brainstorm import ResearcherPool
 
     mock_pool.send = AsyncMock(return_value=json.dumps({
         "context": "", "questions": [], "phase": "done", "spec": "# Spec",
     }))
 
-    pool = BrainstormPool(
+    pool = ResearcherPool(
         store=store, bus=bus, inbox=inbox, session_pool=mock_pool,
         data_dir=tmp_path / "data",
     )
@@ -317,13 +317,13 @@ async def test_pool_cancel(store, bus, inbox, mock_pool, project, tmp_path) -> N
 
 
 async def test_pool_get_returns_session(store, bus, inbox, mock_pool, project, tmp_path) -> None:
-    from master.harness.brainstorm import BrainstormPool
+    from master.harness.brainstorm import ResearcherPool
 
     mock_pool.send = AsyncMock(return_value=json.dumps({
         "context": "", "questions": [], "phase": "done", "spec": "# Spec",
     }))
 
-    pool = BrainstormPool(
+    pool = ResearcherPool(
         store=store, bus=bus, inbox=inbox, session_pool=mock_pool,
         data_dir=tmp_path / "data",
     )

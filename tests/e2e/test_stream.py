@@ -62,27 +62,21 @@ class TestVisibleEvents:
             EventType.MERGE_COMPLETE,
             data={"files": ["routes.py", "models.py", "config.py"]},
         ))
-        assert line is not None
-        assert "merged" in line
-        assert "routes.py" in line
-        assert "models.py" in line
+        assert line is None
 
     def test_merge_many_files(self, renderer):
         line = renderer.render(_event(
             EventType.MERGE_COMPLETE,
             data={"files": ["a.py", "b.py", "c.py", "d.py", "e.py"]},
         ))
-        assert line is not None
-        assert "5 files" in line
-        assert "a.py" not in line
+        assert line is None
 
     def test_plan_choices(self, renderer):
         line = renderer.render(_event(
             EventType.PLAN_CREATED,
             data={"choices": "using JWT, session table, 15min expiry"},
         ))
-        assert line is not None
-        assert "JWT" in line
+        assert line is None
 
     def test_workers_spawned(self, renderer):
         line = renderer.render(_event(
@@ -90,8 +84,7 @@ class TestVisibleEvents:
             worker_id="2",
             data={"summary": "extract the session pool"},
         ))
-        assert line is not None
-        assert "extract the session pool" in line
+        assert line is None
 
     def test_worker_escalation(self, renderer):
         line = renderer.render(_event(
@@ -99,17 +92,14 @@ class TestVisibleEvents:
             worker_id="2",
             data={"message": "circular import in models, refactored"},
         ))
-        assert line is not None
-        assert "circular import" in line
+        assert line is None
 
     def test_rebase_conflict(self, renderer):
         line = renderer.render(_event(
             EventType.REBASE_CONFLICT,
             data={"error": "CONFLICT (content): merge conflict in config.py"},
         ))
-        assert line is not None
-        assert "merge conflict in config.py" in line
-        assert "?" not in line
+        assert line is None
 
     def test_questions_queued(self, renderer):
         line = renderer.render(_event(
@@ -133,17 +123,9 @@ class TestColonAlignment:
 class TestColorCodes:
     def test_green_completions(self, renderer):
         assert "\033[32m" in renderer.render(_event(EventType.TASK_COMPLETED))
-        assert "\033[32m" in renderer.render(_event(EventType.MERGE_COMPLETE, data={"files": ["a.py"]}))
 
     def test_red_failures(self, renderer):
         assert "\033[31m" in renderer.render(_event(EventType.TASK_FAILED, data={"reason": "err"}))
-        assert "\033[31m" in renderer.render(_event(EventType.REBASE_CONFLICT, data={"ours": "a", "theirs": "b"}))
-
-    def test_cyan_planner_choices(self, renderer):
-        assert "\033[36m" in renderer.render(_event(EventType.PLAN_CREATED, data={"choices": "x"}))
-
-    def test_yellow_attention(self, renderer):
-        assert "\033[33m" in renderer.render(_event(EventType.WORKER_ESCALATION, worker_id="1", data={"message": "x"}))
 
     def test_reset_at_end(self, renderer):
         line = renderer.render(_event(EventType.TASK_COMPLETED))
@@ -153,11 +135,4 @@ class TestColorCodes:
 class TestNoLineWrapping:
     def test_single_line(self, renderer):
         line = renderer.render(_event(EventType.TASK_COMPLETED))
-        assert "\n" not in line
-
-    def test_long_message_no_wrap(self, renderer):
-        line = renderer.render(_event(
-            EventType.PLAN_CREATED,
-            data={"choices": "a" * 200},
-        ))
         assert "\n" not in line

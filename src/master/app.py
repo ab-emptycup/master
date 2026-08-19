@@ -16,7 +16,7 @@ from master.db.schema import initialize
 from master.db.store import Store
 from master.events.bus import EventBus
 from master.events.types import EventRecord, EventType
-from master.harness.brainstorm import BrainstormPool
+from master.harness.brainstorm import ResearcherPool
 from master.hygiene.policy import HygieneConfig
 from master.hygiene.service import HygieneService
 from master.inbox.manager import InboxManager
@@ -66,7 +66,7 @@ class MasterApp:
         self._pool: SessionPool | None = None
         self._router: MasterRouter | None = None
         self._inbox: InboxManager | None = None
-        self._brainstorm_pool: BrainstormPool | None = None
+        self._researcher_pool: ResearcherPool | None = None
         self._worktrees: WorktreeManager | None = None
         self._workers: WorkerManager | None = None
         self._experiences: ExperienceRecorder | None = None
@@ -99,7 +99,7 @@ class MasterApp:
         )
         self._inbox = InboxManager(self._store, self._bus)
         self._experiences = ExperienceRecorder(self._store, self._bus)
-        self._brainstorm_pool = BrainstormPool(
+        self._researcher_pool = ResearcherPool(
             store=self._store, bus=self._bus, inbox=self._inbox,
             session_pool=self._pool, data_dir=self._config.data_dir,
             experiences=self._experiences,
@@ -234,9 +234,9 @@ class MasterApp:
 
             if route.action == RouteAction.BRAINSTORM:
                 project_cfg = self._find_project(route.project)
-                if project_cfg and self._brainstorm_pool:
+                if project_cfg and self._researcher_pool:
                     self._queue_cleared = False
-                    await self._brainstorm_pool.start(
+                    await self._researcher_pool.start(
                         project_cfg, route.topic,
                         model=self._config.models.researcher,
                     )
@@ -403,16 +403,16 @@ class MasterApp:
             )
 
     async def _handle_brainstorm_command(self, command: str) -> None:
-        if not self._brainstorm_pool:
+        if not self._researcher_pool:
             return
         parts = command.split()
         if len(parts) >= 3 and parts[1] == "cancel":
             session_id = parts[2]
-            await self._brainstorm_pool.cancel(session_id)
+            await self._researcher_pool.cancel(session_id)
             if self._tui:
                 self._tui.add_event(None, f"cancelled brainstorm {session_id}")
             return
-        sessions = self._brainstorm_pool.active()
+        sessions = self._researcher_pool.active()
         if not self._tui:
             return
         if not sessions:
@@ -545,18 +545,29 @@ class MasterApp:
         self._tui.update_task_queue(Text("\n").join(lines))
 
     def _brainstorm_queue_lines(self) -> list[Text]:
-        if not self._brainstorm_pool:
+        if not self._researcher_pool:
             return []
-        sessions = self._brainstorm_pool.active()
+        sessions = self._researcher_pool.all_sessions()
         if not sessions:
             return []
         lines: list[Text] = [Text(), Text("▸ brainstorming")]
         for s in sessions:
-            style = "cyan" if s.status == BrainstormStatus.RESEARCHING else "yellow"
-            lines.append(Text(
-                f"  ● {s.project}:{s.topic} ({s.status.value})",
-                style=style, no_wrap=True,
-            ))
+            if s.status == BrainstormStatus.DONE:
+                lines.append(Text(
+                    f"  ✓ {s.project}:{s.topic}",
+                    style="green", no_wrap=True,
+                ))
+            elif s.status == BrainstormStatus.CANCELLED:
+                lines.append(Text(
+                    f"  ✗ {s.project}:{s.topic}",
+                    style="red", no_wrap=True,
+                ))
+            else:
+                style = "cyan" if s.status == BrainstormStatus.RESEARCHING else "yellow"
+                lines.append(Text(
+                    f"  ● {s.project}:{s.topic} ({s.status.value})",
+                    style=style, no_wrap=True,
+                ))
         return lines
 
     async def _inbox_watcher_loop(self) -> None:
