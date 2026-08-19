@@ -235,6 +235,7 @@ class MasterApp:
             if route.action == RouteAction.BRAINSTORM:
                 project_cfg = self._find_project(route.project)
                 if project_cfg and self._brainstorm_pool:
+                    self._queue_cleared = False
                     await self._brainstorm_pool.start(
                         project_cfg, route.topic,
                         model=self._config.models.researcher,
