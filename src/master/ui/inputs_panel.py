@@ -148,8 +148,13 @@ class InputsPanel(Widget):
                     clarification=notes,
                 ))
             else:
-                cursor = self._selections.get(i, q.recommended)
-                sel = cursor if 0 <= cursor < len(q.options) else q.recommended
+                if i in self._selections:
+                    cursor = self._selections[i]
+                    sel = cursor if 0 <= cursor < len(q.options) else None
+                elif q.recommended >= 0:
+                    sel = q.recommended
+                else:
+                    sel = None
                 answers.append(Answer(question_index=i, selected_option=sel, clarification=notes))
         return answers
 
@@ -178,7 +183,7 @@ class InputsPanel(Widget):
             label = self._tab_label(q)
             answered = qi in self._selections or qi in self._multi_selections
             marker = "●" if answered else "○"
-            text = f"{marker}{label}"
+            text = f"{marker} {label}"
             if qi == self._active_tab:
                 text = f"[bold]{text}[/bold]"
             segments.append(text)

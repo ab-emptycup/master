@@ -208,9 +208,13 @@ class BrainstormRunner:
             q = questions[a.question_index] if a.question_index < len(questions) else None
             if q and a.selected_option is not None and a.selected_option < len(q.options):
                 part = f"Q: {q.text} → {q.options[a.selected_option]}"
+            elif q and a.clarification:
+                part = f"Q: {q.text} → SKIPPED (note: {a.clarification})"
+            elif q:
+                part = f"Q: {q.text} → SKIPPED"
             else:
-                part = f"Q{a.question_index}: option {a.selected_option}"
-            if a.clarification:
+                part = f"Q{a.question_index}: SKIPPED"
+            if a.clarification and "note:" not in part:
                 part += f" (note: {a.clarification})"
             parts.append(part)
         return "\n".join(parts)
