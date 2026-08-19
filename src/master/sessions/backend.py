@@ -19,6 +19,7 @@ class AgentBackend(ABC):
         cwd: Path | None = None,
         permission: str | None = None,
         model: str | None = None,
+        role: str | None = None,
     ) -> str:
         """Create a new session. Returns a session ID string."""
 

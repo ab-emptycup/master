@@ -38,6 +38,7 @@ class OpenAIAgentsBackend(AgentBackend):
         cwd: Path | None = None,
         permission: str | None = None,
         model: str | None = None,
+        role: str | None = None,
     ) -> str:
         session_id = f"oai-{uuid4().hex[:12]}"
         self._sessions[session_id] = _SDKSession(

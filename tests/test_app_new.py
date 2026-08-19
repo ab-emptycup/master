@@ -47,10 +47,10 @@ async def app_fixture(tmp_path: Path):
 
     with patch("master.app.MasterTUI") as mock_tui_cls, \
          patch("master.app.SessionPool") as mock_pool_cls, \
-         patch("master.app.OpenCodeClient") as mock_client_cls, \
+         patch("master.app.create_routing_backend") as mock_create_backend, \
          patch("master.app.LiveServer") as mock_live_cls:
         mock_pool_cls.return_value = AsyncMock()
-        mock_client_cls.return_value = MagicMock()
+        mock_create_backend.return_value = MagicMock()
         tui = MagicMock()
         tui.is_running = True
         mock_tui_cls.return_value = tui
@@ -76,11 +76,11 @@ def test_format_tokens_wraps_compact_count_in_brackets() -> None:
 async def test_app_start_creates_db(app: MasterApp, config: MasterConfig) -> None:
     with patch("master.app.MasterTUI") as mock_tui_cls, \
          patch("master.app.SessionPool") as mock_pool_cls, \
-         patch("master.app.OpenCodeClient") as mock_client_cls, \
+         patch("master.app.create_routing_backend") as mock_create_backend, \
          patch("master.app.LiveServer") as mock_live_cls:
         mock_pool = AsyncMock()
         mock_pool_cls.return_value = mock_pool
-        mock_client_cls.return_value = MagicMock()
+        mock_create_backend.return_value = MagicMock()
         mock_tui_cls.return_value = MagicMock()
         mock_live = AsyncMock()
         mock_live_cls.return_value = mock_live
@@ -95,12 +95,12 @@ async def test_app_start_creates_db(app: MasterApp, config: MasterConfig) -> Non
 async def test_app_start_runs_recovery(app: MasterApp) -> None:
     with patch("master.app.MasterTUI") as mock_tui_cls, \
          patch("master.app.SessionPool") as mock_pool_cls, \
-         patch("master.app.OpenCodeClient") as mock_client_cls, \
+         patch("master.app.create_routing_backend") as mock_create_backend, \
          patch("master.app.StartupRecovery") as mock_recovery_cls, \
          patch("master.app.LiveServer") as mock_live_cls:
         mock_pool = AsyncMock()
         mock_pool_cls.return_value = mock_pool
-        mock_client_cls.return_value = MagicMock()
+        mock_create_backend.return_value = MagicMock()
         mock_tui_cls.return_value = MagicMock()
         mock_live = AsyncMock()
         mock_live_cls.return_value = mock_live
@@ -118,11 +118,11 @@ async def test_app_start_runs_recovery(app: MasterApp) -> None:
 async def test_app_stop_closes_store(app: MasterApp) -> None:
     with patch("master.app.MasterTUI") as mock_tui_cls, \
          patch("master.app.SessionPool") as mock_pool_cls, \
-         patch("master.app.OpenCodeClient") as mock_client_cls, \
+         patch("master.app.create_routing_backend") as mock_create_backend, \
          patch("master.app.LiveServer") as mock_live_cls:
         mock_pool = AsyncMock()
         mock_pool_cls.return_value = mock_pool
-        mock_client_cls.return_value = MagicMock()
+        mock_create_backend.return_value = MagicMock()
         mock_tui_cls.return_value = MagicMock()
         mock_live = AsyncMock()
         mock_live_cls.return_value = mock_live
@@ -141,7 +141,7 @@ async def test_app_start_does_not_block_on_warmup(app: MasterApp) -> None:
 
     with patch("master.app.MasterTUI") as mock_tui_cls, \
          patch("master.app.SessionPool") as mock_pool_cls, \
-         patch("master.app.OpenCodeClient") as mock_client_cls, \
+         patch("master.app.create_routing_backend") as mock_create_backend, \
          patch("master.app.LiveServer") as mock_live_cls:
         mock_pool = AsyncMock()
 
@@ -151,7 +151,7 @@ async def test_app_start_does_not_block_on_warmup(app: MasterApp) -> None:
 
         mock_pool.warmup = slow_warmup
         mock_pool_cls.return_value = mock_pool
-        mock_client_cls.return_value = MagicMock()
+        mock_create_backend.return_value = MagicMock()
         mock_tui_cls.return_value = MagicMock()
         mock_live = AsyncMock()
         mock_live_cls.return_value = mock_live
@@ -164,11 +164,11 @@ async def test_app_start_does_not_block_on_warmup(app: MasterApp) -> None:
 async def test_app_handle_input_routes(app: MasterApp) -> None:
     with patch("master.app.MasterTUI") as mock_tui_cls, \
          patch("master.app.SessionPool") as mock_pool_cls, \
-         patch("master.app.OpenCodeClient") as mock_client_cls, \
+         patch("master.app.create_routing_backend") as mock_create_backend, \
          patch("master.app.LiveServer") as mock_live_cls:
         mock_pool = AsyncMock()
         mock_pool_cls.return_value = mock_pool
-        mock_client_cls.return_value = MagicMock()
+        mock_create_backend.return_value = MagicMock()
         mock_tui_cls.return_value = MagicMock()
         mock_live = AsyncMock()
         mock_live_cls.return_value = mock_live
@@ -244,11 +244,11 @@ async def test_app_creates_task_per_route_item(
 async def test_app_subsystems_wired(app: MasterApp) -> None:
     with patch("master.app.MasterTUI") as mock_tui_cls, \
          patch("master.app.SessionPool") as mock_pool_cls, \
-         patch("master.app.OpenCodeClient") as mock_client_cls, \
+         patch("master.app.create_routing_backend") as mock_create_backend, \
          patch("master.app.LiveServer") as mock_live_cls:
         mock_pool = AsyncMock()
         mock_pool_cls.return_value = mock_pool
-        mock_client_cls.return_value = MagicMock()
+        mock_create_backend.return_value = MagicMock()
         mock_tui_cls.return_value = MagicMock()
         mock_live = AsyncMock()
         mock_live_cls.return_value = mock_live
@@ -270,12 +270,12 @@ async def test_app_subsystems_wired(app: MasterApp) -> None:
 async def test_app_tracks_planner_tasks(app: MasterApp) -> None:
     with patch("master.app.MasterTUI") as mock_tui_cls, \
          patch("master.app.SessionPool") as mock_pool_cls, \
-         patch("master.app.OpenCodeClient") as mock_client_cls, \
+         patch("master.app.create_routing_backend") as mock_create_backend, \
          patch("master.app.LiveServer") as mock_live_cls, \
          patch("master.app.Planner") as mock_planner_cls:
         mock_pool = AsyncMock()
         mock_pool_cls.return_value = mock_pool
-        mock_client_cls.return_value = MagicMock()
+        mock_create_backend.return_value = MagicMock()
         mock_tui_cls.return_value = MagicMock()
         mock_live = AsyncMock()
         mock_live_cls.return_value = mock_live
@@ -309,11 +309,11 @@ async def test_handle_input_error_emits_route_failed(app: MasterApp) -> None:
     """When routing or task creation fails, a ROUTE_FAILED event should be emitted."""
     with patch("master.app.MasterTUI") as mock_tui_cls, \
          patch("master.app.SessionPool") as mock_pool_cls, \
-         patch("master.app.OpenCodeClient") as mock_client_cls, \
+         patch("master.app.create_routing_backend") as mock_create_backend, \
          patch("master.app.LiveServer") as mock_live_cls:
         mock_pool = AsyncMock()
         mock_pool_cls.return_value = mock_pool
-        mock_client_cls.return_value = MagicMock()
+        mock_create_backend.return_value = MagicMock()
         mock_tui_cls.return_value = MagicMock()
         mock_live = AsyncMock()
         mock_live_cls.return_value = mock_live
@@ -437,12 +437,12 @@ async def test_app_planner_crash_logged(app: MasterApp, caplog) -> None:
     import logging
     with patch("master.app.MasterTUI") as mock_tui_cls, \
          patch("master.app.SessionPool") as mock_pool_cls, \
-         patch("master.app.OpenCodeClient") as mock_client_cls, \
+         patch("master.app.create_routing_backend") as mock_create_backend, \
          patch("master.app.LiveServer") as mock_live_cls, \
          patch("master.app.Planner") as mock_planner_cls:
         mock_pool = AsyncMock()
         mock_pool_cls.return_value = mock_pool
-        mock_client_cls.return_value = MagicMock()
+        mock_create_backend.return_value = MagicMock()
         mock_tui_cls.return_value = MagicMock()
         mock_live = AsyncMock()
         mock_live_cls.return_value = mock_live
@@ -586,10 +586,10 @@ async def test_refresh_task_queue_includes_brainstorm_sessions(tmp_path: Path) -
 
     with patch("master.app.MasterTUI") as mock_tui_cls, \
          patch("master.app.SessionPool") as mock_pool_cls, \
-         patch("master.app.OpenCodeClient") as mock_client_cls, \
+         patch("master.app.create_routing_backend") as mock_create_backend, \
          patch("master.app.LiveServer") as mock_live_cls:
         mock_pool_cls.return_value = AsyncMock()
-        mock_client_cls.return_value = MagicMock()
+        mock_create_backend.return_value = MagicMock()
         tui = MagicMock()
         tui.is_running = True
         mock_tui_cls.return_value = tui

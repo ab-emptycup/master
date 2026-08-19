@@ -27,8 +27,7 @@ from master.roles.master import MasterRouter
 from master.roles.planner import Planner
 from master.roles.planner import ProjectConfig as PlannerProjectConfig
 from master.roles.worker import WorkerPool
-from master.sessions.acp import ACPBackend
-from master.sessions.client import OpenCodeClient
+from master.sessions.factory import create_routing_backend
 from master.sessions.pool import SessionPool
 from master.ui.app import MasterTUI
 from master.ui.renderer import StreamRenderer
@@ -91,8 +90,10 @@ class MasterApp:
 
         self._bus = EventBus(self._store)
 
-        client = OpenCodeClient(self._config.opencode_command)
-        backend = ACPBackend(client)
+        backend = create_routing_backend(
+            self._config.backends,
+            opencode_command=self._config.opencode_command,
+        )
         self._pool = SessionPool(self._store, self._bus, backend)
         self._background_tasks.append(asyncio.create_task(self._pool.warmup()))
 

@@ -173,7 +173,7 @@ class SessionPool:
         model: str | None = None,
     ) -> str:
         session_id = await self._backend.create_session(
-            cwd=cwd, permission=permission, model=model,
+            cwd=cwd, permission=permission, model=model, role=role.value,
         )
         await self._store.execute(
             "INSERT INTO sessions (id, role, pid, port, status) VALUES (?, ?, ?, ?, ?)",

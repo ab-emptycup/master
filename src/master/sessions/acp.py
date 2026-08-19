@@ -26,6 +26,7 @@ class ACPBackend(AgentBackend):
         cwd: Path | None = None,
         permission: str | None = None,
         model: str | None = None,
+        role: str | None = None,
     ) -> str:
         pid, port = await self._client.start_server(cwd=cwd, permission=permission)
         try:

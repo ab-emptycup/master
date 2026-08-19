@@ -25,10 +25,10 @@ async def test_queue_rows_are_colored_by_status_without_status_words(tmp_path: P
 
     with patch("master.app.MasterTUI") as mock_tui_cls, \
          patch("master.app.SessionPool") as mock_pool_cls, \
-         patch("master.app.OpenCodeClient") as mock_client_cls, \
+         patch("master.app.create_routing_backend") as mock_create_backend, \
          patch("master.app.LiveServer") as mock_live_cls:
         mock_pool_cls.return_value = AsyncMock()
-        mock_client_cls.return_value = MagicMock()
+        mock_create_backend.return_value = MagicMock()
         tui = MagicMock()
         tui.is_running = True
         mock_tui_cls.return_value = tui
@@ -80,10 +80,10 @@ async def test_completed_queue_rows_are_colored_by_status(tmp_path: Path) -> Non
 
     with patch("master.app.MasterTUI") as mock_tui_cls, \
          patch("master.app.SessionPool") as mock_pool_cls, \
-         patch("master.app.OpenCodeClient") as mock_client_cls, \
+         patch("master.app.create_routing_backend") as mock_create_backend, \
          patch("master.app.LiveServer") as mock_live_cls:
         mock_pool_cls.return_value = AsyncMock()
-        mock_client_cls.return_value = MagicMock()
+        mock_create_backend.return_value = MagicMock()
         tui = MagicMock()
         tui.is_running = True
         mock_tui_cls.return_value = tui
@@ -131,10 +131,10 @@ async def test_queue_token_counts_are_dark_grey(tmp_path: Path) -> None:
 
     with patch("master.app.MasterTUI") as mock_tui_cls, \
          patch("master.app.SessionPool") as mock_pool_cls, \
-         patch("master.app.OpenCodeClient") as mock_client_cls, \
+         patch("master.app.create_routing_backend") as mock_create_backend, \
          patch("master.app.LiveServer") as mock_live_cls:
         mock_pool_cls.return_value = AsyncMock()
-        mock_client_cls.return_value = MagicMock()
+        mock_create_backend.return_value = MagicMock()
         tui = MagicMock()
         tui.is_running = True
         mock_tui_cls.return_value = tui
@@ -179,10 +179,10 @@ async def test_completed_queue_rows_are_grouped_by_project(tmp_path: Path) -> No
 
     with patch("master.app.MasterTUI") as mock_tui_cls, \
          patch("master.app.SessionPool") as mock_pool_cls, \
-         patch("master.app.OpenCodeClient") as mock_client_cls, \
+         patch("master.app.create_routing_backend") as mock_create_backend, \
          patch("master.app.LiveServer") as mock_live_cls:
         mock_pool_cls.return_value = AsyncMock()
-        mock_client_cls.return_value = MagicMock()
+        mock_create_backend.return_value = MagicMock()
         tui = MagicMock()
         tui.is_running = True
         mock_tui_cls.return_value = tui
@@ -234,10 +234,10 @@ async def test_queue_shows_active_and_terminal_tasks_in_project_order(tmp_path: 
 
     with patch("master.app.MasterTUI") as mock_tui_cls, \
          patch("master.app.SessionPool") as mock_pool_cls, \
-         patch("master.app.OpenCodeClient") as mock_client_cls, \
+         patch("master.app.create_routing_backend") as mock_create_backend, \
          patch("master.app.LiveServer") as mock_live_cls:
         mock_pool_cls.return_value = AsyncMock()
-        mock_client_cls.return_value = MagicMock()
+        mock_create_backend.return_value = MagicMock()
         tui = MagicMock()
         tui.is_running = True
         mock_tui_cls.return_value = tui
@@ -299,10 +299,10 @@ async def test_queue_global_limit_prioritizes_active_tasks_across_projects(
 
     with patch("master.app.MasterTUI") as mock_tui_cls, \
          patch("master.app.SessionPool") as mock_pool_cls, \
-         patch("master.app.OpenCodeClient") as mock_client_cls, \
+         patch("master.app.create_routing_backend") as mock_create_backend, \
          patch("master.app.LiveServer") as mock_live_cls:
         mock_pool_cls.return_value = AsyncMock()
-        mock_client_cls.return_value = MagicMock()
+        mock_create_backend.return_value = MagicMock()
         tui = MagicMock()
         tui.is_running = True
         mock_tui_cls.return_value = tui
@@ -375,10 +375,10 @@ async def test_queue_project_filter_survives_refresh_and_can_return_to_all(
 
     with patch("master.app.MasterTUI") as mock_tui_cls, \
          patch("master.app.SessionPool") as mock_pool_cls, \
-         patch("master.app.OpenCodeClient") as mock_client_cls, \
+         patch("master.app.create_routing_backend") as mock_create_backend, \
          patch("master.app.LiveServer") as mock_live_cls:
         mock_pool_cls.return_value = AsyncMock()
-        mock_client_cls.return_value = MagicMock()
+        mock_create_backend.return_value = MagicMock()
         tui = MagicMock()
         tui.is_running = True
         mock_tui_cls.return_value = tui
@@ -430,10 +430,10 @@ async def test_queue_project_filter_shows_empty_state(tmp_path: Path) -> None:
 
     with patch("master.app.MasterTUI") as mock_tui_cls, \
          patch("master.app.SessionPool") as mock_pool_cls, \
-         patch("master.app.OpenCodeClient") as mock_client_cls, \
+         patch("master.app.create_routing_backend") as mock_create_backend, \
          patch("master.app.LiveServer") as mock_live_cls:
         mock_pool_cls.return_value = AsyncMock()
-        mock_client_cls.return_value = MagicMock()
+        mock_create_backend.return_value = MagicMock()
         tui = MagicMock()
         tui.is_running = True
         mock_tui_cls.return_value = tui
@@ -472,10 +472,10 @@ async def test_queue_project_filter_is_applied_before_row_limit(tmp_path: Path) 
 
     with patch("master.app.MasterTUI") as mock_tui_cls, \
          patch("master.app.SessionPool") as mock_pool_cls, \
-         patch("master.app.OpenCodeClient") as mock_client_cls, \
+         patch("master.app.create_routing_backend") as mock_create_backend, \
          patch("master.app.LiveServer") as mock_live_cls:
         mock_pool_cls.return_value = AsyncMock()
-        mock_client_cls.return_value = MagicMock()
+        mock_create_backend.return_value = MagicMock()
         tui = MagicMock()
         tui.is_running = True
         mock_tui_cls.return_value = tui
@@ -524,7 +524,7 @@ async def test_queue_selection_does_not_delete_tasks_and_survives_restart(
 
     with patch("master.app.MasterTUI", side_effect=(first_tui, second_tui)), \
          patch("master.app.SessionPool", side_effect=(AsyncMock(), AsyncMock())), \
-         patch("master.app.OpenCodeClient", side_effect=(MagicMock(), MagicMock())), \
+         patch("master.app.create_routing_backend", side_effect=(MagicMock(), MagicMock())), \
          patch("master.app.LiveServer", side_effect=(AsyncMock(), AsyncMock())):
         first_app = MasterApp(config)
         await first_app.start()
@@ -577,10 +577,10 @@ async def test_clearq_is_global_while_queue_is_project_filtered(tmp_path: Path) 
 
     with patch("master.app.MasterTUI") as mock_tui_cls, \
          patch("master.app.SessionPool") as mock_pool_cls, \
-         patch("master.app.OpenCodeClient") as mock_client_cls, \
+         patch("master.app.create_routing_backend") as mock_create_backend, \
          patch("master.app.LiveServer") as mock_live_cls:
         mock_pool_cls.return_value = AsyncMock()
-        mock_client_cls.return_value = MagicMock()
+        mock_create_backend.return_value = MagicMock()
         mock_tui_cls.return_value = MagicMock()
         mock_live_cls.return_value = AsyncMock()
         await app.start()
@@ -635,10 +635,10 @@ async def test_clearq_clears_queue_panel(tmp_path: Path) -> None:
 
     with patch("master.app.MasterTUI") as mock_tui_cls, \
          patch("master.app.SessionPool") as mock_pool_cls, \
-         patch("master.app.OpenCodeClient") as mock_client_cls, \
+         patch("master.app.create_routing_backend") as mock_create_backend, \
          patch("master.app.LiveServer") as mock_live_cls:
         mock_pool_cls.return_value = AsyncMock()
-        mock_client_cls.return_value = MagicMock()
+        mock_create_backend.return_value = MagicMock()
         tui = MagicMock()
         tui.is_running = True
         mock_tui_cls.return_value = tui
@@ -679,10 +679,10 @@ async def test_clearq_suppression_resets_on_new_task(tmp_path: Path) -> None:
 
     with patch("master.app.MasterTUI") as mock_tui_cls, \
          patch("master.app.SessionPool") as mock_pool_cls, \
-         patch("master.app.OpenCodeClient") as mock_client_cls, \
+         patch("master.app.create_routing_backend") as mock_create_backend, \
          patch("master.app.LiveServer") as mock_live_cls:
         mock_pool_cls.return_value = AsyncMock()
-        mock_client_cls.return_value = MagicMock()
+        mock_create_backend.return_value = MagicMock()
         tui = MagicMock()
         tui.is_running = True
         mock_tui_cls.return_value = tui
