@@ -54,6 +54,7 @@ class InputsPanel(Widget):
         self._notes: dict[int, str] = {}
         self._other_text: dict[int, str] = {}
         self._submit_armed = False
+        self._editing_notes = False
         self._collapsed = Static("", id="inputs-collapsed")
         self._active = Static("", id="inputs-active")
 
@@ -72,6 +73,7 @@ class InputsPanel(Widget):
             self._notes = {}
             self._other_text = {}
             self._submit_armed = False
+            self._editing_notes = False
             self._refresh_display()
         else:
             self.remove_class("has-cards")
@@ -100,19 +102,16 @@ class InputsPanel(Widget):
         self._active_tab = max(0, min(total - 1, self._active_tab + delta))
         self._refresh_display()
 
-    def _num_rows(self, q: Question) -> int:
-        # options + trailing notes row
-        return len(q.options) + 1
-
     def select_option(self, delta: int) -> None:
         card = self.active_card
         if not card:
             return
+        if self._editing_notes:
+            return
         qi = self._active_tab
         q = card.questions[qi]
         current = self._selections.get(qi, q.recommended)
-        max_row = self._num_rows(q) - 1
-        new = max(0, min(max_row, current + delta))
+        new = max(0, min(len(q.options) - 1, current + delta))
         self._selections[qi] = new
         self._refresh_display()
 
@@ -228,9 +227,11 @@ class InputsPanel(Widget):
             lines.append(line)
             if q.descriptions and j < len(q.descriptions) and q.descriptions[j]:
                 lines.append(f"      [dim]{q.descriptions[j]}[/dim]")
-        notes_pointer = "▸ " if cursor == len(q.options) else "  "
         notes_text = self._notes.get(qi, "")
-        lines.append(f"  {notes_pointer}[dim]notes: {notes_text}[/dim]")
+        if self._editing_notes:
+            lines.append(f"  ▸ notes: {notes_text}▏")
+        else:
+            lines.append(f"  [dim]  notes: {notes_text}[/dim]")
         return lines
 
     def render_active_card(self) -> str:
@@ -279,7 +280,7 @@ class InputsPanel(Widget):
             cursor < len(q.options)
             and q.options[cursor].lower() == "other"
         )
-        typing_notes = cursor == len(q.options)
+        typing_notes = self._editing_notes
 
         if event.key != "enter" and self._submit_armed:
             self._submit_armed = False
@@ -314,8 +315,16 @@ class InputsPanel(Widget):
                 self._submit_armed = True
                 self._refresh_display()
             event.stop()
+        elif event.key == "n" and not typing_other and not typing_notes:
+            self._editing_notes = True
+            self._refresh_display()
+            event.stop()
         elif event.key == "escape":
-            self.app.query_one("#task-input").focus()
+            if self._editing_notes:
+                self._editing_notes = False
+                self._refresh_display()
+            else:
+                self.app.query_one("#task-input").focus()
             event.stop()
         elif event.key == "backspace" and (typing_other or typing_notes):
             if typing_notes:
