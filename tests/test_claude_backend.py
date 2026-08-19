@@ -15,10 +15,10 @@ from master.sessions.backend import AgentBackend
 
 # ---- Fake SDK message types ----
 
-@dataclass
-class FakeTextBlock:
-    type: str = "text"
-    text: str = "agent response"
+class TextBlock:
+    """Mimics real SDK TextBlock — NO .type attribute, just .text."""
+    def __init__(self, text: str = "agent response"):
+        self.text = text
 
 
 @dataclass
@@ -34,7 +34,7 @@ class FakeAssistantMessage:
 
     def __post_init__(self):
         if self.content is None:
-            self.content = [FakeTextBlock()]
+            self.content = [TextBlock()]
 
 
 @dataclass
@@ -83,7 +83,7 @@ async def test_send_calls_query_and_returns_text() -> None:
     sid = await backend.create_session(model="claude-sonnet-5")
 
     async def fake_query(**kwargs):
-        yield FakeAssistantMessage(content=[FakeTextBlock(text="task done")])
+        yield FakeAssistantMessage(content=[TextBlock(text="task done")])
         yield FakeResultMessage(total_cost_usd=0.005)
 
     with patch.object(backend, "_run_query", side_effect=fake_query):
@@ -101,9 +101,9 @@ async def test_send_concatenates_multiple_text_blocks() -> None:
 
     async def fake_query(**kwargs):
         yield FakeAssistantMessage(content=[
-            FakeTextBlock(text="part one"),
+            TextBlock(text="part one"),
             FakeToolUseBlock(name="Bash"),
-            FakeTextBlock(text="part two"),
+            TextBlock(text="part two"),
         ])
         yield FakeResultMessage()
 
@@ -139,7 +139,7 @@ async def test_send_accumulates_cost_across_calls() -> None:
     sid = await backend.create_session()
 
     async def fake_query(**kwargs):
-        yield FakeAssistantMessage(content=[FakeTextBlock(text="done")])
+        yield FakeAssistantMessage(content=[TextBlock(text="done")])
         yield FakeResultMessage(total_cost_usd=0.005)
 
     with patch.object(backend, "_run_query", side_effect=fake_query):
@@ -332,6 +332,16 @@ async def test_send_failure_propagates() -> None:
 def test_claude_backend_in_valid_backends() -> None:
     from master.config import VALID_BACKENDS
     assert "claude" in VALID_BACKENDS
+
+
+def test_strip_code_fences_removes_json_fence() -> None:
+    from master.sessions.claude_agent import _strip_code_fences
+
+    assert _strip_code_fences('```json\n{"a": 1}\n```') == '{"a": 1}'
+    assert _strip_code_fences('```\nplain\n```') == "plain"
+    assert _strip_code_fences('{"a": 1}') == '{"a": 1}'
+    assert _strip_code_fences("no fences") == "no fences"
+    assert _strip_code_fences('  ```json\n{"a": 1}\n```  ') == '{"a": 1}'
 
 
 def test_config_accepts_claude_backend(tmp_path: Path) -> None:

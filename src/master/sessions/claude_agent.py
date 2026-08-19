@@ -20,6 +20,20 @@ logger = logging.getLogger(__name__)
 WORKER_TOOLS = ["Read", "Write", "Edit", "Bash", "Grep", "Glob"]
 
 
+def _strip_code_fences(text: str) -> str:
+    """Strip markdown code fences (```json...```) from LLM output."""
+    stripped = text.strip()
+    if stripped.startswith("```"):
+        lines = stripped.split("\n")
+        # Remove opening fence (```json, ```, etc.)
+        lines = lines[1:]
+        # Remove closing fence
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        return "\n".join(lines)
+    return text
+
+
 @dataclass
 class _ClaudeSession:
     model: str | None = None
@@ -89,12 +103,16 @@ class ClaudeAgentBackend(AgentBackend):
             ):
                 if hasattr(message, "content"):
                     for block in message.content:
-                        if getattr(block, "type", None) == "text":
+                        block_type = type(block).__name__
+                        if block_type == "TextBlock" or (
+                            getattr(block, "type", None) == "text"
+                        ):
                             text_parts.append(block.text)
                 if hasattr(message, "total_cost_usd") and message.total_cost_usd:
                     info.cost_usd += message.total_cost_usd
 
-            return "\n".join(text_parts) if text_parts else ""
+            result = "\n".join(text_parts) if text_parts else ""
+            return _strip_code_fences(result)
         finally:
             info.active_task = None
 
