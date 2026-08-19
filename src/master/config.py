@@ -66,6 +66,20 @@ class VoiceConfig:
     explicit_send: bool = False
 
 
+VALID_BACKENDS = frozenset({"acp", "openai-agents"})
+
+
+@dataclass(frozen=True, slots=True)
+class BackendConfig:
+    router: str = "acp"
+    manager: str = "acp"
+    planner: str = "acp"
+    worker: str = "acp"
+
+    def for_role(self, role: str) -> str:
+        return getattr(self, role, "acp")
+
+
 @dataclass(frozen=True, slots=True)
 class LayoutConfig:
     left_width: str = "1fr"
@@ -93,6 +107,7 @@ class MasterConfig:
     voice: VoiceConfig = field(default_factory=VoiceConfig)
     models: ModelConfig = field(default_factory=ModelConfig)
     layout: LayoutConfig = field(default_factory=LayoutConfig)
+    backends: BackendConfig = field(default_factory=BackendConfig)
     batch_window: float = 0.25
     backlog_poll_interval: float = 2.0
     idle_timeout: float = 900.0
@@ -165,6 +180,16 @@ class MasterConfig:
             queue_height=str(layout_row.get("queue_height", "2fr")),
             stream_height=str(layout_row.get("stream_height", "3fr")),
         )
+        backend_row = raw.get("backends", {})
+        for key, val in backend_row.items():
+            if val not in VALID_BACKENDS:
+                raise ValueError(f"unknown backend {val!r} for role {key!r}")
+        backends = BackendConfig(
+            router=backend_row.get("router", "acp"),
+            manager=backend_row.get("manager", "acp"),
+            planner=backend_row.get("planner", "acp"),
+            worker=backend_row.get("worker", "acp"),
+        )
         data_dir = (base / str(settings.get("data_dir", "data"))).resolve()
         max_total_workers = max(1, int(settings.get("max_total_workers", 12)))
         if max_total_workers > 12:
@@ -176,6 +201,7 @@ class MasterConfig:
             voice=voice,
             models=models,
             layout=layout,
+            backends=backends,
             batch_window=max(0.0, float(settings.get("batch_window", 0.25))),
             backlog_poll_interval=max(0.1, float(settings.get("backlog_poll_interval", 2.0))),
             idle_timeout=max(1.0, float(settings.get("idle_timeout", 900.0))),

@@ -16,6 +16,7 @@ from master.events.types import EventRecord, EventType
 from master.inbox.manager import InboxManager
 from master.core.entities import Answer
 from master.core.enums import Role, SessionStatus
+from master.sessions.acp import ACPBackend
 from master.sessions.pool import SessionPool
 from master.ui.renderer import StreamRenderer
 
@@ -160,7 +161,8 @@ class TestHarness:
         self._bus.subscribe(self._on_event)
 
         client = FakeOpenCodeClient(self._server.url, self._store)
-        self._pool = SessionPool(self._store, self._bus, client, warmup_count=0)
+        backend = ACPBackend(client)
+        self._pool = SessionPool(self._store, self._bus, backend, warmup_count=0)
         self._inbox = InboxManager(self._store, self._bus)
 
     async def teardown(self) -> None:

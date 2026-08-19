@@ -17,6 +17,7 @@ from master.core.enums import Role, SessionStatus
 from master.db.schema import initialize
 from master.db.store import Store
 from master.events.bus import EventBus
+from master.sessions.acp import ACPBackend
 from master.sessions.client import OpenCodeClient
 from master.sessions.pool import SessionPool
 
@@ -64,10 +65,10 @@ def make_mock_client(pids: list[int] | None = None) -> OpenCodeClient:
 async def test_shutdown_stops_all_started_servers(store, bus):
     """Every PID started by warmup must be stopped on shutdown."""
     client = make_mock_client([10001, 10002])
-    pool = SessionPool(store, bus, client, warmup_count=2)
+    backend = ACPBackend(client)
+    pool = SessionPool(store, bus, backend, warmup_count=2)
 
     await pool.warmup()
-    # acquire reuses an idle warmup session, doesn't start a new one
     await pool.acquire(Role.WORKER)
 
     await pool.shutdown()
@@ -92,7 +93,8 @@ async def test_shutdown_after_partial_warmup_failure(store, bus):
     client.stop_server = AsyncMock()
     client.health = AsyncMock(return_value=True)
 
-    pool = SessionPool(store, bus, client, warmup_count=3)
+    backend = ACPBackend(client)
+    pool = SessionPool(store, bus, backend, warmup_count=3)
     await pool.warmup()
 
     await pool.shutdown()
@@ -103,7 +105,8 @@ async def test_shutdown_after_partial_warmup_failure(store, bus):
 async def test_pool_cleanup_on_context_manager(store, bus):
     """Pool used as async context manager should shutdown on exit."""
     client = make_mock_client([10001])
-    pool = SessionPool(store, bus, client, warmup_count=1)
+    backend = ACPBackend(client)
+    pool = SessionPool(store, bus, backend, warmup_count=1)
 
     async with pool:
         await pool.acquire(Role.WORKER)
@@ -114,7 +117,8 @@ async def test_pool_cleanup_on_context_manager(store, bus):
 async def test_pool_cleanup_on_exception(store, bus):
     """Pool should still cleanup if an exception occurs during use."""
     client = make_mock_client([10001])
-    pool = SessionPool(store, bus, client, warmup_count=1)
+    backend = ACPBackend(client)
+    pool = SessionPool(store, bus, backend, warmup_count=1)
 
     with pytest.raises(RuntimeError, match="task exploded"):
         async with pool:

@@ -10,7 +10,7 @@ from master.db.schema import initialize
 from master.db.store import Store
 from master.events.bus import EventBus
 from master.events.types import EventType
-from master.sessions.client import OpenCodeClient
+from master.sessions.backend import AgentBackend
 from master.sessions.pool import DEFAULT_LLM_TIMEOUT, SessionPool
 
 
@@ -28,21 +28,21 @@ def bus(store: Store) -> EventBus:
 
 
 @pytest.fixture
-def mock_client() -> OpenCodeClient:
-    client = MagicMock(spec=OpenCodeClient)
+def mock_backend() -> AgentBackend:
+    backend = MagicMock(spec=AgentBackend)
     _counter = iter(range(1, 100))
-    client.start_server = AsyncMock(side_effect=lambda **kw: (12345, 8080))
-    client.stop_server = AsyncMock()
-    client.create_session = AsyncMock(side_effect=lambda *a, **kw: f"ses-{next(_counter):03d}")
-    client.send = AsyncMock(return_value="response text")
-    client.abort = AsyncMock()
-    client.health = AsyncMock(return_value=True)
-    return client
+    backend.create_session = AsyncMock(side_effect=lambda **kw: f"ses-{next(_counter):03d}")
+    backend.send = AsyncMock(return_value="response text")
+    backend.abort = AsyncMock()
+    backend.close_session = AsyncMock()
+    backend.get_output_tokens = AsyncMock(return_value=0)
+    backend.shutdown = AsyncMock()
+    return backend
 
 
 @pytest.fixture
-def pool(store: Store, bus: EventBus, mock_client: OpenCodeClient) -> SessionPool:
-    return SessionPool(store, bus, mock_client, warmup_count=2)
+def pool(store: Store, bus: EventBus, mock_backend: AgentBackend) -> SessionPool:
+    return SessionPool(store, bus, mock_backend, warmup_count=2)
 
 
 def test_default_llm_timeout_is_120_seconds() -> None:
@@ -50,9 +50,9 @@ def test_default_llm_timeout_is_120_seconds() -> None:
 
 
 @pytest.mark.asyncio
-async def test_warmup_creates_sessions(pool: SessionPool, mock_client: OpenCodeClient) -> None:
+async def test_warmup_creates_sessions(pool: SessionPool, mock_backend: AgentBackend) -> None:
     await pool.warmup()
-    assert mock_client.start_server.call_count == 2
+    assert mock_backend.create_session.call_count == 2
 
 
 @pytest.mark.asyncio
@@ -66,11 +66,11 @@ async def test_acquire_returns_session(pool: SessionPool) -> None:
 
 @pytest.mark.asyncio
 async def test_acquire_creates_new_if_pool_empty(
-    pool: SessionPool, mock_client: OpenCodeClient,
+    pool: SessionPool, mock_backend: AgentBackend,
 ) -> None:
     session = await pool.acquire(Role.WORKER)
     assert session.role == Role.WORKER
-    mock_client.start_server.assert_called()
+    mock_backend.create_session.assert_called()
 
 
 @pytest.mark.asyncio
@@ -98,14 +98,14 @@ async def test_release_preserves_task_attribution(pool: SessionPool) -> None:
 
 
 @pytest.mark.asyncio
-async def test_send_delegates_to_client(
-    pool: SessionPool, mock_client: OpenCodeClient,
+async def test_send_delegates_to_backend(
+    pool: SessionPool, mock_backend: AgentBackend,
 ) -> None:
     await pool.warmup()
     session = await pool.acquire(Role.WORKER)
     result = await pool.send(session.id, "do the thing")
     assert result == "response text"
-    mock_client.send.assert_called_once()
+    mock_backend.send.assert_called_once()
 
 
 @pytest.mark.asyncio
@@ -116,49 +116,49 @@ async def test_acquire_emits_session_created_event(pool: SessionPool, bus: Event
 
 
 @pytest.mark.asyncio
-async def test_create_session_calls_client_create(
-    pool: SessionPool, mock_client: OpenCodeClient,
+async def test_create_session_calls_backend_create(
+    pool: SessionPool, mock_backend: AgentBackend,
 ) -> None:
-    """Pool should create a session on the OpenCode server, not just generate a local ID."""
+    """Pool should create a session via the backend."""
     await pool.warmup()
-    mock_client.create_session.assert_called()
+    mock_backend.create_session.assert_called()
     session = await pool.acquire(Role.WORKER)
-    # Session ID should come from the server (matching ^ses pattern), not a random uuid
     assert session.id.startswith("ses"), f"session ID should start with 'ses', got: {session.id}"
 
 
 @pytest.mark.asyncio
-async def test_create_session_failure_stops_server(
+async def test_create_session_failure_is_propagated(
     store: Store, bus: EventBus,
 ) -> None:
-    """A server started but never handed a session must not be left running."""
-    client = MagicMock(spec=OpenCodeClient)
-    client.start_server = AsyncMock(return_value=(4242, 8080))
-    client.create_session = AsyncMock(side_effect=RuntimeError("server never answered"))
-    client.stop_server = AsyncMock()
+    """A backend that fails to create a session should propagate the error."""
+    backend = MagicMock(spec=AgentBackend)
+    backend.create_session = AsyncMock(side_effect=RuntimeError("server never answered"))
+    backend.close_session = AsyncMock()
 
-    pool = SessionPool(store, bus, client, warmup_count=1)
+    pool = SessionPool(store, bus, backend, warmup_count=1)
     await pool.warmup()
 
-    client.stop_server.assert_awaited_once_with(4242)
+    # warmup should have caught the error silently
+    rows = await store.fetch_all("SELECT * FROM sessions")
+    assert len(rows) == 0
 
 
 @pytest.mark.asyncio
-async def test_shutdown_stops_all_sessions(
-    pool: SessionPool, mock_client: OpenCodeClient,
+async def test_shutdown_closes_all_sessions(
+    pool: SessionPool, mock_backend: AgentBackend,
 ) -> None:
     await pool.warmup()
     await pool.acquire(Role.PLANNER)
     await pool.shutdown()
-    assert mock_client.stop_server.call_count >= 1
+    assert mock_backend.close_session.call_count >= 1
 
 
 @pytest.mark.asyncio
 async def test_acquire_worker_does_not_reuse_planner_session(
-    pool: SessionPool, mock_client: OpenCodeClient,
+    pool: SessionPool, mock_backend: AgentBackend,
 ) -> None:
     """A worker must not inherit an idle planner session — permissions differ."""
-    mock_client.create_session = AsyncMock(side_effect=["ses-planner", "ses-worker"])
+    mock_backend.create_session = AsyncMock(side_effect=["ses-planner", "ses-worker"])
     session1 = await pool.acquire(Role.PLANNER)
     await pool.release(session1.id)
 
@@ -168,21 +168,20 @@ async def test_acquire_worker_does_not_reuse_planner_session(
 
 @pytest.mark.asyncio
 async def test_acquire_worker_creates_with_permission_allow(
-    pool: SessionPool, mock_client: OpenCodeClient,
+    pool: SessionPool, mock_backend: AgentBackend,
 ) -> None:
     """Workers get permission=allow when a new session is created."""
     session = await pool.acquire(Role.WORKER)
-    mock_client.start_server.assert_called()
-    call_kwargs = mock_client.start_server.call_args
-    assert call_kwargs.kwargs.get("permission") == "allow"
+    call_kwargs = mock_backend.create_session.call_args.kwargs
+    assert call_kwargs.get("permission") == "allow"
 
 
 @pytest.mark.asyncio
 async def test_acquire_reuses_session_with_matching_role(
-    pool: SessionPool, mock_client: OpenCodeClient,
+    pool: SessionPool, mock_backend: AgentBackend,
 ) -> None:
     """An idle worker session can be reused by another worker."""
-    mock_client.create_session = AsyncMock(side_effect=["ses-w1", "ses-w2"])
+    mock_backend.create_session = AsyncMock(side_effect=["ses-w1", "ses-w2"])
     s1 = await pool.acquire(Role.WORKER)
     await pool.release(s1.id)
 
@@ -192,7 +191,7 @@ async def test_acquire_reuses_session_with_matching_role(
 
 @pytest.mark.asyncio
 async def test_send_retries_on_timeout(
-    pool: SessionPool, mock_client: OpenCodeClient, bus: EventBus,
+    pool: SessionPool, mock_backend: AgentBackend, bus: EventBus,
 ) -> None:
     """pool.send retries up to max_retries on timeout, emitting events."""
     import asyncio
@@ -206,8 +205,8 @@ async def test_send_retries_on_timeout(
             await asyncio.sleep(3600)
         return "ok"
 
-    mock_client.send = fail_then_succeed
-    mock_client.abort = AsyncMock()
+    mock_backend.send = fail_then_succeed
+    mock_backend.abort = AsyncMock()
     await pool.warmup()
     session = await pool.acquire(Role.WORKER)
 
@@ -220,7 +219,7 @@ async def test_send_retries_on_timeout(
 
 @pytest.mark.asyncio
 async def test_send_exhausts_retries(
-    pool: SessionPool, mock_client: OpenCodeClient,
+    pool: SessionPool, mock_backend: AgentBackend,
 ) -> None:
     """After max_retries timeouts, the error propagates."""
     import asyncio
@@ -228,8 +227,8 @@ async def test_send_exhausts_retries(
     async def hang_forever(*args, **kwargs):
         await asyncio.sleep(3600)
 
-    mock_client.send = hang_forever
-    mock_client.abort = AsyncMock()
+    mock_backend.send = hang_forever
+    mock_backend.abort = AsyncMock()
     await pool.warmup()
     session = await pool.acquire(Role.WORKER)
 

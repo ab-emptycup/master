@@ -4,12 +4,12 @@ import asyncio
 import logging
 from pathlib import Path
 
-from master.core.enums import Role, SessionStatus
 from master.core.entities import Session
+from master.core.enums import Role, SessionStatus
 from master.db.store import Store
 from master.events.bus import EventBus
 from master.events.types import EventType
-from master.sessions.client import OpenCodeClient
+from master.sessions.backend import AgentBackend
 
 logger = logging.getLogger(__name__)
 
@@ -28,12 +28,12 @@ class SessionPool:
         self,
         store: Store,
         bus: EventBus,
-        client: OpenCodeClient,
+        backend: AgentBackend,
         warmup_count: int = 2,
     ) -> None:
         self._store = store
         self._bus = bus
-        self._client = client
+        self._backend = backend
         self._warmup_count = warmup_count
 
     async def __aenter__(self) -> SessionPool:
@@ -47,7 +47,7 @@ class SessionPool:
             try:
                 await self._create_session()
             except Exception:
-                logger.debug("warmup: opencode not available, sessions will be created on demand")
+                logger.debug("warmup: backend not available, sessions will be created on demand")
                 break
 
     async def acquire(
@@ -115,17 +115,16 @@ class SessionPool:
         row = await self._store.fetch_one("SELECT * FROM sessions WHERE id = ?", (session_id,))
         if not row:
             raise ValueError(f"session {session_id} not found")
-        port = row["port"]
         task_id = row.get("task_id")
-        tokens_before = await self._client.get_output_tokens(port, session_id)
+        tokens_before = await self._backend.get_output_tokens(session_id)
         for attempt in range(max_retries + 1):
             try:
                 result = await asyncio.wait_for(
-                    self._client.send(port, session_id, prompt, system=system),
+                    self._backend.send(session_id, prompt, system=system),
                     timeout=timeout,
                 )
                 if task_id:
-                    tokens_after = await self._client.get_output_tokens(port, session_id)
+                    tokens_after = await self._backend.get_output_tokens(session_id)
                     delta = max(0, tokens_after - tokens_before)
                     if delta > 0:
                         await self._store.execute(
@@ -143,7 +142,7 @@ class SessionPool:
                     data={"session_id": session_id, "attempt": attempt + 1, "max_retries": max_retries},
                 )
                 try:
-                    await self._client.abort(port, session_id)
+                    await self._backend.abort(session_id)
                 except Exception:
                     pass
 
@@ -154,7 +153,7 @@ class SessionPool:
             (SessionStatus.IDLE.value, timeout / 86400),
         )
         for row in rows:
-            await self._client.stop_server(row["pid"])
+            await self._backend.close_session(row["id"])
             await self._store.execute("DELETE FROM sessions WHERE id = ?", (row["id"],))
             await self._bus.emit(EventType.SESSION_REAPED, data={"session_id": row["id"]})
         return len(rows)
@@ -162,8 +161,7 @@ class SessionPool:
     async def shutdown(self) -> None:
         rows = await self._store.fetch_all("SELECT * FROM sessions")
         for row in rows:
-            if row["pid"]:
-                await self._client.stop_server(row["pid"])
+            await self._backend.close_session(row["id"])
         await self._store.execute("DELETE FROM sessions")
 
     async def _create_session(
@@ -174,14 +172,11 @@ class SessionPool:
         role: Role = Role.WORKER,
         model: str | None = None,
     ) -> str:
-        pid, port = await self._client.start_server(cwd=cwd, permission=permission)
-        try:
-            session_id = await self._client.create_session(port, "master", model=model)
-        except BaseException:
-            await self._client.stop_server(pid)
-            raise
+        session_id = await self._backend.create_session(
+            cwd=cwd, permission=permission, model=model,
+        )
         await self._store.execute(
             "INSERT INTO sessions (id, role, pid, port, status) VALUES (?, ?, ?, ?, ?)",
-            (session_id, role.value, pid, port, SessionStatus.IDLE.value),
+            (session_id, role.value, None, None, SessionStatus.IDLE.value),
         )
         return session_id

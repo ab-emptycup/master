@@ -20,6 +20,7 @@ from master.core.enums import Role
 from master.db.schema import initialize
 from master.db.store import Store
 from master.events.bus import EventBus
+from master.sessions.acp import ACPBackend
 from master.sessions.client import OpenCodeClient
 from master.sessions.pool import SessionPool
 
@@ -164,14 +165,15 @@ class TestPoolSessionLifecycle:
     """Verify pool creates sessions on the server and tracks them properly."""
 
     async def test_pool_creates_session_on_server(self, store, bus):
-        """Pool must call client.create_session() to get a server-issued ID."""
+        """Pool must call backend.create_session() to get a server-issued ID."""
         client = MagicMock(spec=OpenCodeClient)
         client.start_server = AsyncMock(return_value=(12345, 8080))
         client.create_session = AsyncMock(return_value="ses_abc123")
         client.health = AsyncMock(return_value=True)
         client.stop_server = AsyncMock()
 
-        pool = SessionPool(store, bus, client, warmup_count=1)
+        backend = ACPBackend(client)
+        pool = SessionPool(store, bus, backend, warmup_count=1)
         await pool.warmup()
 
         client.create_session.assert_called_once_with(8080, "master", model=None)
@@ -184,16 +186,15 @@ class TestPoolSessionLifecycle:
         client.health = AsyncMock(return_value=True)
         client.stop_server = AsyncMock()
 
-        pool = SessionPool(store, bus, client, warmup_count=0)
+        backend = ACPBackend(client)
+        pool = SessionPool(store, bus, backend, warmup_count=0)
         session = await pool.acquire(Role.WORKER, cwd=project_path)
 
         client.start_server.assert_called()
         call_kwargs = client.start_server.call_args
         assert call_kwargs is not None
-        # Check cwd was passed (either positional or keyword)
         if call_kwargs.kwargs:
             assert call_kwargs.kwargs.get("cwd") == project_path
-        # Session should have server-issued ID
         assert session.id == "ses_abc123"
 
     async def test_acquired_session_id_from_server(self, store, bus):
@@ -204,7 +205,8 @@ class TestPoolSessionLifecycle:
         client.health = AsyncMock(return_value=True)
         client.stop_server = AsyncMock()
 
-        pool = SessionPool(store, bus, client, warmup_count=0)
+        backend = ACPBackend(client)
+        pool = SessionPool(store, bus, backend, warmup_count=0)
         session = await pool.acquire(Role.PLANNER)
 
         assert session.id == "ses_real_from_server"
@@ -216,22 +218,23 @@ class TestSystemPrompts:
     """Verify callers pass system prompts with context."""
 
     async def test_pool_send_accepts_system_prompt(self, store, bus):
-        """pool.send() should forward the system parameter to client.send()."""
+        """pool.send() should forward the system parameter to the backend."""
         client = MagicMock(spec=OpenCodeClient)
         client.start_server = AsyncMock(return_value=(12345, 8080))
         client.create_session = AsyncMock(return_value="ses_abc")
         client.send = AsyncMock(return_value="ok")
         client.health = AsyncMock(return_value=True)
         client.stop_server = AsyncMock()
+        client.get_output_tokens = AsyncMock(return_value=0)
 
-        pool = SessionPool(store, bus, client, warmup_count=0)
+        backend = ACPBackend(client)
+        pool = SessionPool(store, bus, backend, warmup_count=0)
         session = await pool.acquire(Role.PLANNER)
         await pool.send(session.id, "plan this", system="You are a planner.")
 
         client.send.assert_called_once()
         _, kwargs = client.send.call_args
-        assert kwargs.get("system") == "You are a planner." or \
-            client.send.call_args[1].get("system") == "You are a planner.", \
+        assert kwargs.get("system") == "You are a planner.", \
             "pool.send should forward system prompt to client"
 
 
@@ -250,8 +253,10 @@ class TestPlannerSessionTracking:
         client.send = AsyncMock(return_value='{"workers": []}')
         client.health = AsyncMock(return_value=True)
         client.stop_server = AsyncMock()
+        client.get_output_tokens = AsyncMock(return_value=0)
 
-        pool = SessionPool(store, bus, client, warmup_count=0)
+        backend = ACPBackend(client)
+        pool = SessionPool(store, bus, backend, warmup_count=0)
         worktrees = MagicMock()
         workers = MagicMock()
         inbox = MagicMock()
