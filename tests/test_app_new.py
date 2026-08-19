@@ -539,7 +539,7 @@ async def test_refresh_task_queue_includes_brainstorm_sessions(tmp_path: Path) -
         await app.start()
 
         try:
-            app._researcher_pool.active = MagicMock(return_value=[
+            app._researcher_pool.all_sessions = MagicMock(return_value=[
                 BrainstormSession(
                     session_id="bs-1", project="myapp", topic="caching",
                     status=BrainstormStatus.RESEARCHING,
