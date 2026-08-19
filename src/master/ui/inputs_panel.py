@@ -11,7 +11,7 @@ from textual.widgets import Static
 from master.core.entities import Answer, CompoundCard, Question
 
 CONTEXT_WRAP_WIDTH = 60
-TAB_LABEL_WIDTH = 15
+DIVIDER = "───"
 
 
 class InputsPanel(Widget):
@@ -31,6 +31,7 @@ class InputsPanel(Widget):
     }
     #inputs-active {
         height: 1fr;
+        content-align: left bottom;
     }
     """
 
@@ -46,7 +47,6 @@ class InputsPanel(Widget):
         self._cards: list[CompoundCard] = []
         self._active_index: int = 0
         self._active_tab: int = 0
-        self._context_read: bool = False
         # Single-select: {question_index: option_index}
         self._selections: dict[int, int] = {}
         # Multi-select: {question_index: set of option indices}
@@ -66,7 +66,6 @@ class InputsPanel(Widget):
             self.add_class("has-cards")
             self._active_index = len(self._cards) - 1
             self._active_tab = 0
-            self._context_read = False
             self._selections = {}
             self._multi_selections = {}
             self._notes = {}
@@ -88,24 +87,14 @@ class InputsPanel(Widget):
             return
         self._active_index = max(0, min(len(self._cards) - 1, self._active_index + delta))
         self._active_tab = 0
-        self._context_read = False
         self._refresh_display()
 
-    def _tab_count(self, card: CompoundCard) -> int:
-        return len(card.questions) + (1 if card.context else 0)
-
-    def _is_context_tab(self, card: CompoundCard, tab: int) -> bool:
-        return bool(card.context) and tab == 0
-
-    def _question_index_for_tab(self, card: CompoundCard, tab: int) -> int:
-        return tab - 1 if card.context else tab
-
     def navigate_question(self, delta: int) -> None:
-        """Switch the active tab (context tab, or one tab per question)."""
+        """Switch the active tab (one tab per question)."""
         card = self.active_card
         if not card:
             return
-        total = self._tab_count(card)
+        total = len(card.questions)
         self._active_tab = max(0, min(total - 1, self._active_tab + delta))
         self._refresh_display()
 
@@ -115,9 +104,9 @@ class InputsPanel(Widget):
 
     def select_option(self, delta: int) -> None:
         card = self.active_card
-        if not card or self._is_context_tab(card, self._active_tab):
+        if not card:
             return
-        qi = self._question_index_for_tab(card, self._active_tab)
+        qi = self._active_tab
         q = card.questions[qi]
         current = self._selections.get(qi, q.recommended)
         max_row = self._num_rows(q) - 1
@@ -127,9 +116,9 @@ class InputsPanel(Widget):
 
     def toggle_option(self) -> None:
         card = self.active_card
-        if not card or self._is_context_tab(card, self._active_tab):
+        if not card:
             return
-        qi = self._question_index_for_tab(card, self._active_tab)
+        qi = self._active_tab
         q = card.questions[qi]
         cursor = self._selections.get(qi, q.recommended)
         if cursor >= len(q.options):
@@ -172,34 +161,51 @@ class InputsPanel(Widget):
         self.post_message(self.AnswerSubmitted(card_id=card.id, answers=answers))
         return answers
 
+    def _tab_label(self, q: Question) -> str:
+        first = q.text.split(None, 1)[0] if q.text.split() else ""
+        return first.rstrip(":?")
+
+    def _question_heading(self, q: Question) -> str:
+        if ":" in q.text:
+            prefix, _, rest = q.text.partition(":")
+            if prefix.strip() and " " not in prefix.strip():
+                return rest.strip()
+        return q.text
+
     def _render_tab_bar(self, card: CompoundCard) -> str:
-        total = self._tab_count(card)
         segments: list[str] = []
-        for t in range(total):
-            if self._is_context_tab(card, t):
-                label = "Context"
-                answered = self._context_read
-            else:
-                qi = self._question_index_for_tab(card, t)
-                q = card.questions[qi]
-                label = q.text[:TAB_LABEL_WIDTH]
-                answered = qi in self._selections or qi in self._multi_selections
+        for qi, q in enumerate(card.questions):
+            label = self._tab_label(q)
+            answered = qi in self._selections or qi in self._multi_selections
             marker = "●" if answered else "○"
-            bracket = f"[{marker} {label}]"
-            segments.append(f"▸{bracket}" if t == self._active_tab else bracket)
-        return " " + " ".join(segments)
+            text = f"{marker}{label}"
+            if qi == self._active_tab:
+                text = f"[bold]{text}[/bold]"
+            segments.append(text)
+        return " " + "  ".join(segments)
 
     def _render_context_lines(self, card: CompoundCard) -> list[str]:
         if not card.context:
             return []
-        wrapped = textwrap.wrap(card.context, width=CONTEXT_WRAP_WIDTH) or [""]
-        return [f"[dim]{line}[/dim]" for line in wrapped]
+        raw = [ln.strip() for ln in card.context.split("\n") if ln.strip()]
+        if not raw:
+            return []
+        if len(raw) == 1:
+            wrapped = textwrap.wrap(raw[0], width=CONTEXT_WRAP_WIDTH) or [""]
+            return [f"[dim]{line}[/dim]" for line in wrapped]
+        heading, *bullets = raw
+        lines = [f"[bold]{heading}[/bold]"]
+        for bullet in bullets:
+            text = bullet if bullet.startswith("•") else f"• {bullet}"
+            lines.append(f"[dim]{text}[/dim]")
+        return lines
 
     def _render_question_lines(self, card: CompoundCard, qi: int) -> list[str]:
         q = card.questions[qi]
         cursor = self._selections.get(qi, q.recommended)
         selected_multi = self._multi_selections.get(qi, set())
-        lines = [f"[bold]{q.text}[/bold]"]
+        heading = self._question_heading(q)
+        lines = [f"[bold]{heading}[/bold]"] if heading else []
         for j, opt in enumerate(q.options):
             is_recommended = j == q.recommended
             if q.multi_select:
@@ -225,14 +231,15 @@ class InputsPanel(Widget):
         card = self.active_card
         if not card:
             return ""
-        tab_bar = self._render_tab_bar(card)
-        divider = "━" * len(tab_bar)
-        lines = [tab_bar, divider, ""]
-        if self._is_context_tab(card, self._active_tab):
-            lines.extend(self._render_context_lines(card))
-        else:
-            qi = self._question_index_for_tab(card, self._active_tab)
-            lines.extend(self._render_question_lines(card, qi))
+        lines: list[str] = []
+        context_lines = self._render_context_lines(card)
+        if context_lines:
+            lines.extend(context_lines)
+            lines.append("")
+        lines.append(self._render_tab_bar(card))
+        lines.append(DIVIDER)
+        lines.append("")
+        lines.extend(self._render_question_lines(card, self._active_tab))
         return "\n".join(lines)
 
     def _render_collapsed(self) -> str:
@@ -249,9 +256,6 @@ class InputsPanel(Widget):
             self._collapsed.update("")
             self._active.update("")
             return
-        card = self.active_card
-        if card and self._is_context_tab(card, self._active_tab):
-            self._context_read = True
         self._collapsed.update(self._render_collapsed())
         self._active.update(self.render_active_card())
 
@@ -259,19 +263,14 @@ class InputsPanel(Widget):
         card = self.active_card
         if not card:
             return
-        is_context = self._is_context_tab(card, self._active_tab)
-        qi: int | None = None
-        typing_other = False
-        typing_notes = False
-        if not is_context:
-            qi = self._question_index_for_tab(card, self._active_tab)
-            q = card.questions[qi]
-            cursor = self._selections.get(qi, q.recommended)
-            typing_other = (
-                cursor < len(q.options)
-                and q.options[cursor].lower() == "other"
-            )
-            typing_notes = cursor == len(q.options)
+        qi = self._active_tab
+        q = card.questions[qi]
+        cursor = self._selections.get(qi, q.recommended)
+        typing_other = (
+            cursor < len(q.options)
+            and q.options[cursor].lower() == "other"
+        )
+        typing_notes = cursor == len(q.options)
 
         if event.key == "shift+up":
             self.navigate_card(-1)

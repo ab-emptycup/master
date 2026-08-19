@@ -149,8 +149,8 @@ async def test_inbox_card_renders_questions():
         inputs.set_question_cards([card])
         await pilot.pause()
         rendered = inputs.render_active_card()
-        assert "Session storage?" in rendered
-        assert "Token expiry?" in rendered
+        assert "Session storage?" in rendered  # active question shown in full
+        assert "Token" in rendered  # second question's single-word tab label
 
 
 @pytest.mark.asyncio

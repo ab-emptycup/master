@@ -24,12 +24,17 @@ def build_researcher_prompt(
         "- Mark one option as recommended with reasoning",
         "- Apply YAGNI — don't suggest features the user didn't ask for",
         "- Ask only questions that materially affect the design",
+        "- Maximum 5 questions per round",
         "- When you have enough information, transition to phase 'done'",
+        "- Start each question with a single-word label followed by a colon",
+        "  (e.g. 'Strategy: Which cache pattern fits best?')",
         "- Keep each option under 40 characters — no long sentences that wrap",
         "- Add a description for an option ONLY when the option label alone",
         "  would be ambiguous",
         "- Include context ONLY when the questions cannot stand on their own",
         "  without it",
+        "- Format context as a one-word heading followed by short bullet",
+        "  points (one line each, ≤60 chars). Never write paragraphs.",
         "",
     ]
 
@@ -45,7 +50,7 @@ def build_researcher_prompt(
     parts.extend([
         "Return ONLY valid JSON in this format:",
         '{',
-        '  "context": "your research findings as rich text",',
+        '  "context": "Heading\\n• bullet one\\n• bullet two",',
         '  "questions": [',
         '    {',
         '      "text": "the question",',
