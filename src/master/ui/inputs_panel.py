@@ -218,15 +218,14 @@ class InputsPanel(Widget):
             else:
                 marker = "●" if j == cursor else "○"
             pointer = "▸ " if j == cursor else "  "
-            line = f"  {pointer}{marker} {opt}"
-            if is_recommended:
-                line += " [bold](rec)[/bold]"
-            if q.descriptions and j < len(q.descriptions) and q.descriptions[j]:
-                line += f" [dim]— {q.descriptions[j]}[/dim]"
+            rec_mark = " [bold](rec)[/bold]" if is_recommended else ""
+            line = f"  {pointer}{marker} {opt}{rec_mark}"
             if opt.lower() == "other" and j == cursor:
                 typed = self._other_text.get(qi, "")
                 line += f" [italic]{typed}▏[/italic]"
             lines.append(line)
+            if q.descriptions and j < len(q.descriptions) and q.descriptions[j]:
+                lines.append(f"      [dim]{q.descriptions[j]}[/dim]")
         notes_pointer = "▸ " if cursor == len(q.options) else "  "
         notes_text = self._notes.get(qi, "")
         lines.append(f"  {notes_pointer}[dim]notes: {notes_text}[/dim]")
