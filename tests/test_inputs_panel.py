@@ -72,6 +72,7 @@ def test_inputs_panel_select_option() -> None:
     from master.ui.inputs_panel import InputsPanel
     panel = InputsPanel()
     panel.set_question_cards([_make_question_card()])
+    panel.navigate_question(1)  # off the context tab, onto the question tab
     panel.select_option(1)  # move to second option
     answers = panel.get_answers()
     assert answers[0].selected_option == 1
@@ -104,6 +105,7 @@ def test_inputs_panel_render_includes_descriptions() -> None:
     from master.ui.inputs_panel import InputsPanel
     panel = InputsPanel()
     panel.set_question_cards([_make_question_card()])
+    panel.navigate_question(1)  # off the context tab, onto the question tab
     rendered = panel.render_active_card()
     assert "Fast reads, stale risk" in rendered
     assert "Consistent writes" in rendered
@@ -121,6 +123,7 @@ def test_inputs_panel_render_highlights_recommended() -> None:
     from master.ui.inputs_panel import InputsPanel
     panel = InputsPanel()
     panel.set_question_cards([_make_question_card()])
+    panel.navigate_question(1)  # off the context tab, onto the question tab
     rendered = panel.render_active_card()
     assert "(rec)" in rendered or "recommended" in rendered.lower()
 
@@ -138,6 +141,107 @@ def test_inputs_panel_collapsed_after_navigate() -> None:
     collapsed = panel._render_collapsed()
     assert "c2" in collapsed or "t2" in collapsed
     assert "c1" not in collapsed and "t1" not in collapsed
+
+
+def test_tab_bar_shows_question_labels() -> None:
+    """Tab bar includes short labels from question text."""
+    from master.ui.inputs_panel import InputsPanel
+    panel = InputsPanel()
+    card = CompoundCard(
+        id="c1", task_id="t1",
+        questions=(
+            Question(text="Cache strategy?", options=("LRU", "Write-through"), recommended=0),
+            Question(text="Cache location?", options=("Service", "Repo"), recommended=0),
+        ),
+    )
+    panel.set_question_cards([card])
+    rendered = panel.render_active_card()
+    assert "Cache strategy" in rendered
+    assert "Cache location" in rendered
+
+
+def test_tab_only_shows_active_question_options() -> None:
+    """Only the active tab's question options are rendered."""
+    from master.ui.inputs_panel import InputsPanel
+    panel = InputsPanel()
+    card = CompoundCard(
+        id="c1", task_id="t1",
+        questions=(
+            Question(text="Cache strategy?", options=("LRU", "Write-through"), recommended=0),
+            Question(text="Cache location?", options=("Service", "Repo"), recommended=0),
+        ),
+    )
+    panel.set_question_cards([card])
+    rendered = panel.render_active_card()
+    # Active tab 0 = first question — its options visible
+    assert "LRU" in rendered
+    # Second question's options NOT visible
+    assert "Service" not in rendered
+
+
+def test_context_tab_present_when_context_exists() -> None:
+    from master.ui.inputs_panel import InputsPanel
+    panel = InputsPanel()
+    card = CompoundCard(
+        id="c1", task_id="t1",
+        questions=(Question(text="Q?", options=("A", "B"), recommended=0),),
+        context="Research found patterns.",
+    )
+    panel.set_question_cards([card])
+    rendered = panel.render_active_card()
+    assert "Context" in rendered
+
+
+def test_no_context_tab_when_empty() -> None:
+    from master.ui.inputs_panel import InputsPanel
+    panel = InputsPanel()
+    card = CompoundCard(
+        id="c1", task_id="t1",
+        questions=(Question(text="Q?", options=("A", "B"), recommended=0),),
+    )
+    panel.set_question_cards([card])
+    rendered = panel.render_active_card()
+    assert "Context" not in rendered
+
+
+def test_navigate_question_switches_tab() -> None:
+    from master.ui.inputs_panel import InputsPanel
+    panel = InputsPanel()
+    card = CompoundCard(
+        id="c1", task_id="t1",
+        questions=(
+            Question(text="Q1?", options=("A",), recommended=0),
+            Question(text="Q2?", options=("B",), recommended=0),
+        ),
+    )
+    panel.set_question_cards([card])
+    panel.navigate_question(1)  # move to Q2
+    rendered = panel.render_active_card()
+    assert "B" in rendered
+    assert "A" not in rendered  # Q1 options hidden
+
+
+def test_context_wraps_at_60_chars() -> None:
+    from master.ui.inputs_panel import InputsPanel
+    panel = InputsPanel()
+    long_context = "A" * 120  # will need wrapping
+    card = CompoundCard(
+        id="c1", task_id="t1",
+        questions=(Question(text="Q?", options=("A",), recommended=0),),
+        context=long_context,
+    )
+    panel.set_question_cards([card])
+    # Navigate to context tab
+    if card.context:
+        panel._active_tab = 0
+    panel._refresh_display()
+    rendered = panel.render_active_card()
+    # Each line should be ≤60 chars (excluding markup)
+    for line in rendered.split("\n"):
+        # strip Rich markup for length check
+        clean = line.replace("[dim]", "").replace("[/dim]", "").strip()
+        if clean and not clean.startswith("▸") and not clean.startswith("━"):
+            assert len(clean) <= 62  # small margin for wrapping edge
 
 
 def test_inputs_panel_notes_row_reachable() -> None:

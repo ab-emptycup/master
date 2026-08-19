@@ -21,11 +21,15 @@ def build_researcher_prompt(
         "",
         "Rules:",
         "- Research the codebase BEFORE formulating questions",
-        "- Every option MUST have a description explaining the trade-off",
         "- Mark one option as recommended with reasoning",
         "- Apply YAGNI — don't suggest features the user didn't ask for",
         "- Ask only questions that materially affect the design",
         "- When you have enough information, transition to phase 'done'",
+        "- Keep each option under 40 characters — no long sentences that wrap",
+        "- Add a description for an option ONLY when the option label alone",
+        "  would be ambiguous",
+        "- Include context ONLY when the questions cannot stand on their own",
+        "  without it",
         "",
     ]
 
