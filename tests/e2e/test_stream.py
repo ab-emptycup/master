@@ -116,9 +116,7 @@ class TestVisibleEvents:
             EventType.QUESTIONS_QUEUED,
             data={"count": 2},
         ))
-        assert line is not None
-        assert "?" in line
-        assert "2 questions waiting" in line
+        assert line is None
 
 
 class TestColonAlignment:
@@ -146,7 +144,6 @@ class TestColorCodes:
 
     def test_yellow_attention(self, renderer):
         assert "\033[33m" in renderer.render(_event(EventType.WORKER_ESCALATION, worker_id="1", data={"message": "x"}))
-        assert "\033[33m" in renderer.render(_event(EventType.QUESTIONS_QUEUED, data={"count": 1}))
 
     def test_reset_at_end(self, renderer):
         line = renderer.render(_event(EventType.TASK_COMPLETED))

@@ -147,13 +147,10 @@ def test_rebase_conflict() -> None:
     assert "?" not in line
 
 
-def test_questions_queued() -> None:
+def test_questions_queued_hidden() -> None:
     r = StreamRenderer()
     e = _event(EventType.QUESTIONS_QUEUED, data={"count": 2})
-    line = r.render(e)
-    assert line is not None
-    assert "?" in line
-    assert "2" in line
+    assert r.render(e) is None
 
 
 def test_task_failed_uses_error_key() -> None:
@@ -191,22 +188,10 @@ def test_review_failed_reports_findings() -> None:
     assert "review rejected" not in line
 
 
-def test_input_routed_labels_the_project() -> None:
-    """The router puts the project on the record, not in data — the label must follow it."""
+def test_input_routed_hidden() -> None:
     r = StreamRenderer()
     e = _event(EventType.INPUT_ROUTED, task_id=None, data={"summary": "add login", "method": "llm"})
-    line = r.render(e)
-    assert line is not None
-    assert "myapp" in line, f"expected project name in label, got: {line!r}"
-    assert "?" not in line
-
-
-def test_input_routed_without_project_falls_back() -> None:
-    r = StreamRenderer()
-    e = _event(EventType.INPUT_ROUTED, project=None, data={"summary": "hi"})
-    line = r.render(e)
-    assert line is not None
-    assert "?" not in line
+    assert r.render(e) is None
 
 
 
@@ -418,15 +403,14 @@ def test_brainstorm_started_renders() -> None:
     assert "caching" in result
 
 
-def test_brainstorm_research_complete_renders() -> None:
+def test_brainstorm_research_complete_hidden() -> None:
     r = StreamRenderer()
     e = _event(
         EventType.BRAINSTORM_RESEARCH_COMPLETE,
         task_id=None,
         data={"session_id": "bs-1", "round": 1},
     )
-    result = r.render(e)
-    assert result is not None
+    assert r.render(e) is None
 
 
 def test_brainstorm_completed_renders() -> None:
