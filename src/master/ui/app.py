@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 
 from rich.console import RenderableType
+from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
@@ -120,7 +121,7 @@ class MasterTUI(App):
 
     def on_input_panel_submitted(self, event: InputPanel.Submitted) -> None:
         if event.mode == "task":
-            self.query_one("#stream", StreamPanel).append_line(f"▸ {event.text}")
+            self.query_one("#stream", StreamPanel).append_line(Text(f"▸ {event.text}"))
             if self._on_input:
                 result = self._on_input(event.text)
                 if asyncio.iscoroutine(result):
@@ -132,7 +133,7 @@ class MasterTUI(App):
             if asyncio.iscoroutine(result):
                 asyncio.create_task(result)
 
-    def add_event(self, event: EventRecord | None, rendered: str) -> None:
+    def add_event(self, event: EventRecord | None, rendered: RenderableType) -> None:
         self.query_one("#stream", StreamPanel).append_line(rendered)
 
     def set_inbox_cards(self, cards: list[CompoundCard]) -> None:

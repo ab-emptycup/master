@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from rich.console import RenderableType
 from textual.widgets import RichLog
 
 
@@ -15,7 +16,7 @@ class StreamPanel(RichLog):
     """
 
     def __init__(self, **kwargs) -> None:
-        super().__init__(highlight=False, markup=True, wrap=True, min_width=0, **kwargs)
+        super().__init__(highlight=False, markup=False, wrap=True, min_width=0, **kwargs)
 
-    def append_line(self, text: str) -> None:
-        self.write(text)
+    def append_line(self, content: RenderableType) -> None:
+        self.write(content)

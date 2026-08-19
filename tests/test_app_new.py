@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
 
 from master.app import MasterApp, _format_tokens
-from master.config import MasterConfig, ProjectConfig, VoiceConfig, ModelConfig
+from master.config import MasterConfig, ModelConfig, ProjectConfig, VoiceConfig
+from master.events.bus import EventBus
+from master.worktree.manager import RebaseResult, WorktreeManager
 
 
 @pytest.fixture
@@ -28,6 +30,36 @@ def config(tmp_path: Path) -> MasterConfig:
 @pytest.fixture
 def app(config: MasterConfig) -> MasterApp:
     return MasterApp(config)
+
+
+@pytest.fixture
+async def app_fixture(tmp_path: Path):
+    """A started MasterApp with a real Store but mocked TUI/pool/client."""
+    project_path = tmp_path / "master"
+    project_path.mkdir(exist_ok=True)
+    master_app = MasterApp(MasterConfig(
+        root=tmp_path,
+        data_dir=tmp_path / "data",
+        projects=(ProjectConfig(name="master", path=project_path),),
+        voice=VoiceConfig(enabled=False),
+        models=ModelConfig(),
+    ))
+
+    with patch("master.app.MasterTUI") as mock_tui_cls, \
+         patch("master.app.SessionPool") as mock_pool_cls, \
+         patch("master.app.OpenCodeClient") as mock_client_cls, \
+         patch("master.app.LiveServer") as mock_live_cls:
+        mock_pool_cls.return_value = AsyncMock()
+        mock_client_cls.return_value = MagicMock()
+        tui = MagicMock()
+        tui.is_running = True
+        mock_tui_cls.return_value = tui
+        mock_live_cls.return_value = AsyncMock()
+        await master_app.start()
+        try:
+            yield master_app
+        finally:
+            await master_app.stop()
 
 
 def test_app_initializes(app: MasterApp) -> None:
@@ -276,8 +308,8 @@ async def test_handle_input_error_emits_route_failed(app: MasterApp) -> None:
 @pytest.mark.asyncio
 async def test_planner_crash_emits_task_failed(config: MasterConfig) -> None:
     """When a planner crashes, a TASK_FAILED event should be emitted so the user sees it."""
-    from master.db.store import Store
     from master.db.schema import initialize
+    from master.db.store import Store
     from master.events.bus import EventBus
     from master.events.types import EventType
     from master.roles.master import MasterRouter
@@ -553,3 +585,208 @@ async def test_refresh_task_queue_includes_brainstorm_sessions(tmp_path: Path) -
             assert "myapp:caching (researching)" in rendered.plain
         finally:
             await app.stop()
+
+
+# --- Task 7: status colors + kind override ---------------------------------
+
+
+@pytest.mark.asyncio
+async def test_reviewing_task_renders_orange(tmp_path, app_fixture):
+    app = app_fixture
+    await app._store.execute(
+        "INSERT INTO tasks (id, project, status, kind, summary) "
+        "VALUES (?, ?, ?, ?, ?)",
+        ("t1", "master", "reviewing", "feature", "review this"),
+    )
+    await app._refresh_task_queue()
+    rendered = app._tui.update_task_queue.call_args.args[0]
+    assert "review this" in rendered.plain
+    spans = [s for s in rendered._spans if s.style == "orange3"]
+    assert len(spans) > 0
+
+
+@pytest.mark.asyncio
+async def test_waiting_task_renders_magenta(tmp_path, app_fixture):
+    app = app_fixture
+    await app._store.execute(
+        "INSERT INTO tasks (id, project, status, kind, summary) "
+        "VALUES (?, ?, ?, ?, ?)",
+        ("t1", "master", "waiting", "feature", "waiting for input"),
+    )
+    await app._refresh_task_queue()
+    rendered = app._tui.update_task_queue.call_args.args[0]
+    assert "waiting for input" in rendered.plain
+    spans = [s for s in rendered._spans if s.style == "magenta"]
+    assert len(spans) > 0
+
+
+@pytest.mark.asyncio
+async def test_research_task_renders_purple(tmp_path, app_fixture):
+    app = app_fixture
+    await app._store.execute(
+        "INSERT INTO tasks (id, project, status, kind, summary) "
+        "VALUES (?, ?, ?, ?, ?)",
+        ("t1", "master", "running", "research", "explore caching"),
+    )
+    await app._refresh_task_queue()
+    rendered = app._tui.update_task_queue.call_args.args[0]
+    assert "explore caching" in rendered.plain
+    spans = [s for s in rendered._spans if s.style == "purple"]
+    assert len(spans) > 0
+
+
+# --- Task 8: adaptive branch tree -------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_tree_shows_branches_when_multiple_targets(tmp_path, app_fixture):
+    app = app_fixture
+    await app._store.execute(
+        "INSERT INTO tasks (id, project, status, kind, summary, target_ref) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        ("t1", "master", "running", "feature", "add login", None),
+    )
+    await app._store.execute(
+        "INSERT INTO tasks (id, project, status, kind, summary, target_ref) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        ("t2", "master", "running", "feature", "add logout", "v3"),
+    )
+    await app._refresh_task_queue()
+    rendered = app._tui.update_task_queue.call_args.args[0]
+    plain = rendered.plain
+    assert "main" in plain
+    assert "v3" in plain
+    assert "add login" in plain
+    assert "add logout" in plain
+
+
+@pytest.mark.asyncio
+async def test_tree_skips_branches_when_single_target(tmp_path, app_fixture):
+    app = app_fixture
+    await app._store.execute(
+        "INSERT INTO tasks (id, project, status, kind, summary) "
+        "VALUES (?, ?, ?, ?, ?)",
+        ("t1", "master", "running", "feature", "add login"),
+    )
+    await app._store.execute(
+        "INSERT INTO tasks (id, project, status, kind, summary) "
+        "VALUES (?, ?, ?, ?, ?)",
+        ("t2", "master", "running", "feature", "add logout"),
+    )
+    await app._refresh_task_queue()
+    rendered = app._tui.update_task_queue.call_args.args[0]
+    plain = rendered.plain
+    # Branch level should not appear
+    lines = [line for line in plain.split("\n") if line.strip()]
+    branch_lines = [line for line in lines if line.strip() in ("main", "v3")]
+    assert len(branch_lines) == 0
+
+
+@pytest.mark.asyncio
+async def test_tree_treats_null_target_ref_as_main(tmp_path, app_fixture):
+    app = app_fixture
+    await app._store.execute(
+        "INSERT INTO tasks (id, project, status, kind, summary, target_ref) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        ("t1", "master", "running", "feature", "task a", None),
+    )
+    await app._store.execute(
+        "INSERT INTO tasks (id, project, status, kind, summary, target_ref) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        ("t2", "master", "running", "feature", "task b", "v3"),
+    )
+    await app._refresh_task_queue()
+    rendered = app._tui.update_task_queue.call_args.args[0]
+    assert "main" in rendered.plain
+
+
+# --- Task 9: /merge command --------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_merge_command_calls_rebase_and_ff(tmp_path, app_fixture):
+    app = app_fixture
+    source_wt = tmp_path / "v3"
+    target_wt = tmp_path / "main_wt"
+    source_wt.mkdir()
+    target_wt.mkdir()
+
+    app._worktrees = AsyncMock(spec=WorktreeManager)
+    app._worktrees.resolve_worktree = AsyncMock(side_effect=[source_wt, target_wt])
+    app._worktrees.rebase = AsyncMock(return_value=RebaseResult(success=True, conflicts=[]))
+    app._worktrees.fast_forward = AsyncMock(return_value=["a.py"])
+
+    await app._handle_command("/merge v3 main")
+
+    app._worktrees.resolve_worktree.assert_any_call(ANY, "v3")
+    app._worktrees.resolve_worktree.assert_any_call(ANY, "main")
+    app._worktrees.rebase.assert_called_once()
+    app._worktrees.fast_forward.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_merge_command_reports_conflict(tmp_path, app_fixture):
+    app = app_fixture
+    source_wt = tmp_path / "v3"
+    target_wt = tmp_path / "main_wt"
+    source_wt.mkdir()
+    target_wt.mkdir()
+
+    app._worktrees = AsyncMock(spec=WorktreeManager)
+    app._worktrees.resolve_worktree = AsyncMock(side_effect=[source_wt, target_wt])
+    app._worktrees.rebase = AsyncMock(
+        return_value=RebaseResult(success=False, conflicts=["conflict in a.py"]),
+    )
+
+    await app._handle_command("/merge v3 main")
+
+    app._worktrees.fast_forward.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_merge_command_requires_two_args(tmp_path, app_fixture):
+    app = app_fixture
+    app._worktrees = AsyncMock(spec=WorktreeManager)
+    app._bus = AsyncMock(spec=EventBus)
+    app._bus.emit = AsyncMock()
+
+    await app._handle_command("/merge v3")
+
+    app._worktrees.resolve_worktree.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_merge_command_reports_missing_worktree(tmp_path, app_fixture):
+    app = app_fixture
+    app._worktrees = AsyncMock(spec=WorktreeManager)
+    app._worktrees.resolve_worktree = AsyncMock(return_value=None)
+
+    await app._handle_command("/merge v3 main")
+
+    app._worktrees.rebase.assert_not_called()
+
+
+# --- StartupRecovery re-execution --------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_recovery_spawns_planners_for_queued_tasks(tmp_path, app_fixture):
+    """StartupRecovery-queued tasks should get planners spawned for them."""
+    app = app_fixture
+    # Insert a task in queued state (as if recovery just reset it)
+    await app._store.execute(
+        "INSERT INTO tasks (id, project, status, kind, summary) "
+        "VALUES (?, ?, ?, ?, ?)",
+        ("t-recovered", "master", "queued", "feature", "recovered task"),
+    )
+    await app._resume_recovered_tasks()
+    # A planner task should have been created
+    planner_names = [t.get_name() for t in app._planner_tasks]
+    assert any("t-recovered" in name for name in planner_names)
+    # Cancel the planner so it doesn't actually run
+    for t in list(app._planner_tasks):
+        t.cancel()
+        try:
+            await t
+        except (asyncio.CancelledError, Exception):
+            pass

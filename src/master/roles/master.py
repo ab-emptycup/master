@@ -11,7 +11,7 @@ from master.db.store import Store
 from master.events.bus import EventBus
 from master.events.types import EventType
 from master.sessions.pool import SessionPool
-from master.ui.renderer import StreamRenderer
+from master.worktree.manager import WorktreeManager
 
 
 class MasterRouter:
@@ -23,6 +23,7 @@ class MasterRouter:
         projects: tuple[ProjectConfig, ...],
         batch_window: float = 1.0,
         model: str | None = None,
+        worktrees: WorktreeManager | None = None,
     ) -> None:
         self._store = store
         self._bus = bus
@@ -30,7 +31,7 @@ class MasterRouter:
         self._projects = projects
         self._batch_window = batch_window
         self._model = model
-        self._renderer = StreamRenderer()
+        self._worktrees = worktrees
         self._batch_queue: asyncio.Queue[str] = asyncio.Queue()
         self._batching = False
         self._batch_task: asyncio.Task | None = None
@@ -153,6 +154,7 @@ class MasterRouter:
             project=canonical,
             action=RouteAction.TASK,
             kind=TaskKind(data.get("kind", "feature")),
+            target_ref=data.get("target_ref"),
             summary=data.get("summary", original_text),
         )
 
@@ -175,36 +177,51 @@ class MasterRouter:
             tasks = await self._store.fetch_all(
                 "SELECT id, project, status, summary FROM tasks ORDER BY created_at DESC LIMIT 20"
             )
+            events = await self._store.fetch_all(
+                "SELECT type, project, data FROM events ORDER BY id DESC LIMIT 50"
+            )
 
-            recent_events = await self._bus.query(limit=30)
-            stream_lines = []
-            for event in reversed(recent_events):
-                rendered = self._renderer.render(event)
-                if rendered:
-                    stream_lines.append(rendered)
-            stream_context = "\n".join(stream_lines) if stream_lines else "(no recent activity)"
+            # Discover branches per project
+            branch_info = ""
+            if self._worktrees:
+                for p in self._projects:
+                    try:
+                        branches = await self._worktrees.discover_branches(p.path)
+                        if branches:
+                            branch_info += f"  {p.name} branches: {branches}\n"
+                    except Exception:
+                        pass
 
             context = (
                 f"Projects: {project_names}\n"
-                f"Active tasks: {json.dumps([dict(t) for t in tasks])}\n\n"
-                f"Recent activity stream:\n{stream_context}\n\n"
+                f"{branch_info}"
+                f"Active tasks: {json.dumps([dict(t) for t in tasks])}\n"
+                f"Recent events: {json.dumps([dict(e) for e in events])}\n"
                 f"Input: {text}\n\n"
                 "Classify this input. Return JSON:\n"
-                "{\"items\": [<item>, ...]}\n\n"
+                '{"items": [<item>, ...]}\n\n'
                 "Each item is one of:\n"
-                "- Task: {\"action\": \"task\", \"project\": \"<name>\","
-                " \"kind\": \"<feature|bug|investigation|chore>\","
-                " \"summary\": \"<meaningful, complete title under 40 chars>\"}\n"
-                "- Feedback: {\"action\": \"feedback\","
-                " \"task_id\": \"<id of active task>\","
-                " \"message\": \"<correction or additional context>\"}\n"
-                "- Direct answer: {\"action\": \"answer\","
-                " \"answer\": \"<your response>\"}\n"
-                "- Clarify: {\"action\": \"clarify\","
-                " \"question\": \"<what you need to know>\"}\n"
-                "- Brainstorm: {\"action\": \"brainstorm\", \"project\": \"<name>\","
-                " \"topic\": \"<short topic slug>\","
-                " \"summary\": \"<concise description>\"}\n\n"
+                '- Task: {"action": "task", "project": "<name>",'
+                ' "kind": "<feature|bug|research|chore>",'
+                ' "target_ref": "<branch or null>",'
+                ' "summary": "<concise title>"}\n'
+                '- Feedback: {"action": "feedback",'
+                ' "task_id": "<id of active task>",'
+                ' "message": "<correction or additional context>"}\n'
+                '- Direct answer: {"action": "answer",'
+                ' "answer": "<your response>"}\n'
+                '- Clarify: {"action": "clarify",'
+                ' "question": "<what you need to know>"}\n'
+                '- Brainstorm: {"action": "brainstorm", "project": "<name>",'
+                ' "topic": "<short topic slug>",'
+                ' "summary": "<concise description>"}\n\n'
+                "Kind definitions:\n"
+                "- feature: build something new\n"
+                "- bug: fix broken behavior\n"
+                "- research: explore, investigate, brainstorm — output is findings, not code\n"
+                "- chore: maintenance, cleanup, refactoring\n\n"
+                "target_ref: set to a branch name when the user wants work done on a"
+                " specific branch (e.g. v3, rnd). Null for the default branch.\n\n"
                 "If the input corrects, amends, or adds context to an active"
                 " task, return a feedback item targeting that task's id.\n"
                 "If the input contains multiple independent tasks, return one"

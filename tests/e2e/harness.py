@@ -246,12 +246,18 @@ class TestHarness:
             assert found, f"event {et.value} not found in sequence"
 
     def assert_stream(self, *fragments: str) -> None:
-        combined = "\n".join(self._stream_lines)
+        combined = "\n".join(
+            line.plain if hasattr(line, "plain") else str(line)
+            for line in self._stream_lines
+        )
         for frag in fragments:
             assert frag in combined, f"{frag!r} not in stream"
 
     def assert_stream_excludes(self, *fragments: str) -> None:
-        combined = "\n".join(self._stream_lines)
+        combined = "\n".join(
+            line.plain if hasattr(line, "plain") else str(line)
+            for line in self._stream_lines
+        )
         for frag in fragments:
             assert frag not in combined, f"{frag!r} should not be in stream"
 

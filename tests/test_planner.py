@@ -18,7 +18,7 @@ from master.inbox.manager import InboxManager
 from master.roles.planner import Planner, ProjectConfig, TaskResult
 from master.roles.worker import WorkerPool, WorkerResult
 from master.sessions.pool import SessionPool
-from master.worktree.manager import WorktreeManager
+from master.worktree.manager import RebaseResult, WorktreeManager
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -645,3 +645,292 @@ async def test_integrate_auto_commits_dirty_worktree(tmp_path: Path) -> None:
     status = _git(repo, "status", "--porcelain")
     assert status == "", f"uncommitted changes remain: {status}"
     await s.close()
+
+
+# --- target_ref support ---
+
+
+@pytest.mark.asyncio
+async def test_planner_uses_target_ref_as_base(tmp_path):
+    store = Store(tmp_path / "test.db")
+    async with store:
+        await initialize(store)
+        bus = EventBus(store)
+        pool = MagicMock(spec=SessionPool)
+        pool.acquire = AsyncMock(return_value=MagicMock(id="s1"))
+        pool.send = AsyncMock(side_effect=[
+            '{"self_execute": true}',
+            '{"summary": "done", "files": ["a.py"]}',
+        ])
+        pool.release = AsyncMock()
+
+        mock_worktrees = AsyncMock(spec=WorktreeManager)
+        mock_worktrees.create = AsyncMock(return_value=tmp_path / "wt")
+        mock_worktrees.resolve_worktree = AsyncMock(return_value=tmp_path / "v3")
+        mock_worktrees.rebase = AsyncMock(return_value=RebaseResult(success=True, conflicts=[]))
+        mock_worktrees.fast_forward = AsyncMock(return_value=[])
+        mock_worktrees.cleanup = AsyncMock()
+        mock_worktrees._detect_parent_branch = AsyncMock(return_value="main")
+        (tmp_path / "wt").mkdir()
+
+        workers = WorkerPool(store, bus, pool)
+        inbox = InboxManager(store, bus)
+        project = ProjectConfig(name="master", path=tmp_path)
+
+        task = Task(
+            id="t1", project="master", status=TaskStatus.QUEUED,
+            kind=TaskKind.FEATURE, summary="add login", target_ref="v3",
+        )
+        await store.execute(
+            "INSERT INTO tasks (id, project, status, kind, summary, target_ref) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (task.id, task.project, "queued", "feature", task.summary, "v3"),
+        )
+
+        planner = Planner(store, bus, pool, mock_worktrees, workers, inbox, project)
+        await planner.run(task)
+
+        mock_worktrees.create.assert_called_once_with(tmp_path, "t1", base_ref="v3")
+
+
+@pytest.mark.asyncio
+async def test_planner_merges_into_target_worktree(tmp_path):
+    store = Store(tmp_path / "test.db")
+    async with store:
+        await initialize(store)
+        bus = EventBus(store)
+        pool = MagicMock(spec=SessionPool)
+        pool.acquire = AsyncMock(return_value=MagicMock(id="s1"))
+        pool.send = AsyncMock(side_effect=[
+            '{"self_execute": true}',
+            '{"summary": "done", "files": ["a.py"]}',
+        ])
+        pool.release = AsyncMock()
+
+        target_wt = tmp_path / "v3"
+        target_wt.mkdir()
+        wt = tmp_path / "wt"
+        wt.mkdir()
+
+        mock_worktrees = AsyncMock(spec=WorktreeManager)
+        mock_worktrees.create = AsyncMock(return_value=wt)
+        mock_worktrees.resolve_worktree = AsyncMock(return_value=target_wt)
+        mock_worktrees.rebase = AsyncMock(return_value=RebaseResult(success=True, conflicts=[]))
+        mock_worktrees.fast_forward = AsyncMock(return_value=[])
+        mock_worktrees.cleanup = AsyncMock()
+
+        workers = WorkerPool(store, bus, pool)
+        inbox = InboxManager(store, bus)
+        project = ProjectConfig(name="master", path=tmp_path)
+
+        task = Task(
+            id="t2", project="master", status=TaskStatus.QUEUED,
+            kind=TaskKind.FEATURE, summary="add logout", target_ref="v3",
+        )
+        await store.execute(
+            "INSERT INTO tasks (id, project, status, kind, summary, target_ref) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (task.id, task.project, "queued", "feature", task.summary, "v3"),
+        )
+
+        planner = Planner(store, bus, pool, mock_worktrees, workers, inbox, project)
+        await planner.run(task)
+
+        # Rebase onto target_ref, not detected parent
+        mock_worktrees.rebase.assert_called_once()
+        rebase_call = mock_worktrees.rebase.call_args
+        onto_matches = rebase_call.kwargs.get("onto") == "v3" or (
+            len(rebase_call.args) > 2 and rebase_call.args[2] == "v3"
+        )
+        assert onto_matches
+
+        # FF-merge into target worktree path, not project path
+        mock_worktrees.fast_forward.assert_called_once()
+        ff_call = mock_worktrees.fast_forward.call_args
+        assert ff_call.args[0] == target_wt
+
+
+# --- Research execution path ---
+
+
+@pytest.mark.asyncio
+async def test_research_task_skips_worktree(tmp_path):
+    store = Store(tmp_path / "test.db")
+    async with store:
+        await initialize(store)
+        bus = EventBus(store)
+        pool = MagicMock(spec=SessionPool)
+        pool.acquire = AsyncMock(return_value=MagicMock(id="s1"))
+        pool.send = AsyncMock(side_effect=[
+            '{"briefs": [{"summary": "research X"}]}',
+            '{"findings": "X works by Y", "summary": "researched X"}',
+            '{"approved": true}',
+        ])
+        pool.release = AsyncMock()
+
+        mock_worktrees = AsyncMock(spec=WorktreeManager)
+        workers = WorkerPool(store, bus, pool)
+        inbox = InboxManager(store, bus)
+        project = ProjectConfig(name="master", path=tmp_path)
+
+        task = Task(
+            id="t-research", project="master", status=TaskStatus.QUEUED,
+            kind=TaskKind.RESEARCH, summary="investigate caching",
+        )
+        await store.execute(
+            "INSERT INTO tasks (id, project, status, kind, summary) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (task.id, task.project, "queued", "research", task.summary),
+        )
+
+        planner = Planner(store, bus, pool, mock_worktrees, workers, inbox, project)
+        result = await planner.run(task)
+
+        mock_worktrees.create.assert_not_called()
+        assert result.success
+
+
+@pytest.mark.asyncio
+async def test_research_task_skips_integrating(tmp_path):
+    store = Store(tmp_path / "test.db")
+    async with store:
+        await initialize(store)
+        bus = EventBus(store)
+        pool = MagicMock(spec=SessionPool)
+        pool.acquire = AsyncMock(return_value=MagicMock(id="s1"))
+        pool.send = AsyncMock(side_effect=[
+            '{"briefs": [{"summary": "research X"}]}',
+            '{"findings": "found it", "summary": "done"}',
+            '{"approved": true}',
+        ])
+        pool.release = AsyncMock()
+
+        mock_worktrees = AsyncMock(spec=WorktreeManager)
+        workers = WorkerPool(store, bus, pool)
+        inbox = InboxManager(store, bus)
+        project = ProjectConfig(name="master", path=tmp_path)
+
+        task = Task(
+            id="t-research2", project="master", status=TaskStatus.QUEUED,
+            kind=TaskKind.RESEARCH, summary="explore options",
+        )
+        await store.execute(
+            "INSERT INTO tasks (id, project, status, kind, summary) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (task.id, task.project, "queued", "research", task.summary),
+        )
+
+        planner = Planner(store, bus, pool, mock_worktrees, workers, inbox, project)
+        await planner.run(task)
+
+        row = await store.fetch_one(
+            "SELECT status FROM tasks WHERE id = ?", (task.id,),
+        )
+        assert row["status"] == "done"
+        mock_worktrees.fast_forward.assert_not_called()
+        mock_worktrees.rebase.assert_not_called()
+
+
+# --- WAITING status during input gathering ---
+
+
+@pytest.mark.asyncio
+async def test_planner_enters_waiting_on_questions(tmp_path):
+    store = Store(tmp_path / "test.db")
+    async with store:
+        await initialize(store)
+        bus = EventBus(store)
+        pool = MagicMock(spec=SessionPool)
+        pool.acquire = AsyncMock(return_value=MagicMock(id="s1"))
+        pool.send = AsyncMock(side_effect=[
+            json.dumps({
+                "self_execute": False,
+                "questions": [{"text": "Which approach?", "options": ["A", "B"], "recommended": 0}],
+                "briefs": [{"summary": "do thing"}],
+            }),
+            '{"ok": true}',
+            '{"summary": "done", "files": []}',
+            '{"approved": true}',
+        ])
+        pool.release = AsyncMock()
+
+        mock_worktrees = AsyncMock(spec=WorktreeManager)
+        mock_worktrees.create = AsyncMock(return_value=tmp_path / "wt")
+        mock_worktrees.rebase = AsyncMock(return_value=RebaseResult(success=True, conflicts=[]))
+        mock_worktrees.fast_forward = AsyncMock(return_value=[])
+        mock_worktrees.cleanup = AsyncMock()
+        mock_worktrees._detect_parent_branch = AsyncMock(return_value="main")
+        (tmp_path / "wt").mkdir()
+
+        workers = WorkerPool(store, bus, pool)
+        inbox = InboxManager(store, bus)
+        project = ProjectConfig(name="master", path=tmp_path)
+
+        task = Task(
+            id="t-wait", project="master", status=TaskStatus.QUEUED,
+            kind=TaskKind.FEATURE, summary="add feature",
+        )
+        await store.execute(
+            "INSERT INTO tasks (id, project, status, kind, summary) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (task.id, task.project, "queued", "feature", task.summary),
+        )
+
+        # Pre-answer the inbox so _gather_input doesn't block
+        status_log: list[str] = []
+
+        planner = Planner(store, bus, pool, mock_worktrees, workers, inbox, project)
+        original_set = planner._set_status
+
+        async def tracking_set_status(task_id, status):
+            status_log.append(status.value)
+            await original_set(task_id, status)
+
+        planner._set_status = tracking_set_status
+        # Mock inbox to return immediately
+        inbox.create_card = AsyncMock(return_value="card-1")
+        inbox.wait_for_answer = AsyncMock(return_value=[])
+
+        await planner.run(task)
+
+        assert "waiting" in status_log
+
+
+# --- Cancellation handling ---------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_planner_cancellation_sets_cancelled_status(tmp_path):
+    """When planner is cancelled, task should be set to cancelled, not left in running."""
+    store = Store(tmp_path / "test.db")
+    async with store:
+        await initialize(store)
+        bus = EventBus(store)
+        pool = MagicMock(spec=SessionPool)
+        session_mock = MagicMock(id="s1")
+        pool.acquire = AsyncMock(return_value=session_mock)
+        # Make send block forever so we can cancel it
+        pool.send = AsyncMock(side_effect=asyncio.CancelledError)
+        pool.release = AsyncMock()
+
+        mock_worktrees = AsyncMock(spec=WorktreeManager)
+        workers = WorkerPool(store, bus, pool)
+        inbox = InboxManager(store, bus)
+        project = ProjectConfig(name="master", path=tmp_path)
+
+        task = Task(
+            id="t-cancel", project="master", status=TaskStatus.QUEUED,
+            kind=TaskKind.FEATURE, summary="cancel me",
+        )
+        await store.execute(
+            "INSERT INTO tasks (id, project, status, kind, summary) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (task.id, task.project, "queued", "feature", task.summary),
+        )
+
+        planner = Planner(store, bus, pool, mock_worktrees, workers, inbox, project)
+        with pytest.raises(asyncio.CancelledError):
+            await planner.run(task)
+
+        row = await store.fetch_one("SELECT status FROM tasks WHERE id = ?", (task.id,))
+        assert row["status"] == "cancelled"

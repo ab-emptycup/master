@@ -45,8 +45,8 @@ def pool(store: Store, bus: EventBus, mock_client: OpenCodeClient) -> SessionPoo
     return SessionPool(store, bus, mock_client, warmup_count=2)
 
 
-def test_default_llm_timeout_is_60_seconds() -> None:
-    assert DEFAULT_LLM_TIMEOUT == 60.0
+def test_default_llm_timeout_is_120_seconds() -> None:
+    assert DEFAULT_LLM_TIMEOUT == 120.0
 
 
 @pytest.mark.asyncio

@@ -18,7 +18,7 @@ def test_role_enum_has_four_values() -> None:
 
 
 def test_task_status_values() -> None:
-    expected = {"queued", "planning", "running", "reviewing", "integrating",
+    expected = {"queued", "planning", "running", "reviewing", "waiting", "integrating",
                 "done", "failed", "cancelled"}
     assert {s.value for s in TaskStatus} == expected
 
@@ -178,3 +178,57 @@ def test_review_card_is_frozen() -> None:
     assert card.feedback == ""
     with pytest.raises(AttributeError):
         card.content = "changed"
+
+
+def test_task_kind_research():
+    assert TaskKind.RESEARCH == "research"
+    assert TaskKind.RESEARCH.value == "research"
+
+
+def test_task_kind_no_investigation():
+    assert not hasattr(TaskKind, "INVESTIGATION")
+    with pytest.raises(ValueError):
+        TaskKind("investigation")
+
+
+def test_task_status_waiting():
+    assert TaskStatus.WAITING == "waiting"
+
+
+def test_waiting_transitions_from():
+    assert TaskStatus.WAITING in VALID_TASK_TRANSITIONS[TaskStatus.PLANNING]
+    assert TaskStatus.WAITING in VALID_TASK_TRANSITIONS[TaskStatus.RUNNING]
+    assert TaskStatus.WAITING in VALID_TASK_TRANSITIONS[TaskStatus.REVIEWING]
+
+
+def test_waiting_transitions_to():
+    allowed = VALID_TASK_TRANSITIONS[TaskStatus.WAITING]
+    assert TaskStatus.PLANNING in allowed
+    assert TaskStatus.RUNNING in allowed
+    assert TaskStatus.REVIEWING in allowed
+
+
+def test_task_target_ref():
+    task = Task(
+        id="t1", project="p", status=TaskStatus.QUEUED,
+        kind=TaskKind.FEATURE, summary="test", target_ref="v3",
+    )
+    assert task.target_ref == "v3"
+
+
+def test_task_target_ref_default_none():
+    task = Task(
+        id="t1", project="p", status=TaskStatus.QUEUED,
+        kind=TaskKind.FEATURE, summary="test",
+    )
+    assert task.target_ref is None
+
+
+def test_route_result_target_ref():
+    result = RouteResult(project="master", target_ref="v3")
+    assert result.target_ref == "v3"
+
+
+def test_route_result_target_ref_default_none():
+    result = RouteResult(project="master")
+    assert result.target_ref is None

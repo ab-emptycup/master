@@ -245,3 +245,56 @@ async def test_diagnose_tasks_skips_terminal(service: HygieneService, store: Sto
         )
     results = await service.diagnose_tasks()
     assert len(results) == 0
+
+
+@pytest.mark.asyncio
+async def test_reap_sessions_fails_orphaned_workers(service, store):
+    """When a dead session is reaped, workers using it should be marked failed."""
+    await store.execute(
+        "INSERT INTO sessions (id, role, pid, port, status) VALUES (?, ?, ?, ?, ?)",
+        ("s1", "worker", 99999, 8080, "active"),
+    )
+    await store.execute(
+        "INSERT INTO tasks (id, project, status, summary) VALUES (?, ?, ?, ?)",
+        ("t1", "myapp", "running", "test task"),
+    )
+    await store.execute(
+        "INSERT INTO workers (id, task_id, status, session_id) VALUES (?, ?, ?, ?)",
+        ("w1", "t1", "running", "s1"),
+    )
+    with patch("master.hygiene.service._pid_alive", return_value=False):
+        await service.reap_sessions()
+    row = await store.fetch_one("SELECT status FROM workers WHERE id = 'w1'")
+    assert row["status"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_diagnose_tasks_auto_fails_deadlocked(service, store):
+    """Hygiene should auto-fail tasks diagnosed as deadlocked."""
+    await store.execute(
+        "INSERT INTO tasks (id, project, status, summary, updated_at) "
+        "VALUES (?, ?, ?, ?, datetime('now', '-2 hours'))",
+        ("t1", "myapp", "running", "deadlocked task"),
+    )
+    with patch("master.hygiene.diagnosis._pid_alive", return_value=False):
+        await service.diagnose_tasks()
+    row = await store.fetch_one("SELECT status FROM tasks WHERE id = 't1'")
+    assert row["status"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_diagnose_tasks_auto_retries_crashed_planner(service, store):
+    """Hygiene should re-queue tasks whose planner crashed."""
+    await store.execute(
+        "INSERT INTO sessions (id, role, pid, port, status) VALUES (?, ?, ?, ?, ?)",
+        ("s1", "planner", 99999, 8080, "active"),
+    )
+    await store.execute(
+        "INSERT INTO tasks (id, project, status, summary, planner_session, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, datetime('now', '-2 hours'))",
+        ("t1", "myapp", "planning", "crashed task", "s1"),
+    )
+    with patch("master.hygiene.diagnosis._pid_alive", return_value=False):
+        await service.diagnose_tasks()
+    row = await store.fetch_one("SELECT status FROM tasks WHERE id = 't1'")
+    assert row["status"] == "queued"

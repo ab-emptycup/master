@@ -50,7 +50,8 @@ _TASK_STATUS_STYLES = {
     "queued": "dim",
     "planning": "cyan",
     "running": "yellow",
-    "reviewing": "yellow",
+    "reviewing": "orange3",
+    "waiting": "magenta",
     "integrating": "bold cyan",
     "done": "green",
     "failed": "grey50",
@@ -113,6 +114,7 @@ class MasterApp:
             self._store, self._bus, self._pool, self._config.projects,
             batch_window=self._config.batch_window,
             model=self._config.models.router,
+            worktrees=self._worktrees,
         )
 
         recovery = StartupRecovery(
@@ -121,6 +123,7 @@ class MasterApp:
         actions = await recovery.scan()
         if actions:
             await recovery.apply(actions)
+            await self._resume_recovered_tasks()
 
         renderer = StreamRenderer()
         self._tui = MasterTUI(
@@ -156,6 +159,42 @@ class MasterApp:
         socket_path = self._config.data_dir / "master.sock"
         self._live_server = LiveServer(socket_path, self)
         await self._live_server.start()
+
+    async def _resume_recovered_tasks(self) -> None:
+        """Spawn planners for tasks that StartupRecovery reset to queued."""
+        from master.core.enums import TaskKind, TaskStatus
+
+        rows = await self._store.fetch_all(
+            "SELECT id, project, status, kind, summary, target_ref "
+            "FROM tasks WHERE status = 'queued'"
+        )
+        for row in rows:
+            project_cfg = self._find_project(row["project"])
+            if not project_cfg:
+                continue
+            planner_cfg = PlannerProjectConfig(
+                name=project_cfg.name,
+                path=project_cfg.path,
+                aliases=project_cfg.aliases,
+                max_workers=project_cfg.max_workers,
+            )
+            planner = Planner(
+                self._store, self._bus, self._pool,
+                self._worktrees, self._workers,
+                self._inbox, planner_cfg,
+                model=self._config.models.planner,
+            )
+            task = Task(
+                id=row["id"],
+                project=row["project"],
+                status=TaskStatus.QUEUED,
+                kind=TaskKind(row["kind"]),
+                summary=row["summary"],
+                target_ref=row.get("target_ref"),
+            )
+            t = asyncio.create_task(planner.run(task), name=f"planner:{task.id}")
+            self._planner_tasks.add(t)
+            t.add_done_callback(self._on_planner_done)
 
     async def _start_background(self) -> None:
         self._background_tasks.append(asyncio.create_task(self._reaper_loop()))
@@ -264,11 +303,14 @@ class MasterApp:
                 status=TaskStatus.QUEUED,
                 kind=TaskKind(route.kind) if isinstance(route.kind, str) else route.kind,
                 summary=route.summary,
+                target_ref=route.target_ref,
             )
             self._queue_cleared = False
             await self._store.execute(
-                "INSERT INTO tasks (id, project, status, kind, summary) VALUES (?, ?, ?, ?, ?)",
-                (task.id, task.project, task.status.value, task.kind.value, task.summary),
+                "INSERT INTO tasks (id, project, status, kind, summary, target_ref) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (task.id, task.project, task.status.value, task.kind.value,
+                 task.summary, task.target_ref),
             )
             t = asyncio.create_task(planner.run(task), name=f"planner:{task.id}")
             self._planner_tasks.add(t)
@@ -396,6 +438,9 @@ class MasterApp:
         if cmd == "/brainstorm":
             await self._handle_brainstorm_command(command)
             return
+        if cmd == "/merge":
+            await self._handle_merge(command)
+            return
         if self._bus:
             await self._bus.emit(
                 EventType.ROUTE_FAILED,
@@ -420,6 +465,49 @@ class MasterApp:
             return
         for s in sessions:
             self._tui.add_event(None, f"● {s.project}:{s.topic} ({s.status.value})")
+
+    async def _handle_merge(self, command: str) -> None:
+        parts = command.split()
+        if len(parts) != 3:
+            if self._tui:
+                self._tui.add_event(None, "usage: /merge <source_branch> <target_branch>")
+            return
+
+        source_branch = parts[1]
+        target_branch = parts[2]
+
+        if not self._worktrees or not self._config.projects:
+            return
+
+        project_path = self._config.projects[0].path
+        source_path = await self._worktrees.resolve_worktree(project_path, source_branch)
+        if not source_path:
+            if self._tui:
+                self._tui.add_event(None, f"✗ no worktree found for branch {source_branch!r}")
+            return
+
+        target_path = await self._worktrees.resolve_worktree(project_path, target_branch)
+        if not target_path:
+            if self._tui:
+                self._tui.add_event(None, f"✗ no worktree found for branch {target_branch!r}")
+            return
+
+        merge_id = f"merge-{source_branch}-{target_branch}"
+        rebase_result = await self._worktrees.rebase(source_path, merge_id, onto=target_branch)
+        if not rebase_result.success:
+            if self._tui:
+                self._tui.add_event(
+                    None,
+                    f"✗ rebase {source_branch} onto {target_branch} failed: "
+                    f"{rebase_result.conflicts}",
+                )
+            return
+
+        changed = await self._worktrees.fast_forward(target_path, source_path, merge_id)
+        if self._tui:
+            self._tui.add_event(
+                None, f"✓ merged {source_branch} → {target_branch} ({len(changed)} files)",
+            )
 
     async def _clear_task_queue(self) -> None:
         if not self._store:
@@ -492,7 +580,8 @@ class MasterApp:
         project_filter = "WHERE t.project = ? " if self._queue_project else ""
         params = (self._queue_project,) if self._queue_project else ()
         query = (
-            "SELECT t.id, t.project, t.status, t.summary, t.output_tokens, "
+            "SELECT t.id, t.project, t.status, t.kind, t.summary, t.output_tokens, "
+            "t.target_ref, "
             "(SELECT COUNT(*) FROM workers w WHERE w.task_id = t.id "
             " AND w.status IN ('starting', 'running')) as active_workers "
             "FROM tasks t "
@@ -527,20 +616,27 @@ class MasterApp:
             if lines:
                 lines.append(Text())
             lines.append(Text(f"▸ {project}"))
-            for row in grouped_rows[project]:
-                status = row["status"]
-                tokens = _format_tokens(row.get("output_tokens", 0))
-                summary = row["summary"]
-                if status in ("done", "failed", "cancelled"):
-                    icon = "✓" if status == "done" else "✗"
-                    label = f"  {icon} {summary}{tokens}"
-                else:
-                    workers = f" [{row['active_workers']}w]" if row["active_workers"] else ""
-                    label = f"  ☐ {summary}{workers}{tokens}"
-                line = Text(label, style=_TASK_STATUS_STYLES.get(status, "dim"), no_wrap=True)
-                if tokens:
-                    line.stylize("grey50", len(label) - len(tokens))
-                lines.append(line)
+            project_rows = grouped_rows[project]
+
+            refs = {row.get("target_ref") or "main" for row in project_rows}
+            show_branches = len(refs) > 1
+
+            if show_branches:
+                by_ref: dict[str, list[Any]] = {}
+                for row in project_rows:
+                    ref = row.get("target_ref") or "main"
+                    by_ref.setdefault(ref, []).append(row)
+                sorted_refs = sorted(by_ref)
+                for ri, ref in enumerate(sorted_refs):
+                    is_last_ref = ri == len(sorted_refs) - 1
+                    branch_prefix = "└─ " if is_last_ref else "├─ "
+                    lines.append(Text(f"  {branch_prefix}{ref}", style="bold", no_wrap=True))
+                    gutter = "   " if is_last_ref else "│  "
+                    for row in by_ref[ref]:
+                        lines.append(self._render_task_line(row, indent=f"  {gutter}  "))
+            else:
+                for row in project_rows:
+                    lines.append(self._render_task_line(row, indent="  "))
         lines.extend(self._brainstorm_queue_lines())
         self._tui.update_task_queue(Text("\n").join(lines))
 
@@ -569,6 +665,24 @@ class MasterApp:
                     style=style, no_wrap=True,
                 ))
         return lines
+
+    def _render_task_line(self, row: Any, indent: str = "  ") -> Text:
+        status = row["status"]
+        tokens = _format_tokens(row.get("output_tokens", 0))
+        summary = row["summary"]
+        if status in ("done", "failed", "cancelled"):
+            icon = "✓" if status == "done" else "✗"
+            label = f"{indent}{icon} {summary}{tokens}"
+        else:
+            workers = f" [{row['active_workers']}w]" if row["active_workers"] else ""
+            label = f"{indent}☐ {summary}{workers}{tokens}"
+        style = _TASK_STATUS_STYLES.get(status, "dim")
+        if row.get("kind") == "research":
+            style = "purple"
+        line = Text(label, style=style, no_wrap=True)
+        if tokens:
+            line.stylize("grey50", len(label) - len(tokens))
+        return line
 
     async def _inbox_watcher_loop(self) -> None:
         inbox_dir = self._config.data_dir / "state" / "inbox"

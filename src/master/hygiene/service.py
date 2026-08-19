@@ -75,6 +75,12 @@ class HygieneService:
                     EventType.HYGIENE_SESSION_REAPED,
                     data={"session_id": row["id"], "pid": pid, "reason": "dead_pid"},
                 )
+                await self._store.execute(
+                    "UPDATE workers SET status = 'failed', "
+                    "updated_at = strftime('%Y-%m-%dT%H:%M:%f', 'now') "
+                    "WHERE session_id = ? AND status IN ('starting', 'running')",
+                    (row["id"],),
+                )
                 reaped += 1
             elif row["status"] == "idle":
                 age_row = await self._store.fetch_val(
@@ -116,6 +122,36 @@ class HygieneService:
                 task_id=d.task_id,
                 data={"root_cause": d.root_cause, "action": action, "detail": d.detail},
             )
+            if action == "fail":
+                await self._store.execute(
+                    "UPDATE tasks SET status = 'failed', "
+                    "updated_at = strftime('%Y-%m-%dT%H:%M:%f', 'now') "
+                    "WHERE id = ? AND status NOT IN ('done', 'failed', 'cancelled')",
+                    (d.task_id,),
+                )
+                await self._bus.emit(
+                    EventType.HYGIENE_AUTO_ACTION,
+                    task_id=d.task_id,
+                    data={
+                        "action": "fail", "root_cause": d.root_cause,
+                        "task_summary": row.get("summary", d.task_id),
+                    },
+                )
+            elif action == "retry":
+                await self._store.execute(
+                    "UPDATE tasks SET status = 'queued', "
+                    "updated_at = strftime('%Y-%m-%dT%H:%M:%f', 'now') "
+                    "WHERE id = ? AND status NOT IN ('done', 'failed', 'cancelled')",
+                    (d.task_id,),
+                )
+                await self._bus.emit(
+                    EventType.HYGIENE_AUTO_ACTION,
+                    task_id=d.task_id,
+                    data={
+                        "action": "retry", "root_cause": d.root_cause,
+                        "task_summary": row.get("summary", d.task_id),
+                    },
+                )
             results.append(d)
         return results
 

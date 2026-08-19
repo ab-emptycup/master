@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     output_tokens INTEGER NOT NULL DEFAULT 0,
     planner_session TEXT,
     worktree_path TEXT,
+    target_ref TEXT,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f', 'now')),
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f', 'now'))
 );
@@ -158,6 +159,8 @@ _MIGRATIONS = {
         "ALTER TABLE inbox ADD COLUMN context TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE inbox ADD COLUMN source_type TEXT NOT NULL DEFAULT 'task'",
         "ALTER TABLE inbox ADD COLUMN session_id TEXT",
+        "ALTER TABLE tasks ADD COLUMN target_ref TEXT",
+        "UPDATE tasks SET kind = 'research' WHERE kind = 'investigation'",
     ],
 }
 
@@ -168,21 +171,26 @@ async def initialize(store: Store) -> None:
         if statement:
             await store.db.execute(statement)
     existing = await store.fetch_val("SELECT version FROM schema_version LIMIT 1")
-    if existing is None:
-        await store.db.execute(
-            "INSERT INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION,)
-        )
-        await store.db.commit()
-        return
 
-    current = int(existing)
-    for version in range(current + 1, SCHEMA_VERSION + 1):
-        for sql in _MIGRATIONS.get(version, []):
+    # Migrations run unconditionally on every call (not just when upgrading from
+    # an older stored version) so data-fixup migrations reliably converge even
+    # if they're introduced after a DB is already stamped at SCHEMA_VERSION.
+    # Each statement must be safe to re-run: ALTER TABLE errors (column already
+    # exists) are swallowed, and data UPDATEs are naturally idempotent.
+    for version in sorted(_MIGRATIONS):
+        if version > SCHEMA_VERSION:
+            continue
+        for sql in _MIGRATIONS[version]:
             try:
                 await store.db.execute(sql)
             except Exception:
                 pass
-    if current < SCHEMA_VERSION:
+
+    if existing is None:
+        await store.db.execute(
+            "INSERT INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION,)
+        )
+    elif int(existing) < SCHEMA_VERSION:
         await store.db.execute(
             "UPDATE schema_version SET version = ?", (SCHEMA_VERSION,)
         )

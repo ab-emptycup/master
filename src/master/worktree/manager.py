@@ -106,6 +106,35 @@ class WorktreeManager:
             )
             return RebaseResult(success=False, conflicts=[str(exc)])
 
+    async def resolve_worktree(self, project_path: Path, branch: str) -> Path | None:
+        output = await run_git("worktree", "list", "--porcelain", cwd=project_path)
+        target = f"refs/heads/{branch}"
+        current_path: Path | None = None
+        for line in output.splitlines():
+            if line.startswith("worktree "):
+                current_path = Path(line.split(" ", 1)[1])
+            elif line.startswith("branch ") and current_path is not None:
+                if line.split(" ", 1)[1] == target:
+                    return current_path
+                current_path = None
+        return None
+
+    async def discover_branches(self, project_path: Path) -> list[str]:
+        output = await run_git("worktree", "list", "--porcelain", cwd=project_path)
+        parent = project_path.parent
+        branches: list[str] = []
+        current_path: Path | None = None
+        for line in output.splitlines():
+            if line.startswith("worktree "):
+                current_path = Path(line.split(" ", 1)[1])
+            elif line.startswith("branch ") and current_path is not None:
+                if current_path.parent == parent:
+                    ref = line.split(" ", 1)[1]
+                    if ref.startswith("refs/heads/"):
+                        branches.append(ref[len("refs/heads/"):])
+                current_path = None
+        return branches
+
     async def fast_forward(self, project_path: Path, worktree_path: Path, task_id: str) -> list[str]:
         branch = await run_git("rev-parse", "--abbrev-ref", "HEAD", cwd=worktree_path)
         parent = await self._detect_parent_branch(project_path)

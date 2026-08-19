@@ -40,6 +40,7 @@ class Task:
     summary: str
     planner_session: str | None = None
     worktree_path: str | None = None
+    target_ref: str | None = None
     created_at: str = field(default_factory=_now)
     updated_at: str = field(default_factory=_now)
 
@@ -173,6 +174,7 @@ class RouteResult:
     action: RouteAction = RouteAction.TASK
     task_id: str | None = None
     kind: TaskKind = TaskKind.FEATURE
+    target_ref: str | None = None
     summary: str = ""
     answer: str = ""
     question: str = ""

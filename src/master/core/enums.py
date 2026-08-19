@@ -15,6 +15,7 @@ class TaskStatus(StrEnum):
     PLANNING = "planning"
     RUNNING = "running"
     REVIEWING = "reviewing"
+    WAITING = "waiting"
     INTEGRATING = "integrating"
     DONE = "done"
     FAILED = "failed"
@@ -53,7 +54,7 @@ class RouteAction(StrEnum):
 class TaskKind(StrEnum):
     FEATURE = "feature"
     BUG = "bug"
-    INVESTIGATION = "investigation"
+    RESEARCH = "research"
     CHORE = "chore"
 
 
@@ -66,9 +67,20 @@ class EscalationType(StrEnum):
 
 VALID_TASK_TRANSITIONS: dict[TaskStatus, set[TaskStatus]] = {
     TaskStatus.QUEUED: {TaskStatus.PLANNING, TaskStatus.CANCELLED},
-    TaskStatus.PLANNING: {TaskStatus.RUNNING, TaskStatus.REVIEWING, TaskStatus.FAILED, TaskStatus.CANCELLED},
-    TaskStatus.RUNNING: {TaskStatus.REVIEWING, TaskStatus.FAILED, TaskStatus.CANCELLED},
-    TaskStatus.REVIEWING: {TaskStatus.RUNNING, TaskStatus.INTEGRATING, TaskStatus.FAILED, TaskStatus.CANCELLED},
+    TaskStatus.PLANNING: {
+        TaskStatus.RUNNING, TaskStatus.REVIEWING, TaskStatus.WAITING,
+        TaskStatus.DONE, TaskStatus.FAILED, TaskStatus.CANCELLED,
+    },
+    TaskStatus.RUNNING: {
+        TaskStatus.REVIEWING, TaskStatus.WAITING, TaskStatus.FAILED, TaskStatus.CANCELLED,
+    },
+    TaskStatus.REVIEWING: {
+        TaskStatus.RUNNING, TaskStatus.INTEGRATING, TaskStatus.WAITING,
+        TaskStatus.DONE, TaskStatus.FAILED, TaskStatus.CANCELLED,
+    },
+    TaskStatus.WAITING: {
+        TaskStatus.PLANNING, TaskStatus.RUNNING, TaskStatus.REVIEWING, TaskStatus.CANCELLED,
+    },
     TaskStatus.INTEGRATING: {TaskStatus.DONE, TaskStatus.FAILED},
     TaskStatus.DONE: set(),
     TaskStatus.FAILED: {TaskStatus.QUEUED},

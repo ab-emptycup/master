@@ -40,7 +40,7 @@ async def test_queue_rows_are_colored_by_status_without_status_words(tmp_path: P
                 "queued": ("dim", "first task"),
                 "planning": ("cyan", "second task"),
                 "running": ("yellow", "third task"),
-                "reviewing": ("yellow", "fourth task"),
+                "reviewing": ("orange3", "fourth task"),
                 "integrating": ("bold cyan", "fifth task"),
             }
             for status, (_, summary) in statuses.items():

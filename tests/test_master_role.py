@@ -15,6 +15,7 @@ from master.events.bus import EventBus
 from master.events.types import EventType
 from master.roles.master import MasterRouter
 from master.sessions.pool import SessionPool
+from master.worktree.manager import WorktreeManager
 
 
 @pytest.fixture
@@ -508,3 +509,108 @@ async def test_route_brainstorm_mixed_with_task(
     assert len(items) == 2
     assert items[0].action == RouteAction.BRAINSTORM
     assert items[1].action == RouteAction.TASK
+
+
+# --- target_ref, kind definitions, branch context ---
+
+
+@pytest.mark.asyncio
+async def test_parse_item_extracts_target_ref(tmp_path):
+    store = Store(tmp_path / "test.db")
+    async with store:
+        await initialize(store)
+        bus = EventBus(store)
+        pool = MagicMock(spec=SessionPool)
+        projects = (ProjectConfig(name="master", path=tmp_path),)
+        router = MasterRouter(store, bus, pool, projects)
+
+        data = {
+            "action": "task",
+            "project": "master",
+            "kind": "feature",
+            "summary": "add login",
+            "target_ref": "v3",
+        }
+        result = router._parse_item(data, "add login to v3")
+        assert result.target_ref == "v3"
+        assert result.project == "master"
+
+
+@pytest.mark.asyncio
+async def test_parse_item_target_ref_defaults_none(tmp_path):
+    store = Store(tmp_path / "test.db")
+    async with store:
+        await initialize(store)
+        bus = EventBus(store)
+        pool = MagicMock(spec=SessionPool)
+        projects = (ProjectConfig(name="master", path=tmp_path),)
+        router = MasterRouter(store, bus, pool, projects)
+
+        data = {
+            "action": "task",
+            "project": "master",
+            "kind": "feature",
+            "summary": "add login",
+        }
+        result = router._parse_item(data, "add login")
+        assert result.target_ref is None
+
+
+@pytest.mark.asyncio
+async def test_llm_prompt_includes_kind_definitions(tmp_path):
+    store = Store(tmp_path / "test.db")
+    async with store:
+        await initialize(store)
+        bus = EventBus(store)
+        pool = MagicMock(spec=SessionPool)
+        pool.acquire = AsyncMock(return_value=MagicMock(id="s1"))
+        pool.send = AsyncMock(return_value='{"items": [{"action": "answer", "answer": "hi"}]}')
+        pool.release = AsyncMock()
+        projects = (ProjectConfig(name="master", path=tmp_path),)
+        router = MasterRouter(store, bus, pool, projects)
+
+        await router._llm_classify("do something")
+        prompt = pool.send.call_args.args[1]
+        assert "research" in prompt
+        assert "feature" in prompt
+        assert "bug" in prompt
+        assert "chore" in prompt
+
+
+@pytest.mark.asyncio
+async def test_llm_prompt_includes_target_ref_field(tmp_path):
+    store = Store(tmp_path / "test.db")
+    async with store:
+        await initialize(store)
+        bus = EventBus(store)
+        pool = MagicMock(spec=SessionPool)
+        pool.acquire = AsyncMock(return_value=MagicMock(id="s1"))
+        pool.send = AsyncMock(return_value='{"items": [{"action": "answer", "answer": "hi"}]}')
+        pool.release = AsyncMock()
+        projects = (ProjectConfig(name="master", path=tmp_path),)
+        router = MasterRouter(store, bus, pool, projects)
+
+        await router._llm_classify("do something")
+        prompt = pool.send.call_args.args[1]
+        assert "target_ref" in prompt
+
+
+@pytest.mark.asyncio
+async def test_llm_prompt_includes_branch_context(tmp_path):
+    store = Store(tmp_path / "test.db")
+    async with store:
+        await initialize(store)
+        bus = EventBus(store)
+        pool = MagicMock(spec=SessionPool)
+        pool.acquire = AsyncMock(return_value=MagicMock(id="s1"))
+        pool.send = AsyncMock(return_value='{"items": [{"action": "answer", "answer": "hi"}]}')
+        pool.release = AsyncMock()
+        projects = (ProjectConfig(name="master", path=tmp_path),)
+        worktrees = AsyncMock(spec=WorktreeManager)
+        worktrees.discover_branches = AsyncMock(return_value=["main", "v3", "rnd"])
+        router = MasterRouter(store, bus, pool, projects, worktrees=worktrees)
+
+        await router._llm_classify("do something")
+        prompt = pool.send.call_args.args[1]
+        assert "v3" in prompt
+        assert "rnd" in prompt

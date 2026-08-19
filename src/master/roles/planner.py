@@ -81,9 +81,20 @@ class Planner:
                 await self._set_status(task.id, TaskStatus.DONE)
                 return TaskResult(task_id=task.id, success=True, summary=reason)
 
+            # Research tasks: no worktree, no merge
+            if task.kind == TaskKind.RESEARCH:
+                await self._set_status(task.id, TaskStatus.RUNNING)
+                result = await self._research_execute(task)
+                await self._set_status(task.id, TaskStatus.REVIEWING)
+                await self._review_findings(task, result)
+                await self._set_status(task.id, TaskStatus.DONE)
+                await self._bus.emit(EventType.TASK_COMPLETED, task_id=task.id)
+                return result
+
             # Create worktree for all code paths
+            base_ref = task.target_ref or "HEAD"
             wt_path = await self._worktrees.create(
-                self._project.path, task.id,
+                self._project.path, task.id, base_ref=base_ref,
             )
             self._worktree_path = wt_path
             await self._store.execute(
@@ -150,7 +161,16 @@ class Planner:
 
             return result
 
-        except Exception as exc:
+        except BaseException as exc:
+            if isinstance(exc, asyncio.CancelledError):
+                try:
+                    await self._set_status(task.id, TaskStatus.CANCELLED)
+                    await self._bus.emit(
+                        EventType.TASK_CANCELLED, task_id=task.id,
+                    )
+                except Exception:
+                    pass
+                raise  # re-raise so asyncio cancellation propagates
             await self._set_status(task.id, TaskStatus.FAILED)
             await self._bus.emit(
                 EventType.TASK_FAILED, task_id=task.id,
@@ -220,6 +240,34 @@ class Planner:
         except json.JSONDecodeError:
             return {"self_execute": False, "briefs": [{"summary": task.summary, "files": []}]}
 
+    async def _research_execute(self, task: Task) -> TaskResult:
+        prompt = (
+            f"Research task: {task.summary}\n"
+            f"Project: {task.project}\n\n"
+            f"Investigate this topic. Return JSON:\n"
+            f'{{"findings": "<your findings>", "summary": "<one-line summary>"}}'
+        )
+        response = await self._pool.send(self._session_id, prompt)
+        try:
+            data = json.loads(response)
+        except json.JSONDecodeError:
+            data = {"findings": response, "summary": response[:80]}
+        return TaskResult(
+            task_id=task.id, success=True,
+            summary=data.get("summary", "research complete"),
+        )
+
+    async def _review_findings(self, task: Task, result: TaskResult) -> dict:
+        prompt = (
+            f"Review research findings:\n{result.summary}\n"
+            f"Return JSON: {{\"approved\": bool, \"issues\": [str]}}"
+        )
+        response = await self._pool.send(self._session_id, prompt)
+        try:
+            return json.loads(response)
+        except json.JSONDecodeError:
+            return {"approved": True}
+
     async def _self_execute(self, task: Task, plan: dict, wt_path: Path) -> TaskResult:
         session = await self._pool.acquire(
             Role.PLANNER, task_id=task.id, cwd=wt_path, model=self._model,
@@ -252,8 +300,19 @@ class Planner:
             )
             for q in raw_questions
         ]
+        # Save current status and enter WAITING
+        row = await self._store.fetch_one(
+            "SELECT status FROM tasks WHERE id = ?", (task.id,),
+        )
+        previous_status = TaskStatus(row["status"]) if row else TaskStatus.PLANNING
+        await self._set_status(task.id, TaskStatus.WAITING)
+
         card_id = await self._inbox.create_card(task.id, questions)
         answers = await self._inbox.wait_for_answer(card_id, timeout=600)
+
+        # Restore previous status
+        await self._set_status(task.id, previous_status)
+
         # Feed answers back to the planner session for context
         if answers:
             answer_text = ", ".join(
@@ -365,10 +424,11 @@ class Planner:
 
     async def _integrate(self, task: Task) -> None:
         row = await self._store.fetch_one(
-            "SELECT worktree_path FROM tasks WHERE id = ?", (task.id,),
+            "SELECT worktree_path, target_ref FROM tasks WHERE id = ?", (task.id,),
         )
         if row and row["worktree_path"]:
             wt_path = Path(row["worktree_path"])
+            target_ref = row.get("target_ref")
             # Commit any uncommitted changes the worker left behind
             from master.worktree.manager import run_git
             try:
@@ -381,22 +441,31 @@ class Planner:
                     )
             except (RuntimeError, OSError):
                 pass
-            parent = await self._worktrees._detect_parent_branch(self._project.path)
-            rebase_result = await self._worktrees.rebase(wt_path, task.id, onto=parent)
+
+            if target_ref:
+                merge_target = await self._worktrees.resolve_worktree(
+                    self._project.path, target_ref,
+                )
+                if not merge_target:
+                    raise RuntimeError(f"worktree for branch {target_ref!r} not found")
+                onto = target_ref
+            else:
+                merge_target = self._project.path
+                onto = await self._worktrees._detect_parent_branch(self._project.path)
+
+            rebase_result = await self._worktrees.rebase(wt_path, task.id, onto=onto)
             if not rebase_result.success:
                 raise RuntimeError(f"rebase failed: {rebase_result.conflicts}")
 
-            await self._worktrees.fast_forward(
-                self._project.path, wt_path, task.id,
-            )
+            await self._worktrees.fast_forward(merge_target, wt_path, task.id)
+
             # Verify merge landed before cleaning up
             try:
-                from master.worktree.manager import run_git
                 wt_head = await run_git("rev-parse", "HEAD", cwd=wt_path)
-                parent_head = await run_git("rev-parse", "HEAD", cwd=self._project.path)
+                parent_head = await run_git("rev-parse", "HEAD", cwd=merge_target)
                 await run_git(
                     "merge-base", "--is-ancestor", wt_head, parent_head,
-                    cwd=self._project.path,
+                    cwd=merge_target,
                 )
             except RuntimeError:
                 raise RuntimeError(

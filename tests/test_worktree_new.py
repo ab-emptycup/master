@@ -184,3 +184,85 @@ async def test_cleanup_deletes_branches(wt: WorktreeManager, tmp_path: Path) -> 
     # Branch should be gone
     branches = await run_git("branch", "--list", "m/t1/*", cwd=repo)
     assert "m/t1/0" not in branches
+
+
+@pytest.mark.asyncio
+async def test_resolve_worktree_finds_branch(tmp_path):
+    repo = tmp_path / "main"
+    repo.mkdir()
+    await run_git("init", cwd=repo)
+    await run_git("config", "user.email", "test@test.com", cwd=repo)
+    await run_git("config", "user.name", "Test", cwd=repo)
+    (repo / "file.txt").write_text("hello")
+    await run_git("add", ".", cwd=repo)
+    await run_git("commit", "-m", "init", cwd=repo)
+
+    wt_path = tmp_path / "v3"
+    await run_git("worktree", "add", "-b", "v3", str(wt_path), cwd=repo)
+
+    store = Store(tmp_path / "test.db")
+    async with store:
+        await initialize(store)
+        bus = EventBus(store)
+        wm = WorktreeManager(store, bus)
+
+        result = await wm.resolve_worktree(repo, "v3")
+        assert result == wt_path
+
+
+@pytest.mark.asyncio
+async def test_resolve_worktree_returns_none_for_missing(tmp_path):
+    repo = tmp_path / "main"
+    repo.mkdir()
+    await run_git("init", cwd=repo)
+    await run_git("config", "user.email", "test@test.com", cwd=repo)
+    await run_git("config", "user.name", "Test", cwd=repo)
+    (repo / "file.txt").write_text("hello")
+    await run_git("add", ".", cwd=repo)
+    await run_git("commit", "-m", "init", cwd=repo)
+
+    store = Store(tmp_path / "test.db")
+    async with store:
+        await initialize(store)
+        bus = EventBus(store)
+        wm = WorktreeManager(store, bus)
+
+        result = await wm.resolve_worktree(repo, "nonexistent")
+        assert result is None
+
+
+@pytest.mark.asyncio
+async def test_discover_branches_returns_siblings(tmp_path):
+    repo = tmp_path / "projects" / "main"
+    repo.mkdir(parents=True)
+    await run_git("init", cwd=repo)
+    await run_git("config", "user.email", "test@test.com", cwd=repo)
+    await run_git("config", "user.name", "Test", cwd=repo)
+    (repo / "file.txt").write_text("hello")
+    await run_git("add", ".", cwd=repo)
+    await run_git("commit", "-m", "init", cwd=repo)
+
+    # Sibling worktrees
+    v3_path = tmp_path / "projects" / "v3"
+    rnd_path = tmp_path / "projects" / "rnd"
+    await run_git("worktree", "add", "-b", "v3", str(v3_path), cwd=repo)
+    await run_git("worktree", "add", "-b", "rnd", str(rnd_path), cwd=repo)
+
+    # Non-sibling worktree
+    other_path = tmp_path / "other" / "feature"
+    other_path.parent.mkdir()
+    await run_git("worktree", "add", "-b", "feature", str(other_path), cwd=repo)
+
+    store = Store(tmp_path / "test.db")
+    async with store:
+        await initialize(store)
+        bus = EventBus(store)
+        wm = WorktreeManager(store, bus)
+
+        branches = await wm.discover_branches(repo)
+        assert "v3" in branches
+        assert "rnd" in branches
+        # main checkout is also a sibling, so its branch appears
+        assert "main" in branches or "master" in branches
+        # non-sibling excluded
+        assert "feature" not in branches

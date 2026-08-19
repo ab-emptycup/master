@@ -14,7 +14,7 @@ from master.sessions.client import OpenCodeClient
 logger = logging.getLogger(__name__)
 
 DEFAULT_IDLE_TIMEOUT = 900.0
-DEFAULT_LLM_TIMEOUT = 60.0
+DEFAULT_LLM_TIMEOUT = 120.0
 
 ROLE_PERMISSIONS: dict[Role, str] = {
     Role.WORKER: "allow",

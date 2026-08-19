@@ -183,13 +183,10 @@ async def test_route_failed_shows_reason_in_stream():
     )
     rendered = renderer.render(record)
     assert rendered is not None
-    # The rendered text after "system" should contain a non-empty reason
-    assert ":" in rendered
-    after_colon = rendered.split(":", 1)[1].strip()
-    # Remove ANSI codes for comparison
-    import re
-    clean = re.sub(r'\x1b\[[0-9;]*m', '', after_colon).strip()
-    assert len(clean) > 0, f"route_failed should never render with empty reason, got: {rendered!r}"
+    plain = rendered
+    assert ":" in plain
+    after_colon = plain.split(":", 1)[1].strip()
+    assert len(after_colon) > 0, f"route_failed should never render with empty reason, got: {plain!r}"
 
 
 async def test_submitted_input_echoed_in_stream(app, received):

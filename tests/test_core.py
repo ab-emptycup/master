@@ -35,6 +35,8 @@ from master.core.models import (
     WorkerArtifactStatus,
 )
 from master.core.state import StateStore
+from master.db.schema import initialize
+from master.db.store import Store
 
 
 def test_pending_notification_refresh_preserves_resolving_claim() -> None:
@@ -575,3 +577,36 @@ def test_migrated_state_pruning_preserves_all_journal_references(tmp_path: Path)
     assert len(reloaded.repository_actions) == 1000
     assert not ({f"pending-{index}" for index in range(5)} & reloaded.pending_inputs.keys())
     assert not ({f"action-{index}" for index in range(4)} & reloaded.repository_actions.keys())
+
+
+@pytest.mark.asyncio
+async def test_schema_v3_adds_target_ref(tmp_path):
+    store = Store(tmp_path / "test.db")
+    async with store:
+        await initialize(store)
+        await store.execute(
+            "INSERT INTO tasks (id, project, summary) VALUES (?, ?, ?)",
+            ("t1", "master", "test"),
+        )
+        row = await store.fetch_one(
+            "SELECT target_ref FROM tasks WHERE id = ?", ("t1",),
+        )
+        assert row is not None
+        assert row["target_ref"] is None
+
+
+@pytest.mark.asyncio
+async def test_schema_v3_migrates_investigation_to_research(tmp_path):
+    store = Store(tmp_path / "test.db")
+    async with store:
+        await initialize(store)
+        await store.execute(
+            "INSERT INTO tasks (id, project, summary, kind) VALUES (?, ?, ?, ?)",
+            ("t1", "master", "test", "investigation"),
+        )
+        # Re-run initialize to trigger migration
+        await initialize(store)
+        row = await store.fetch_one(
+            "SELECT kind FROM tasks WHERE id = ?", ("t1",),
+        )
+        assert row["kind"] == "research"
