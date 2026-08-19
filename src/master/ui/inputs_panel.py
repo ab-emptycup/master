@@ -53,6 +53,7 @@ class InputsPanel(Widget):
         self._multi_selections: dict[int, set[int]] = {}
         self._notes: dict[int, str] = {}
         self._other_text: dict[int, str] = {}
+        self._submit_armed = False
         self._collapsed = Static("", id="inputs-collapsed")
         self._active = Static("", id="inputs-active")
 
@@ -70,6 +71,7 @@ class InputsPanel(Widget):
             self._multi_selections = {}
             self._notes = {}
             self._other_text = {}
+            self._submit_armed = False
             self._refresh_display()
         else:
             self.remove_class("has-cards")
@@ -244,6 +246,9 @@ class InputsPanel(Widget):
         lines.append(DIVIDER)
         lines.append("")
         lines.extend(self._render_question_lines(card, self._active_tab))
+        if self._submit_armed:
+            lines.append("")
+            lines.append("[bold reverse] ⏎ Enter to submit [/bold reverse]")
         return "\n".join(lines)
 
     def _render_collapsed(self) -> str:
@@ -276,6 +281,10 @@ class InputsPanel(Widget):
         )
         typing_notes = cursor == len(q.options)
 
+        if event.key != "enter" and self._submit_armed:
+            self._submit_armed = False
+            self._refresh_display()
+
         if event.key == "shift+up":
             self.navigate_card(-1)
             event.stop()
@@ -298,7 +307,12 @@ class InputsPanel(Widget):
             self.toggle_option()
             event.stop()
         elif event.key == "enter":
-            self.submit_answers()
+            if self._submit_armed:
+                self._submit_armed = False
+                self.submit_answers()
+            else:
+                self._submit_armed = True
+                self._refresh_display()
             event.stop()
         elif event.key == "escape":
             self.app.query_one("#task-input").focus()
