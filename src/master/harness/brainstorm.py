@@ -79,7 +79,10 @@ class BrainstormRunner:
             return spec_path
         finally:
             if self._opencode_session_id:
-                await self._pool.release(self._opencode_session_id)
+                try:
+                    await self._pool.release(self._opencode_session_id)
+                except (RuntimeError, Exception):
+                    pass
 
     async def _round_loop(self) -> str:
         accumulated_answers: list[str] = []
