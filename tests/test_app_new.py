@@ -186,6 +186,32 @@ async def test_app_handle_input_routes(app: MasterApp) -> None:
 
 
 @pytest.mark.asyncio
+async def test_app_renders_router_answer_once(app_fixture: MasterApp) -> None:
+    from master.core.entities import RouteResult
+    from master.core.enums import RouteAction
+    from master.events.types import EventType
+
+    async def route(text: str) -> list[RouteResult]:
+        await app_fixture._bus.emit(
+            EventType.MASTER_ANSWER,
+            data={"text": text, "answer": "The queue is empty.", "method": "llm"},
+        )
+        return [RouteResult(
+            project="",
+            action=RouteAction.ANSWER,
+            answer="The queue is empty.",
+            summary=text,
+        )]
+
+    app_fixture._router.route = route
+
+    await app_fixture._handle_input("What is in the queue?")
+
+    assert app_fixture._tui.add_event.call_count == 1
+    assert "The queue is empty." in app_fixture._tui.add_event.call_args.args[1]
+
+
+@pytest.mark.asyncio
 async def test_app_creates_task_per_route_item(
     app: MasterApp,
 ) -> None:

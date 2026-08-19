@@ -258,8 +258,6 @@ class MasterApp:
 
         for route in items:
             if route.action == RouteAction.ANSWER:
-                if self._tui and route.answer:
-                    self._tui.add_event(None, route.answer)
                 continue
 
             if route.action == RouteAction.CLARIFY:
