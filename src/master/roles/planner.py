@@ -11,7 +11,7 @@ from master.db.store import Store
 from master.events.bus import EventBus
 from master.events.types import EventType
 from master.inbox.manager import InboxManager
-from master.roles.worker import WorkerManager, WorkerResult
+from master.roles.worker import WorkerPool, WorkerResult
 from master.sessions.pool import SessionPool
 from master.worktree.manager import WorktreeManager
 
@@ -40,7 +40,7 @@ class Planner:
         bus: EventBus,
         pool: SessionPool,
         worktrees: WorktreeManager,
-        workers: WorkerManager,
+        workers: WorkerPool,
         inbox: InboxManager,
         project: ProjectConfig,
         model: str | None = None,

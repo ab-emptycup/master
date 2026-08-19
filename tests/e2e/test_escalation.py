@@ -15,7 +15,7 @@ from master.core.entities import Task, make_task_id
 from master.core.enums import TaskKind, TaskStatus
 from master.events.types import EventType
 from master.roles.planner import Planner, ProjectConfig
-from master.roles.worker import WorkerManager
+from master.roles.worker import WorkerPool
 from master.worktree.manager import WorktreeManager
 
 
@@ -34,7 +34,7 @@ async def _insert_task(h: TestHarness, project: str, summary: str) -> Task:
 
 
 def _make_planner(h: TestHarness, project_path) -> Planner:
-    workers = WorkerManager(h.store, h.bus, h.pool)
+    workers = WorkerPool(h.store, h.bus, h.pool)
     worktrees = WorktreeManager(h.store, h.bus)
     config = ProjectConfig(name="myapp", path=project_path, max_workers=4)
     return Planner(h.store, h.bus, h.pool, worktrees, workers, h.inbox, config)

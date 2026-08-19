@@ -26,7 +26,7 @@ from master.recovery.startup import StartupRecovery
 from master.roles.master import MasterRouter
 from master.roles.planner import Planner
 from master.roles.planner import ProjectConfig as PlannerProjectConfig
-from master.roles.worker import WorkerManager
+from master.roles.worker import WorkerPool
 from master.sessions.client import OpenCodeClient
 from master.sessions.pool import SessionPool
 from master.ui.app import MasterTUI
@@ -68,7 +68,7 @@ class MasterApp:
         self._inbox: InboxManager | None = None
         self._researcher_pool: ResearcherPool | None = None
         self._worktrees: WorktreeManager | None = None
-        self._workers: WorkerManager | None = None
+        self._workers: WorkerPool | None = None
         self._experiences: ExperienceRecorder | None = None
         self._learnings: LearningExtractor | None = None
         self._hygiene: HygieneService | None = None
@@ -94,7 +94,7 @@ class MasterApp:
         self._background_tasks.append(asyncio.create_task(self._pool.warmup()))
 
         self._worktrees = WorktreeManager(self._store, self._bus)
-        self._workers = WorkerManager(
+        self._workers = WorkerPool(
             self._store, self._bus, self._pool, model=self._config.models.worker,
         )
         self._inbox = InboxManager(self._store, self._bus)

@@ -11,7 +11,7 @@ from master.db.store import Store
 from master.db.schema import initialize
 from master.events.bus import EventBus
 from master.events.types import EventType
-from master.roles.worker import WorkerManager, WorkerResult, EscalationEvent
+from master.roles.worker import WorkerPool, WorkerResult, EscalationEvent
 from master.sessions.pool import SessionPool
 
 
@@ -44,8 +44,8 @@ def mock_pool() -> SessionPool:
 
 
 @pytest.fixture
-def wm(store: Store, bus: EventBus, mock_pool: SessionPool) -> WorkerManager:
-    return WorkerManager(store, bus, mock_pool)
+def wm(store: Store, bus: EventBus, mock_pool: SessionPool) -> WorkerPool:
+    return WorkerPool(store, bus, mock_pool)
 
 
 @pytest.fixture
@@ -57,7 +57,7 @@ def brief() -> WorkerBrief:
 
 
 @pytest.mark.asyncio
-async def test_spawn_creates_worker_record(wm: WorkerManager, brief: WorkerBrief) -> None:
+async def test_spawn_creates_worker_record(wm: WorkerPool, brief: WorkerBrief) -> None:
     worker = await wm.spawn(brief, Path("/tmp/wt"))
     assert worker.id == "w1"
     assert worker.task_id == "t1"
@@ -65,7 +65,7 @@ async def test_spawn_creates_worker_record(wm: WorkerManager, brief: WorkerBrief
 
 
 @pytest.mark.asyncio
-async def test_spawn_persists_to_db(wm: WorkerManager, brief: WorkerBrief, store: Store) -> None:
+async def test_spawn_persists_to_db(wm: WorkerPool, brief: WorkerBrief, store: Store) -> None:
     await wm.spawn(brief, Path("/tmp/wt"))
     row = await store.fetch_one("SELECT * FROM workers WHERE id = ?", ("w1",))
     assert row is not None
@@ -73,7 +73,7 @@ async def test_spawn_persists_to_db(wm: WorkerManager, brief: WorkerBrief, store
 
 
 @pytest.mark.asyncio
-async def test_run_returns_success_result(wm: WorkerManager, brief: WorkerBrief) -> None:
+async def test_run_returns_success_result(wm: WorkerPool, brief: WorkerBrief) -> None:
     worker = await wm.spawn(brief, Path("/tmp/wt"))
     result = await wm.run(worker)
     assert result.success is True
@@ -82,7 +82,7 @@ async def test_run_returns_success_result(wm: WorkerManager, brief: WorkerBrief)
 
 
 @pytest.mark.asyncio
-async def test_run_emits_worker_events(wm: WorkerManager, brief: WorkerBrief, bus: EventBus) -> None:
+async def test_run_emits_worker_events(wm: WorkerPool, brief: WorkerBrief, bus: EventBus) -> None:
     worker = await wm.spawn(brief, Path("/tmp/wt"))
     await wm.run(worker)
     started = await bus.query(types=[EventType.WORKER_STARTED])
@@ -93,7 +93,7 @@ async def test_run_emits_worker_events(wm: WorkerManager, brief: WorkerBrief, bu
 
 @pytest.mark.asyncio
 async def test_run_handles_failure(
-    wm: WorkerManager, brief: WorkerBrief, mock_pool: SessionPool,
+    wm: WorkerPool, brief: WorkerBrief, mock_pool: SessionPool,
 ) -> None:
     mock_pool.send = AsyncMock(side_effect=RuntimeError("session died"))
     worker = await wm.spawn(brief, Path("/tmp/wt"))
@@ -103,7 +103,7 @@ async def test_run_handles_failure(
 
 
 @pytest.mark.asyncio
-async def test_run_updates_status_in_db(wm: WorkerManager, brief: WorkerBrief, store: Store) -> None:
+async def test_run_updates_status_in_db(wm: WorkerPool, brief: WorkerBrief, store: Store) -> None:
     worker = await wm.spawn(brief, Path("/tmp/wt"))
     await wm.run(worker)
     row = await store.fetch_one("SELECT status FROM workers WHERE id = ?", ("w1",))
@@ -111,7 +111,7 @@ async def test_run_updates_status_in_db(wm: WorkerManager, brief: WorkerBrief, s
 
 
 @pytest.mark.asyncio
-async def test_run_handles_escalation(wm: WorkerManager, brief: WorkerBrief, mock_pool: SessionPool, bus: EventBus) -> None:
+async def test_run_handles_escalation(wm: WorkerPool, brief: WorkerBrief, mock_pool: SessionPool, bus: EventBus) -> None:
     mock_pool.send = AsyncMock(return_value='{"status": "escalation", "escalation_type": "need_clarification", "message": "what auth method?", "files": []}')
     worker = await wm.spawn(brief, Path("/tmp/wt"))
     result = await wm.run(worker)
@@ -121,7 +121,7 @@ async def test_run_handles_escalation(wm: WorkerManager, brief: WorkerBrief, moc
 
 
 @pytest.mark.asyncio
-async def test_run_worker_blocked_status_on_escalation(wm: WorkerManager, brief: WorkerBrief, mock_pool: SessionPool, store: Store) -> None:
+async def test_run_worker_blocked_status_on_escalation(wm: WorkerPool, brief: WorkerBrief, mock_pool: SessionPool, store: Store) -> None:
     mock_pool.send = AsyncMock(return_value='{"status": "escalation", "escalation_type": "scope_larger", "message": "task is bigger", "files": []}')
     worker = await wm.spawn(brief, Path("/tmp/wt"))
     await wm.run(worker)
@@ -153,14 +153,14 @@ async def test_worker_result_with_deviations() -> None:
 
 
 @pytest.mark.asyncio
-async def test_get_status(wm: WorkerManager, brief: WorkerBrief, store: Store) -> None:
+async def test_get_status(wm: WorkerPool, brief: WorkerBrief, store: Store) -> None:
     await wm.spawn(brief, Path("/tmp/wt"))
     status = await wm.get_status("w1")
     assert status == WorkerStatus.STARTING
 
 
 @pytest.mark.asyncio
-async def test_run_writes_session_id_to_db(wm: WorkerManager, brief: WorkerBrief, store: Store) -> None:
+async def test_run_writes_session_id_to_db(wm: WorkerPool, brief: WorkerBrief, store: Store) -> None:
     worker = await wm.spawn(brief, Path("/tmp/wt"))
     await wm.run(worker)
     row = await store.fetch_one("SELECT session_id FROM workers WHERE id = ?", ("w1",))
@@ -169,7 +169,7 @@ async def test_run_writes_session_id_to_db(wm: WorkerManager, brief: WorkerBrief
 
 @pytest.mark.asyncio
 async def test_run_failure_returns_session_id(
-    wm: WorkerManager, brief: WorkerBrief, mock_pool: SessionPool,
+    wm: WorkerPool, brief: WorkerBrief, mock_pool: SessionPool,
 ) -> None:
     mock_pool.send = AsyncMock(side_effect=RuntimeError("session died"))
     worker = await wm.spawn(brief, Path("/tmp/wt"))
@@ -179,7 +179,7 @@ async def test_run_failure_returns_session_id(
 
 
 @pytest.mark.asyncio
-async def test_send_message_uses_db_session_id(wm: WorkerManager, brief: WorkerBrief, mock_pool: SessionPool) -> None:
+async def test_send_message_uses_db_session_id(wm: WorkerPool, brief: WorkerBrief, mock_pool: SessionPool) -> None:
     worker = await wm.spawn(brief, Path("/tmp/wt"))
     await wm.run(worker)
     mock_pool.send = AsyncMock(return_value="ok")

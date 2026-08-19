@@ -16,7 +16,7 @@ from master.events.bus import EventBus
 from master.events.types import EventType
 from master.inbox.manager import InboxManager
 from master.roles.planner import Planner, ProjectConfig, TaskResult
-from master.roles.worker import WorkerManager, WorkerResult
+from master.roles.worker import WorkerPool, WorkerResult
 from master.sessions.pool import SessionPool
 from master.worktree.manager import WorktreeManager
 
@@ -81,8 +81,8 @@ def mock_worktrees() -> AsyncMock:
 
 
 @pytest.fixture
-def mock_worker_mgr(store: Store, bus: EventBus, mock_pool: AsyncMock) -> WorkerManager:
-    return WorkerManager(store, bus, mock_pool)
+def mock_worker_mgr(store: Store, bus: EventBus, mock_pool: AsyncMock) -> WorkerPool:
+    return WorkerPool(store, bus, mock_pool)
 
 
 @pytest.fixture
@@ -557,7 +557,7 @@ async def test_self_execute_uses_worktree(tmp_path: Path) -> None:
     mock_pool.send = AsyncMock(side_effect=fake_send)
 
     project = ProjectConfig(name="myapp", path=repo)
-    worker_mgr = WorkerManager(s, bus, mock_pool)
+    worker_mgr = WorkerPool(s, bus, mock_pool)
     inbox = InboxManager(s, bus)
 
     task = Task(id="t-self", project="myapp", status=TaskStatus.QUEUED,
@@ -596,9 +596,9 @@ async def test_worker_prompt_includes_commit_instruction() -> None:
     pool.release = AsyncMock()
 
     from master.core.entities import Worker, WorkerBrief
-    from master.roles.worker import WorkerManager
+    from master.roles.worker import WorkerPool
 
-    mgr = WorkerManager(s, bus, pool)
+    mgr = WorkerPool(s, bus, pool)
     worker = Worker(id="w1", task_id="t1", status=WorkerStatus.STARTING,
                     brief_summary="add tests")
     await mgr.run(worker)
@@ -630,7 +630,7 @@ async def test_integrate_auto_commits_dirty_worktree(tmp_path: Path) -> None:
 
     mock_pool = AsyncMock(spec=SessionPool)
     mock_pool.release = AsyncMock()
-    worker_mgr = WorkerManager(s, bus, mock_pool)
+    worker_mgr = WorkerPool(s, bus, mock_pool)
     inbox = InboxManager(s, bus)
     project = ProjectConfig(name="myapp", path=repo)
 

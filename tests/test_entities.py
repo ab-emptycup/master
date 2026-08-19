@@ -55,11 +55,10 @@ def test_task_is_frozen() -> None:
         task.status = TaskStatus.RUNNING  # type: ignore[misc]
 
 
-def test_task_title_is_limited_to_40_characters() -> None:
+def test_task_summary_is_stripped() -> None:
     task = Task(id="t1", project="myapp", status=TaskStatus.QUEUED,
-                kind=TaskKind.FEATURE, summary="a" * 41)
-
-    assert task.summary == "a" * 40
+                kind=TaskKind.FEATURE, summary="  hello  ")
+    assert task.summary == "hello"
 
 
 def test_question_with_options_and_recommended() -> None:

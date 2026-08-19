@@ -95,7 +95,7 @@ def test_master_answer_cyan() -> None:
 
 
 def test_worker_started() -> None:
-    """WorkerManager emits one event per worker carrying its brief summary."""
+    """WorkerPool emits one event per worker carrying its brief summary."""
     r = StreamRenderer()
     e = _event(EventType.WORKER_STARTED, worker_id="w3", data={"summary": "wire up login"})
     line = r.render(e)

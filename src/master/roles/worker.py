@@ -32,7 +32,7 @@ class EscalationEvent:
     data: dict[str, Any] = field(default_factory=dict)
 
 
-class WorkerManager:
+class WorkerPool:
     def __init__(self, store: Store, bus: EventBus, pool: SessionPool, *, model: str | None = None) -> None:
         self._store = store
         self._bus = bus
