@@ -110,6 +110,23 @@ def build_parser() -> argparse.ArgumentParser:
 
     subparsers.add_parser("doctor", help="validate configuration and runtime dependencies")
 
+    worktree = subparsers.add_parser("worktree", help="manage named development worktrees")
+    worktree_sub = worktree.add_subparsers(dest="worktree_command", required=True)
+    wt_create = worktree_sub.add_parser("create", help="create a worktree with venv and deps")
+    wt_create.add_argument("name", help="worktree / branch name")
+    wt_create.add_argument(
+        "--from", dest="from_branch", default="main", help="base branch (default: main)",
+    )
+    wt_create.add_argument("--project", help="project name (default: first project)")
+    wt_destroy = worktree_sub.add_parser("destroy", help="remove worktree, branch, and venv")
+    wt_destroy.add_argument("name", help="worktree / branch name")
+    wt_destroy.add_argument("--project", help="project name (default: first project)")
+    wt_bootstrap = worktree_sub.add_parser(
+        "bootstrap", help="set up venv and deps for an existing worktree",
+    )
+    wt_bootstrap.add_argument("name", help="worktree name")
+    wt_bootstrap.add_argument("--project", help="project name (default: first project)")
+
     backlog = subparsers.add_parser("backlog", help="inspect or edit project backlogs")
     backlog_subparsers = backlog.add_subparsers(dest="backlog_command", required=True)
     backlog_list = backlog_subparsers.add_parser("list")
@@ -154,6 +171,8 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         if command == "doctor":
             return _doctor(config)
+        if command == "worktree":
+            return _worktree(config, args)
         if command == "backlog":
             return _backlog(config, args)
         parser.error(f"unknown command: {command}")
@@ -340,6 +359,19 @@ def _opencode_version(command: str) -> tuple[int, int, int]:
     if result.returncode != 0 or match is None:
         raise RuntimeError(f"unable to detect OpenCode version from {command} --version")
     return tuple(int(value) for value in match.groups())
+
+
+def _worktree(config: MasterConfig, args: argparse.Namespace) -> int:
+    from master.cli.worktree import bootstrap, create, destroy
+
+    project = config.project(args.project) if args.project else config.projects[0]
+    if args.worktree_command == "create":
+        return create(project.path, project.name, args.name, args.from_branch)
+    if args.worktree_command == "destroy":
+        return destroy(project.path, project.name, args.name)
+    if args.worktree_command == "bootstrap":
+        return bootstrap(project.path, project.name, args.name)
+    return 2
 
 
 def _backlog(config: MasterConfig, args: argparse.Namespace) -> int:
