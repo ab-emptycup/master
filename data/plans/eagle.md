@@ -2,12 +2,12 @@
 
 ## Status
 
-- Product: Eagle Chrome extension and Master v2 companion service
-- Target architecture: dormant v2 `MasterApp`, SQLite, and `EventBus`
+- Product: Eagle Chrome extension and Master companion service
+- Target architecture: `MasterApp` in `src/master/app.py`, SQLite, and `EventBus`
 - Worktree: `projects/master/eagle`
-- Runtime cutover: handled in parallel outside this plan
 - Transport: authenticated HTTP bound to `127.0.0.1`
 - Protocol version: `1`
+- Current schema version: `3` (Eagle migration target: `4`)
 
 ## 1. Summary
 
@@ -31,9 +31,9 @@ If no task is selected, Eagle creates a new task directly in that project. If a 
 selected, Eagle attaches feedback directly to that task. Both paths bypass the Master router
 because the project and intent are explicit.
 
-Eagle targets the v2 architecture in `src/master/app.py`. It must not integrate with the
-legacy `MasterApplication`, Markdown backlogs, legacy durable inbox, or the placeholder
-Unix-socket `LiveServer` command handlers.
+Eagle integrates with the active `MasterApp` in `src/master/app.py`. It must not integrate
+with the legacy `MasterApplication` in `src/master/core/loop.py`, Markdown backlogs, legacy
+durable inbox, or the placeholder Unix-socket `LiveServer` command handlers.
 
 ## 2. Goals
 
@@ -50,7 +50,7 @@ Unix-socket `LiveServer` command handlers.
 
 ### 2.2 Engineering goals
 
-1. Build on v2 SQLite and typed events rather than legacy state.
+1. Build on SQLite and typed events rather than legacy state.
 2. Keep Eagle domain logic independent of HTTP and Chrome-specific concerns.
 3. Isolate most implementation in new `src/master/eagle/` and `eagle/` directories.
 4. Make HTTP concurrency safe before accepting parallel extension requests.
@@ -78,11 +78,11 @@ The first release will not provide:
 
 ## 4. Architectural Context
 
-### 4.1 V2 components used by Eagle
+### 4.1 Components used by Eagle
 
-| Concern | V2 component | Eagle use |
+| Concern | Component | Eagle use |
 |---|---|---|
-| Application lifecycle | `src/master/app.py` | Start and stop the Eagle adapter after v2 services are ready |
+| Application lifecycle | `src/master/app.py` | Start and stop the Eagle adapter after core services are ready |
 | Persistence | `src/master/db/store.py` | Store mappings, task inputs, and submissions |
 | Schema | `src/master/db/schema.py` | Run ordered migration to the Eagle schema version |
 | Events | `src/master/events/bus.py` | Persist and publish Eagle and feedback events |
@@ -91,20 +91,33 @@ The first release will not provide:
 | Planning | `src/master/roles/planner.py` | Apply pending Eagle task inputs at safe checkpoints |
 | Configuration | `src/master/config.py` | Enable and configure the adapter |
 
-### 4.2 V2 gaps Eagle must address
+### 4.2 Gaps Eagle must address
 
-The current dormant v2 code has the following relevant gaps:
+The current `MasterApp` code has the following relevant gaps:
 
-- the schema has no ordered migration runner;
-- `Store._in_transaction` is connection-global and unsafe under concurrent coroutines;
-- `EventBus.emit()` commits before invoking subscribers and cannot participate in a larger
-  atomic transaction;
-- task creation is embedded in `MasterApp._handle_input()`;
+- the schema uses `CREATE TABLE IF NOT EXISTS` plus swallowed `ALTER TABLE` attempts
+  instead of an ordered migration runner (current version: 3);
+- `Store._in_transaction` is a bare `bool`, unsafe under concurrent coroutines;
+- `Store.db` exposes the raw `aiosqlite` connection; `schema.py` and `EventBus` bypass
+  `Store` methods and call `store.db.execute()`/`store.db.commit()` directly;
+- `EventBus.emit()` commits on the raw connection before invoking subscribers sequentially
+  with no timeout or error isolation;
+- `EventBus.emit()` enriches events with task-title lookups before insert; any `record()`
+  refactor must preserve this;
+- task creation is embedded in `MasterApp._handle_input()` with inline `INSERT INTO tasks`
+  and `asyncio.create_task(planner.run(task))`;
+- `_resume_recovered_tasks` is a partial supervisor (startup scan of queued tasks that
+  spawns planners) but lacks atomic claims, duplicate prevention, and stale-claim handling;
+- `_deliver_feedback` sends fire-and-forget messages to active planner sessions for
+  router-classified feedback; Eagle's durable checkpoint feedback is a separate mechanism;
 - tasks have no durable input or feedback records;
 - Planner only receives `Task.summary`;
 - Planner has no checkpoint for feedback received while a task is active;
+- Planner defines its own `ProjectConfig` dataclass (line 28) separate from
+  `config.ProjectConfig`, lacking `base_branch`;
+- Planner references undefined `logger` variable (line 204) — pre-existing bug;
 - `LiveServer` has placeholder `send` and `status` responses;
-- `aiohttp` and `aiosqlite` are not both declared as runtime dependencies.
+- `aiohttp` and `aiosqlite` are dev-only dependencies but imported at runtime.
 
 These are prerequisites or integration points, not reasons to use the legacy architecture.
 
@@ -150,7 +163,7 @@ idempotency, persistence, task creation, and feedback handling to `EagleIngressS
 ### 6.1 Initial setup
 
 1. The developer loads the unpacked Eagle extension.
-2. Master v2 runs with `[eagle].enabled = true`.
+2. Master runs with `[eagle].enabled = true`.
 3. Master creates, if missing:
    - `data/eagle/adapter-token` with a random 32-byte token and mode `0600`;
    - `data/eagle/instance-id` with a stable UUID.
@@ -312,7 +325,8 @@ states are:
 - `queued`;
 - `planning`;
 - `running`;
-- `reviewing`.
+- `reviewing`;
+- `waiting` (Planner is awaiting user input via inbox; feedback is still valuable).
 
 The selector always includes `New task`.
 
@@ -320,7 +334,8 @@ The selector always includes `New task`.
 - Existing task: create a durable feedback task input for that exact task.
 
 The server revalidates project ownership and task state at submission time. A cross-project,
-`integrating`, or terminal task is rejected. Planner closes feedback admission atomically
+`integrating`, or terminal task is rejected. A `failed` task is rejected with a clear error;
+the user should choose `New task` instead. Planner closes feedback admission atomically
 before transitioning from `reviewing` to `integrating`.
 
 ## 7. Extension Architecture
@@ -865,17 +880,22 @@ The adapter must not turn a post-commit event subscriber failure into an HTTP fa
 
 ### 11.1 Schema migration
 
-Eagle requires an ordered migration framework rather than adding more unconditional
-`CREATE TABLE` statements.
+Eagle requires an ordered migration framework to replace the current pattern of unconditional
+`CREATE TABLE IF NOT EXISTS` plus swallowed `ALTER TABLE` attempts. The current schema is at
+version 3 (tables: `events`, `tasks`, `workers`, `sessions`, `inbox`, `brainstorm_sessions`,
+`brainstorm_rounds`, `review_cards`, `experiences`, `learnings`). Eagle's migration target is
+version 4.
 
 Requirements:
 
-1. A fresh database creates the latest schema.
-2. An existing version 1 database migrates transactionally.
+1. A fresh database creates the latest schema (version 4).
+2. An existing version 3 database migrates transactionally to version 4.
 3. Initialization is idempotent.
 4. Databases newer than the executable are rejected.
 5. The version row is updated only after a migration succeeds.
-6. Migration tests use a real version 1 fixture.
+6. Migration tests use a real version 3 fixture.
+7. The existing swallowed-error `ALTER TABLE` migrations (versions 2 and 3) are preserved
+   as ordered entries so the runner handles all historical versions.
 
 The migration also adds nullable `planner_claim_id` and `planner_claimed_at` columns to
 `tasks`. They support atomic queued-task claims without overloading `planner_session`, which
@@ -909,7 +929,7 @@ deleted rows.
 
 ### 11.3 `task_inputs`
 
-`task_inputs` is a generic v2 task-input seam. Eagle is its first external source.
+`task_inputs` is a generic task-input seam. Eagle is its first external source.
 
 ```sql
 CREATE TABLE task_inputs (
@@ -1067,7 +1087,7 @@ current mapping and task validation.
 
 ### 11.8 Retention
 
-Submission metadata and idempotency remain durable for as long as the task remains in v2
+Submission metadata and idempotency remain durable for as long as the task remains in
 history. Screenshot artifacts are retained until 30 days after the task reaches a terminal
 state, configurable through `artifact_retention_days`. The terminal-state handler sets
 `artifact_expires_at` once; hygiene uses that durable timestamp rather than task
@@ -1080,7 +1100,7 @@ After artifact cleanup:
 - checksum, dimensions, and byte count remain;
 - cleanup never removes artifacts for non-terminal tasks.
 
-When v2 hygiene prunes a completed task, it first removes all referenced Eagle artifact
+When `HygieneService` prunes a completed task, it first removes all referenced Eagle artifact
 directories. It deletes the task only after filesystem cleanup succeeds; foreign-key
 cascades then remove task inputs and submissions. This intentionally ends idempotency after
 the complete task-history retention window, not merely after screenshot expiry.
@@ -1190,8 +1210,7 @@ For `task_id = null`:
    publish them after commit.
 
 The router is not called. Planner may refine implementation details during research.
-The generic v2 task supervisor, not the HTTP request handler, claims and starts the queued
-task.
+The `TaskSupervisor`, not the HTTP request handler, claims and starts the queued task.
 
 ### 13.4 Existing task feedback semantics
 
@@ -1200,10 +1219,13 @@ For a selected task:
 1. Resolve project from mapping.
 2. Load the task.
 3. Require task project to equal mapped project.
-4. Require status `queued`, `planning`, `running`, or `reviewing`.
-5. Create a `feedback` task input in `pending` state.
-6. Create the accepted submission.
-7. Emit `task_feedback_received` and `eagle_capture_accepted`.
+4. Require status `queued`, `planning`, `running`, `reviewing`, or `waiting`.
+5. Reject `failed` or `cancelled` tasks with `task_terminal`; the user should choose
+   `New task`. The existing `_deliver_feedback` retry path (which creates a new task from a
+   failed one) is a separate router-initiated mechanism that Eagle does not use.
+6. Create a `feedback` task input in `pending` state.
+7. Create the accepted submission.
+8. Emit `task_feedback_received` and `eagle_capture_accepted`.
 
 Acceptance is immediate and durable. It does not abort an in-flight model request or worker
 tool call. Planner applies feedback cooperatively at the next checkpoint.
@@ -1223,8 +1245,10 @@ with an unresolved feedback-derived action.
 
 ### 13.5 Queued-task supervision
 
-Eagle-created tasks require the same durable scheduling path as every other v2 task. V2 must
-provide a generic `TaskSupervisor` with these guarantees:
+Eagle-created tasks require the same durable scheduling path as every other task. `MasterApp`
+already has a partial supervisor in `_resume_recovered_tasks` (startup scan of queued tasks
+that spawns planners) and inline task creation in `_handle_input`. The `TaskSupervisor` must
+subsume both, centralizing all queued-task claiming. It provides these guarantees:
 
 1. Scan all `queued` tasks on startup.
 2. Treat `task_queued` events only as wake-ups.
@@ -1242,8 +1266,8 @@ provide a generic `TaskSupervisor` with these guarantees:
 10. On application restart, recovery clears interrupted claims while resetting tasks, then
     the supervisor scans queued tasks.
 
-The supervisor belongs to v2 core, not the Eagle HTTP adapter. Phase 7 must add it if the
-parallel cutover does not already provide an equivalent service.
+The supervisor belongs to core, not the Eagle HTTP adapter. It replaces the inline task
+creation in `_handle_input` and the startup scan in `_resume_recovered_tasks`.
 
 ## 14. Planner Integration
 
@@ -1382,12 +1406,12 @@ select the iframe element itself, not its interior content.
 
 ### 15.6 Shutdown ordering
 
-V2 shutdown follows this order:
+Shutdown follows this order:
 
 1. Stop Eagle HTTP admission and return `503` to new requests.
 2. Drain request handlers that have entered durable submission processing.
 3. Stop TaskSupervisor wake-ups and new claims.
-4. Checkpoint, cancel, or await active Planners according to v2 recovery policy; retain claim
+4. Checkpoint, cancel, or await active Planners according to recovery policy; retain claim
    state until interruption is durably recorded.
 5. Stop session processes and background event subscribers.
 6. Close the SQLite Store.
@@ -1563,40 +1587,41 @@ Exit criteria:
 - Python and TypeScript fixtures describe identical contracts;
 - no unresolved product or routing decisions remain.
 
-### Phase 1: Harden v2 persistence infrastructure
+### Phase 1: Harden persistence infrastructure
 
 Scope:
 
-- implement ordered schema migrations;
-- migrate version 1 to the Eagle schema version;
-- make Store transactions coroutine-safe;
-- separate event record from subscriber publication;
-- route schema and EventBus SQL through owner-aware Store APIs and make the raw connection
-  private;
-- bound subscriber execution so callbacks cannot delay domain acceptance;
-- move `aiosqlite` to runtime dependencies.
+- replace swallowed-error `ALTER TABLE` pattern with ordered schema migrations;
+- migrate version 3 to version 4 (Eagle tables and `planner_claim_id`/`planner_claimed_at`
+  columns on `tasks`);
+- preserve existing migrations (versions 2 and 3) as ordered runner entries;
+- make Store transactions coroutine-safe with `asyncio.Lock` and task ownership;
+- make `Store.db` private; route all SQL through owner-aware Store methods;
+- update `schema.py` and `EventBus` to use Store methods instead of raw connection;
+- separate `EventBus` into `record()` (insert without commit) and `publish()` (invoke
+  subscribers after commit), preserving task-title enrichment in `record()`;
+- run subscribers in isolated tasks with bounded timeouts;
+- move `aiosqlite` to runtime dependencies;
+- fix undefined `logger` in `planner.py` (line 204).
 
 Primary files:
 
 - `src/master/db/schema.py`;
 - `src/master/db/store.py`;
 - `src/master/events/bus.py`;
+- `src/master/roles/planner.py` (logger fix only);
 - `pyproject.toml`;
 - `tests/test_db.py`;
 - `tests/test_events.py`.
 
 Exit criteria:
 
-- fresh and version 1 databases initialize correctly;
+- fresh and version 3 databases initialize correctly to version 4;
 - concurrent writer tests prove transaction isolation;
+- no code outside Store calls `execute`, `commit`, or `rollback` on the raw connection;
 - subscriber failure cannot alter committed operation results;
-- subscriber timeout cannot block HTTP completion;
-- full existing v2 DB and event tests pass.
-
-Parallel-work constraint:
-
-This phase touches files likely changed by the v2 cutover. Rebase the Eagle branch onto the
-cutover result before implementation or coordinate ownership of these files.
+- subscriber timeout cannot block callers;
+- full existing test suite (612 tests) passes.
 
 ### Phase 2: Implement Eagle domain and storage
 
@@ -1745,36 +1770,39 @@ Exit criteria:
 - speech final text remains editable and never auto-submits;
 - denial and unsupported speech paths preserve text feedback.
 
-### Phase 7: Integrate Planner and MasterApp after v2 cutover
+### Phase 7: Integrate Planner and MasterApp
 
 Scope:
 
-- rebase onto the completed v2 runtime cutover;
-- add Eagle adapter start and stop hooks to `MasterApp`;
-- add or connect the generic queued-task supervisor with atomic claims and startup scans;
+- add Eagle adapter start and stop hooks to `MasterApp.start()` and `MasterApp.stop()`;
+- extract `TaskSupervisor` from `_handle_input` inline task creation and
+  `_resume_recovered_tasks` startup scan; centralize all queued-task claiming with atomic
+  claims, duplicate prevention, and stale-claim handling;
 - add Planner task-input checkpoints that return and install revised structured state;
+- ensure Planner checkpoints coexist with the existing `_gather_input` WAITING flow;
 - atomically close feedback admission before integration;
 - grant workers read-only Eagle artifact access;
 - emit applied events and update submission status;
 - ensure recovery resets delivering inputs and resumes at-least-once delivery;
 - fail pending inputs when their task fails or is cancelled;
-- implement adapter, supervisor, Planner, session, and Store shutdown ordering;
+- implement shutdown ordering: Eagle HTTP → drain requests → TaskSupervisor → Planners →
+  sessions → Store;
 - add lifecycle and planner integration tests.
 
 Primary files:
 
 - `src/master/app.py`;
-- v2 task-supervisor code resulting from the cutover, or new `src/master/tasks/supervisor.py`;
+- new `src/master/tasks/supervisor.py`;
 - `src/master/roles/planner.py`;
-- session tool-policy code resulting from the v2 cutover;
 - `tests/test_app_new.py`;
 - `tests/test_planner.py`;
 - `tests/test_eagle_planner_inputs.py`.
 
 Exit criteria:
 
-- `master run` starts the v2 app and Eagle adapter when enabled;
+- `master run` starts Eagle adapter when `[eagle].enabled = true`;
 - new Eagle tasks have at most one active Planner claim and launch normal Planner execution;
+- existing `_handle_input` task creation routes through `TaskSupervisor`;
 - active-task feedback updates executable Planner state at a checkpoint;
 - integration closes feedback admission without a race;
 - restart preserves and retries pending feedback with the same delivery ID;
@@ -1785,7 +1813,7 @@ Exit criteria:
 
 Scope:
 
-- add artifact retention to v2 hygiene;
+- add artifact retention to `HygieneService`;
 - add extension icons and packaged build;
 - document setup, token retrieval, page registration, and troubleshooting;
 - run security review and complete acceptance matrix;
@@ -1794,7 +1822,7 @@ Scope:
 
 Primary files:
 
-- v2 hygiene service and tests;
+- `src/master/hygiene/service.py` and tests;
 - `README.md`;
 - `eagle/README.md`;
 - `.gitignore`;
@@ -1803,7 +1831,7 @@ Primary files:
 Exit criteria:
 
 - Python tests, Ruff, TypeScript typecheck, lint, unit tests, build, and browser E2E pass;
-- a packaged extension completes the full local flow against a live v2 Master;
+- a packaged extension completes the full local flow against a live Master;
 - retention never removes active-task evidence;
 - repository status contains no database, token, screenshot, or built-extension artifacts.
 
@@ -1838,19 +1866,19 @@ RUN_EAGLE_INTEGRATION=1 python -m pytest tests/test_eagle_integration.py -m inte
 
 ## 20. Shared-file Coordination
 
-The v2 cutover is happening in parallel. Conflict risk is concentrated in:
+Eagle modifies files shared with ongoing feature work. Conflict risk:
 
 | Risk | Files | Coordination rule |
 |---|---|---|
-| Critical | `src/master/app.py`, `src/master/__main__.py` | Cutover owns first; Eagle adds lifecycle hooks after rebase |
-| High | `src/master/db/schema.py`, `src/master/db/store.py` | Agree on migration and transaction contract before edits |
-| High | `src/master/events/types.py`, `src/master/events/bus.py` | Reserve events and post-commit publication contract |
-| High | `src/master/roles/planner.py` | Rebase cutover first, then add task-input checkpoints |
-| Medium | `src/master/config.py`, `pyproject.toml` | Rebase before adding Eagle config and runtime dependencies |
+| Critical | `src/master/app.py` | Eagle adds lifecycle hooks and extracts TaskSupervisor |
+| High | `src/master/db/schema.py`, `src/master/db/store.py` | Migration runner and transaction safety affect all consumers |
+| High | `src/master/events/types.py`, `src/master/events/bus.py` | New events and record/publish split |
+| High | `src/master/roles/planner.py` | Task-input checkpoints and logger fix |
+| Medium | `src/master/config.py`, `pyproject.toml` | Eagle config and runtime dependencies |
+| Medium | `tests/test_events.py` | Exhaustive `EventType` assertion must be updated with Eagle events |
+| Medium | `src/master/harness/brainstorm.py` | Uses Store and EventBus; affected by transaction/event changes |
+| Medium | `src/master/hygiene/service.py` | Eagle retention added in Phase 8 |
 | Low | `src/master/eagle/**`, `tests/test_eagle_*`, `eagle/**` | Safe for isolated implementation now |
-
-Do not resolve conflicts by restoring legacy runtime behavior. V2 remains the only Eagle
-target.
 
 ## 21. Definition of Done
 
@@ -1876,7 +1904,7 @@ Eagle v1 is complete when:
 
 ## 22. Resolved Decisions
 
-- Eagle targets dormant v2; runtime cutover is separate.
+- Eagle integrates with the active `MasterApp`; no separate cutover step.
 - Browser transport is authenticated loopback HTTP.
 - Master page mappings are authoritative.
 - Mapping uses normalized origin and longest path prefix.
@@ -1884,9 +1912,15 @@ Eagle v1 is complete when:
 - No task means direct new-task creation.
 - A selected task means direct durable feedback.
 - Both paths bypass the router.
+- Feedback-eligible states: `queued`, `planning`, `running`, `reviewing`, `waiting`.
+- Failed/cancelled tasks are rejected; the user creates a new task instead.
+- Eagle's durable checkpoint feedback and the existing `_deliver_feedback` (router-classified,
+  fire-and-forget to planner sessions) remain separate mechanisms.
 - Feedback applies cooperatively at Planner checkpoints.
 - Planner delivery is at least once; orchestration applications are idempotent by input ID.
 - Feedback admission closes atomically before integration.
+- `TaskSupervisor` subsumes `_resume_recovered_tasks` and inline task creation in
+  `_handle_input`.
 - Screenshot capture is visible viewport only.
 - The native cursor is replaced by a synthetic marker.
 - Screenshot compositing happens in the extension.
