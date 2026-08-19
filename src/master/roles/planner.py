@@ -483,6 +483,8 @@ class Planner:
         )
         if row:
             current = TaskStatus(row["status"])
+            if current == status:
+                return
             allowed = VALID_TASK_TRANSITIONS.get(current, set())
             if status not in allowed:
                 raise ValueError(
