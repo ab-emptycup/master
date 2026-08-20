@@ -25,7 +25,7 @@ planner = "claude"
 worker = "claude"
 
 [models]
-router = "claude-haiku-4-5"
+router = "claude-sonnet-5"
 planner = "claude-opus-5"
 worker = "claude-sonnet-5"
 researcher = "claude-opus-5"

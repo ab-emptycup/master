@@ -40,6 +40,7 @@ class _ClaudeSession:
     cwd: Path | None = None
     permission: str | None = None
     cost_usd: float = 0.0
+    input_tokens: int = 0
     output_tokens: int = 0
     active_task: asyncio.Task | None = None
 
@@ -110,6 +111,13 @@ class ClaudeAgentBackend(AgentBackend):
                             text_parts.append(block.text)
                 if hasattr(message, "total_cost_usd") and message.total_cost_usd:
                     info.cost_usd += message.total_cost_usd
+                if hasattr(message, "usage") and message.usage:
+                    usage = message.usage
+                    if isinstance(usage, dict):
+                        info.input_tokens += usage.get("input_tokens", 0)
+                        info.input_tokens += usage.get("cache_read_input_tokens", 0)
+                        info.input_tokens += usage.get("cache_creation_input_tokens", 0)
+                        info.output_tokens += usage.get("output_tokens", 0)
 
             result = "\n".join(text_parts) if text_parts else ""
             return _strip_code_fences(result)
@@ -154,6 +162,10 @@ class ClaudeAgentBackend(AgentBackend):
     async def get_output_tokens(self, session_id: str) -> int:
         info = self._sessions.get(session_id)
         return info.output_tokens if info else 0
+
+    async def get_input_tokens(self, session_id: str) -> int:
+        info = self._sessions.get(session_id)
+        return info.input_tokens if info else 0
 
     async def shutdown(self) -> None:
         for info in self._sessions.values():
