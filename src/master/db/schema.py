@@ -173,7 +173,7 @@ async def initialize(store: Store) -> None:
     for statement in _TABLES.strip().split(";"):
         statement = statement.strip()
         if statement:
-            await store.db.execute(statement)
+            await store.execute(statement)
     existing = await store.fetch_val("SELECT version FROM schema_version LIMIT 1")
 
     # Migrations run unconditionally on every call (not just when upgrading from
@@ -186,19 +186,18 @@ async def initialize(store: Store) -> None:
             continue
         for sql in _MIGRATIONS[version]:
             try:
-                await store.db.execute(sql)
+                await store.execute(sql)
             except Exception:
                 pass
 
     if existing is None:
-        await store.db.execute(
+        await store.execute(
             "INSERT INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION,)
         )
     elif int(existing) < SCHEMA_VERSION:
-        await store.db.execute(
+        await store.execute(
             "UPDATE schema_version SET version = ?", (SCHEMA_VERSION,)
         )
-    await store.db.commit()
 
 
 async def check_version(store: Store) -> int:

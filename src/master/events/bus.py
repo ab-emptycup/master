@@ -1,13 +1,19 @@
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 from master.db.store import Store
 from master.events.types import EventRecord, EventType
 
+logger = logging.getLogger(__name__)
+
 Unsubscribe = Callable[[], None]
+
+_SUBSCRIBER_TIMEOUT = 5.0
 
 
 class EventBus:
@@ -15,7 +21,7 @@ class EventBus:
         self._store = store
         self._subscribers: list[Callable[[EventRecord], Awaitable[None]]] = []
 
-    async def emit(
+    async def record(
         self,
         event_type: EventType,
         *,
@@ -32,16 +38,15 @@ class EventBus:
             if row and row["summary"]:
                 data["task_title"] = row["summary"]
         data_json = json.dumps(data)
-        await self._store.db.execute(
+        row_id = await self._store.execute_returning(
             "INSERT INTO events (type, task_id, worker_id, project, data) "
             "VALUES (?, ?, ?, ?, ?)",
             (event_type.value, task_id, worker_id, project, data_json),
         )
-        await self._store.db.commit()
-        row_id = await self._store.fetch_val("SELECT last_insert_rowid()")
 
         full = await self._store.fetch_one("SELECT * FROM events WHERE id = ?", (row_id,))
-        record = EventRecord(
+        assert full is not None
+        return EventRecord(
             id=full["id"],
             timestamp=full["timestamp"],
             type=EventType(full["type"]),
@@ -51,9 +56,36 @@ class EventBus:
             data=json.loads(full["data"]) if full["data"] else {},
         )
 
+    async def publish(self, record: EventRecord) -> None:
         for callback in self._subscribers[:]:
-            await callback(record)
+            try:
+                await asyncio.wait_for(
+                    asyncio.ensure_future(callback(record)),
+                    timeout=_SUBSCRIBER_TIMEOUT,
+                )
+            except Exception:
+                logger.exception(
+                    "event subscriber failed for %s (event id=%s)",
+                    record.type, record.id,
+                )
 
+    async def emit(
+        self,
+        event_type: EventType,
+        *,
+        task_id: str | None = None,
+        worker_id: str | None = None,
+        project: str | None = None,
+        data: dict[str, Any] | None = None,
+    ) -> EventRecord:
+        record = await self.record(
+            event_type,
+            task_id=task_id,
+            worker_id=worker_id,
+            project=project,
+            data=data,
+        )
+        await self.publish(record)
         return record
 
     async def query(

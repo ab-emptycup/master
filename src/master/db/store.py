@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
+import asyncio
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -27,7 +28,8 @@ class Store:
     def __init__(self, path: Path) -> None:
         self._path = path
         self._db: aiosqlite.Connection | None = None
-        self._in_transaction: bool = False
+        self._lock = asyncio.Lock()
+        self._owner: asyncio.Task[Any] | None = None
 
     async def open(self) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -48,48 +50,87 @@ class Store:
     async def __aexit__(self, *exc: object) -> None:
         await self.close()
 
-    @property
-    def db(self) -> aiosqlite.Connection:
+    def _conn(self) -> aiosqlite.Connection:
         if self._db is None:
             raise RuntimeError("store not open")
         return self._db
 
+    @property
+    def _in_transaction(self) -> bool:
+        return self._owner is not None
+
+    def _is_owner(self) -> bool:
+        return self._owner is not None and self._owner is asyncio.current_task()
+
+    @asynccontextmanager
+    async def _acquire(self) -> AsyncIterator[None]:
+        # the transaction owner already holds the lock for its whole duration
+        if self._is_owner():
+            yield
+            return
+        async with self._lock:
+            yield
+
     async def execute(self, sql: str, params: tuple[Any, ...] = ()) -> None:
-        await self.db.execute(sql, params)
-        if not self._in_transaction:
-            await self.db.commit()
+        async with self._acquire():
+            await self._conn().execute(sql, params)
+            if not self._in_transaction:
+                await self._conn().commit()
+
+    async def execute_returning(
+        self, sql: str, params: tuple[Any, ...] = ()
+    ) -> int | None:
+        async with self._acquire():
+            cursor = await self._conn().execute(sql, params)
+            if not self._in_transaction:
+                await self._conn().commit()
+            return cursor.lastrowid
 
     async def execute_many(self, sql: str, rows: list[tuple[Any, ...]]) -> None:
-        await self.db.executemany(sql, rows)
-        if not self._in_transaction:
-            await self.db.commit()
+        async with self._acquire():
+            await self._conn().executemany(sql, rows)
+            if not self._in_transaction:
+                await self._conn().commit()
 
     async def fetch_one(self, sql: str, params: tuple[Any, ...] = ()) -> Row | None:
-        cursor = await self.db.execute(sql, params)
-        row = await cursor.fetchone()
-        return row
+        async with self._acquire():
+            cursor = await self._conn().execute(sql, params)
+            return await cursor.fetchone()
 
     async def fetch_all(self, sql: str, params: tuple[Any, ...] = ()) -> list[Row]:
-        cursor = await self.db.execute(sql, params)
-        rows = await cursor.fetchall()
-        return list(rows)
+        async with self._acquire():
+            cursor = await self._conn().execute(sql, params)
+            rows = await cursor.fetchall()
+            return list(rows)
 
     async def fetch_val(self, sql: str, params: tuple[Any, ...] = ()) -> Any:
-        cursor = await self.db.execute(sql, params)
-        row = await cursor.fetchone()
+        async with self._acquire():
+            cursor = await self._conn().execute(sql, params)
+            row = await cursor.fetchone()
         if row is None:
             return None
         return next(iter(row.values()))
 
+    async def commit(self) -> None:
+        if self._in_transaction:
+            raise RuntimeError("cannot commit explicitly inside a transaction")
+        async with self._lock:
+            await self._conn().commit()
+
     @asynccontextmanager
     async def transaction(self) -> AsyncIterator[None]:
-        self._in_transaction = True
-        await self.db.execute("BEGIN")
+        if self._is_owner():
+            raise RuntimeError("nested transactions not supported")
+        await self._lock.acquire()
+        self._owner = asyncio.current_task()
         try:
-            yield
-            await self.db.execute("COMMIT")
-        except BaseException:
-            await self.db.execute("ROLLBACK")
-            raise
+            await self._conn().execute("BEGIN")
+            try:
+                yield
+                await self._conn().execute("COMMIT")
+            except BaseException:
+                await self._conn().execute("ROLLBACK")
+                raise
         finally:
-            self._in_transaction = False
+            self._owner = None
+            self._lock.release()

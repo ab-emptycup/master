@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -8,6 +9,7 @@ import pytest
 from master.db.store import Store
 from master.db.schema import initialize
 from master.events.types import EventType, EventRecord
+from master.events import bus as bus_module
 from master.events.bus import EventBus
 
 
@@ -108,5 +110,73 @@ async def test_event_type_enum_has_all_spec_types() -> None:
     }
     actual = {e.value for e in EventType}
     assert actual == expected
+
+
+@pytest.mark.asyncio
+async def test_record_does_not_call_subscribers(bus: EventBus) -> None:
+    callback = AsyncMock()
+    bus.subscribe(callback)
+    record = await bus.record(EventType.TASK_CREATED, task_id="t1")
+    assert record.type == EventType.TASK_CREATED
+    callback.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_publish_calls_subscribers(bus: EventBus) -> None:
+    callback = AsyncMock()
+    bus.subscribe(callback)
+    record = await bus.record(EventType.TASK_CREATED, task_id="t1")
+    callback.assert_not_called()
+    await bus.publish(record)
+    callback.assert_awaited_once_with(record)
+
+
+@pytest.mark.asyncio
+async def test_emit_calls_subscribers(bus: EventBus) -> None:
+    callback = AsyncMock()
+    bus.subscribe(callback)
+    record = await bus.emit(EventType.TASK_CREATED, task_id="t1")
+    callback.assert_awaited_once_with(record)
+
+
+@pytest.mark.asyncio
+async def test_subscriber_timeout_does_not_block(
+    bus: EventBus, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(bus_module, "_SUBSCRIBER_TIMEOUT", 0.05)
+    fast_called = AsyncMock()
+
+    async def slow(_record: EventRecord) -> None:
+        await asyncio.sleep(1.0)
+
+    bus.subscribe(slow)
+    bus.subscribe(fast_called)
+
+    record = await bus.record(EventType.TASK_CREATED, task_id="t1")
+    await asyncio.wait_for(bus.publish(record), timeout=1.0)
+    fast_called.assert_awaited_once_with(record)
+
+
+@pytest.mark.asyncio
+async def test_subscriber_failure_does_not_block_others(bus: EventBus) -> None:
+    async def failing(_record: EventRecord) -> None:
+        raise ValueError("boom")
+
+    ok_callback = AsyncMock()
+    bus.subscribe(failing)
+    bus.subscribe(ok_callback)
+
+    record = await bus.emit(EventType.TASK_CREATED, task_id="t1")
+    ok_callback.assert_awaited_once_with(record)
+
+
+@pytest.mark.asyncio
+async def test_record_enriches_task_title(bus: EventBus, store: Store) -> None:
+    await store.execute(
+        "INSERT INTO tasks (id, project, status, kind, summary) VALUES (?, ?, ?, ?, ?)",
+        ("t1", "myapp", "queued", "feature", "add login"),
+    )
+    record = await bus.record(EventType.WORKER_STARTED, task_id="t1")
+    assert record.data["task_title"] == "add login"
 
 
