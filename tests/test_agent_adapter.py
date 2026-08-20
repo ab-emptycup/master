@@ -8,7 +8,7 @@ import pytest
 
 from master.adapters.base import (
     DesignResult,
-    ExecutionResult,
+    ImplementResult,
     ExploreResult,
     ModelAdapter,
     PlanResult,
@@ -83,7 +83,7 @@ async def test_plan_detects_already_done():
 
 
 @pytest.mark.asyncio
-async def test_execute_uses_git_diff_for_files():
+async def test_implement_uses_git_diff_for_files():
     from master.adapters.agent import AgentAdapter
 
     adapter = AgentAdapter(model="claude-sonnet-5", inbox=None, task_id="t1")
@@ -96,15 +96,15 @@ async def test_execute_uses_git_diff_for_files():
             new_callable=AsyncMock, return_value=["src/auth.py", "tests/test_auth.py"],
         ),
     ):
-        result = await adapter.execute(PlanResult(summary="add auth"), cwd=Path("/tmp"))
+        result = await adapter.implement(PlanResult(summary="add auth"), cwd=Path("/tmp"))
 
-    assert isinstance(result, ExecutionResult)
+    assert isinstance(result, ImplementResult)
     assert result.success
     assert result.files_changed == ["src/auth.py", "tests/test_auth.py"]
 
 
 @pytest.mark.asyncio
-async def test_execute_fails_when_no_files_changed():
+async def test_implement_fails_when_no_files_changed():
     from master.adapters.agent import AgentAdapter
 
     adapter = AgentAdapter(model="claude-sonnet-5", inbox=None, task_id="t1")
@@ -117,7 +117,7 @@ async def test_execute_fails_when_no_files_changed():
         patch.object(adapter, "_ensure_client", new_callable=AsyncMock),
         patch.object(adapter, "_git_diff_files", new_callable=AsyncMock, return_value=[]),
     ):
-        result = await adapter.execute(PlanResult(summary="fix"), cwd=Path("/tmp"))
+        result = await adapter.implement(PlanResult(summary="fix"), cwd=Path("/tmp"))
 
     assert not result.success
     assert "no files" in result.error
@@ -136,7 +136,7 @@ async def test_review_detects_issues():
         patch.object(adapter, "_ensure_client", new_callable=AsyncMock),
     ):
         result = await adapter.review(
-            ExecutionResult(success=True, summary="done", files_changed=["auth.py"]),
+            ImplementResult(success=True, summary="done", files_changed=["auth.py"]),
             cwd=Path("/tmp"),
         )
 
@@ -156,7 +156,7 @@ async def test_review_approves_clean():
         patch.object(adapter, "_ensure_client", new_callable=AsyncMock),
     ):
         result = await adapter.review(
-            ExecutionResult(success=True, summary="done", files_changed=["auth.py"]),
+            ImplementResult(success=True, summary="done", files_changed=["auth.py"]),
             cwd=Path("/tmp"),
         )
 
@@ -190,7 +190,7 @@ async def test_run_full_scope():
     ):
         result = await adapter.run(
             "fix bug", "bug",
-            scope=("plan", "execute", "review"),
+            scope=("plan", "implement", "review"),
             cwd=Path("/tmp"),
         )
 

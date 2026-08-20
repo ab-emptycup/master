@@ -17,7 +17,7 @@ def test_model_adapter_is_abstract():
 def test_result_types_are_frozen():
     from master.adapters.base import (
         DesignResult,
-        ExecutionResult,
+        ImplementResult,
         ExploreResult,
         PlanResult,
         ReviewResult,
@@ -34,7 +34,7 @@ def test_result_types_are_frozen():
     p = PlanResult(summary="planned")
     assert not p.already_done
 
-    x = ExecutionResult(success=True, summary="done", files_changed=["a.py"])
+    x = ImplementResult(success=True, summary="done", files_changed=["a.py"])
     assert x.files_changed == ["a.py"]
 
     r = ReviewResult(approved=True)
@@ -46,7 +46,7 @@ def test_result_types_are_frozen():
 def _make_stub():
     from master.adapters.base import (
         DesignResult,
-        ExecutionResult,
+        ImplementResult,
         ExploreResult,
         ModelAdapter,
         PlanResult,
@@ -70,9 +70,9 @@ def _make_stub():
             self.called.append("plan")
             return PlanResult(summary="planned")
 
-        async def execute(self, plan_result, *, cwd):
-            self.called.append("execute")
-            return ExecutionResult(success=True, summary="done", files_changed=["a.py"])
+        async def implement(self, plan_result, *, cwd):
+            self.called.append("implement")
+            return ImplementResult(success=True, summary="done", files_changed=["a.py"])
 
         async def review(self, result, *, cwd):
             self.called.append("review")
@@ -86,10 +86,10 @@ async def test_run_walks_full_scope():
     adapter = _make_stub()
     await adapter.run(
         "fix bug", "bug",
-        scope=("explore", "design", "plan", "execute", "review"),
+        scope=("explore", "design", "plan", "implement", "review"),
         cwd=Path("/tmp"),
     )
-    assert adapter.called == ["explore", "design", "plan", "execute", "review"]
+    assert adapter.called == ["explore", "design", "plan", "implement", "review"]
 
 
 @pytest.mark.asyncio
@@ -123,16 +123,16 @@ async def test_run_default_scope():
     adapter = _make_stub()
     await adapter.run(
         "add feature", "feature",
-        scope=("plan", "execute", "review"), cwd=Path("/tmp"),
+        scope=("plan", "implement", "review"), cwd=Path("/tmp"),
     )
-    assert adapter.called == ["plan", "execute", "review"]
+    assert adapter.called == ["plan", "implement", "review"]
 
 
 @pytest.mark.asyncio
 async def test_run_stops_on_already_done():
     from master.adapters.base import (
         DesignResult,
-        ExecutionResult,
+        ImplementResult,
         ExploreResult,
         ModelAdapter,
         PlanResult,
@@ -156,9 +156,9 @@ async def test_run_stops_on_already_done():
             self.called.append("plan")
             return PlanResult(summary="", already_done=True, reason="already there")
 
-        async def execute(self, p, *, cwd):
-            self.called.append("execute")
-            return ExecutionResult(success=True, summary="")
+        async def implement(self, p, *, cwd):
+            self.called.append("implement")
+            return ImplementResult(success=True, summary="")
 
         async def review(self, r, *, cwd):
             self.called.append("review")
@@ -166,7 +166,7 @@ async def test_run_stops_on_already_done():
 
     adapter = AlreadyDoneAdapter()
     result = await adapter.run(
-        "fix X", "bug", scope=("plan", "execute", "review"), cwd=Path("/tmp"),
+        "fix X", "bug", scope=("plan", "implement", "review"), cwd=Path("/tmp"),
     )
     assert adapter.called == ["plan"]
     assert result.already_done
@@ -176,7 +176,7 @@ async def test_run_stops_on_already_done():
 async def test_run_stops_on_execute_failure():
     from master.adapters.base import (
         DesignResult,
-        ExecutionResult,
+        ImplementResult,
         ExploreResult,
         ModelAdapter,
         PlanResult,
@@ -200,9 +200,9 @@ async def test_run_stops_on_execute_failure():
             self.called.append("plan")
             return PlanResult(summary="p")
 
-        async def execute(self, p, *, cwd):
-            self.called.append("execute")
-            return ExecutionResult(success=False, summary="", error="tests failed")
+        async def implement(self, p, *, cwd):
+            self.called.append("implement")
+            return ImplementResult(success=False, summary="", error="tests failed")
 
         async def review(self, r, *, cwd):
             self.called.append("review")
@@ -210,9 +210,9 @@ async def test_run_stops_on_execute_failure():
 
     adapter = FailAdapter()
     result = await adapter.run(
-        "fix X", "bug", scope=("plan", "execute", "review"), cwd=Path("/tmp"),
+        "fix X", "bug", scope=("plan", "implement", "review"), cwd=Path("/tmp"),
     )
-    assert adapter.called == ["plan", "execute"]
+    assert adapter.called == ["plan", "implement"]
     assert not result.success
 
 
@@ -220,7 +220,7 @@ async def test_run_stops_on_execute_failure():
 async def test_ask_user_bridges_to_inbox(tmp_path: Path):
     from master.adapters.base import (
         DesignResult,
-        ExecutionResult,
+        ImplementResult,
         ExploreResult,
         ModelAdapter,
         PlanResult,
@@ -254,8 +254,8 @@ async def test_ask_user_bridges_to_inbox(tmp_path: Path):
             async def plan(self, s, k, *, cwd):
                 return PlanResult(summary="")
 
-            async def execute(self, p, *, cwd):
-                return ExecutionResult(success=True, summary="")
+            async def implement(self, p, *, cwd):
+                return ImplementResult(success=True, summary="")
 
             async def review(self, r, *, cwd):
                 return ReviewResult(approved=True)

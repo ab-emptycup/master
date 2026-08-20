@@ -12,7 +12,7 @@ from pathlib import Path
 
 from master.adapters.base import (
     DesignResult,
-    ExecutionResult,
+    ImplementResult,
     ExploreResult,
     ModelAdapter,
     PlanResult,
@@ -97,11 +97,11 @@ class SessionAdapter(ModelAdapter):
             raw=response,
         )
 
-    async def execute(self, plan_result, *, cwd):
+    async def implement(self, plan_result, *, cwd):
         # For ACP, execution means spawning workers
         # For now, return a basic result — full worker integration
         # will be wired in the planner refactor (Task 7)
-        return ExecutionResult(
+        return ImplementResult(
             success=True,
             summary="executed via workers",
             files_changed=[],

@@ -39,7 +39,7 @@ class PlanResult:
 
 
 @dataclass(frozen=True, slots=True)
-class ExecutionResult:
+class ImplementResult:
     success: bool
     summary: str
     files_changed: list[str] = field(default_factory=list)
@@ -89,14 +89,14 @@ class ModelAdapter(ABC):
         """Concrete implementation steps."""
 
     @abstractmethod
-    async def execute(
+    async def implement(
         self, plan_result: PlanResult, *, cwd: Path,
-    ) -> ExecutionResult:
+    ) -> ImplementResult:
         """Edit files, run tests, commit."""
 
     @abstractmethod
     async def review(
-        self, result: ExecutionResult, *, cwd: Path,
+        self, result: ImplementResult, *, cwd: Path,
     ) -> ReviewResult:
         """Verify results — tests, lint, diff."""
 
@@ -122,13 +122,13 @@ class ModelAdapter(ABC):
                 result = plan_result
                 if plan_result.already_done:
                     return result
-            elif phase == "execute":
+            elif phase == "implement":
                 if plan_result is None:
                     plan_result = PlanResult(summary=task_summary)
-                result = await self.execute(plan_result, cwd=cwd)
+                result = await self.implement(plan_result, cwd=cwd)
                 if not result.success:
                     return result
-            elif phase == "review" and isinstance(result, ExecutionResult):
+            elif phase == "review" and isinstance(result, ImplementResult):
                 result = await self.review(result, cwd=cwd)
 
         return result

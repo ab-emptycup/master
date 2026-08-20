@@ -13,7 +13,7 @@ from pathlib import Path
 
 from master.adapters.base import (
     DesignResult,
-    ExecutionResult,
+    ImplementResult,
     ExploreResult,
     ModelAdapter,
     PlanResult,
@@ -172,7 +172,7 @@ class AgentAdapter(ModelAdapter):
             raw=response,
         )
 
-    async def execute(self, plan_result, *, cwd):
+    async def implement(self, plan_result, *, cwd):
         if self._client:
             await self._client.set_permission_mode("bypassPermissions")
         else:
@@ -185,7 +185,7 @@ class AgentAdapter(ModelAdapter):
 
         files_changed = await self._git_diff_files(cwd)
         success = len(files_changed) > 0
-        return ExecutionResult(
+        return ImplementResult(
             success=success,
             summary=response,
             files_changed=files_changed,

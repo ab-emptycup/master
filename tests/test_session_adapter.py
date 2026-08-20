@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from master.adapters.base import (
-    ExecutionResult,
+    ImplementResult,
     ExploreResult,
     ModelAdapter,
     PlanResult,
@@ -97,7 +97,7 @@ async def test_review_parses_approved(mock_pool, mock_workers):
         pool=mock_pool, workers=mock_workers, inbox=None, task_id="t1",
     )
     result = await adapter.review(
-        ExecutionResult(success=True, summary="done", files_changed=["a.py"]),
+        ImplementResult(success=True, summary="done", files_changed=["a.py"]),
         cwd=Path("/tmp"),
     )
 
@@ -115,7 +115,7 @@ async def test_review_parses_issues(mock_pool, mock_workers):
         pool=mock_pool, workers=mock_workers, inbox=None, task_id="t1",
     )
     result = await adapter.review(
-        ExecutionResult(success=True, summary="done", files_changed=["a.py"]),
+        ImplementResult(success=True, summary="done", files_changed=["a.py"]),
         cwd=Path("/tmp"),
     )
 

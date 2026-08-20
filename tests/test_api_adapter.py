@@ -52,22 +52,22 @@ async def test_plan_calls_api():
 
 
 @pytest.mark.asyncio
-async def test_execute_raises():
+async def test_implement_raises():
     from master.adapters.api import APIAdapter
 
     adapter = APIAdapter(inbox=None, task_id="t1")
     with pytest.raises(NotImplementedError, match="no tools"):
-        await adapter.execute(PlanResult(summary="plan"), cwd=Path("/tmp"))
+        await adapter.implement(PlanResult(summary="plan"), cwd=Path("/tmp"))
 
 
 @pytest.mark.asyncio
 async def test_review_returns_approved():
     from master.adapters.api import APIAdapter
-    from master.adapters.base import ExecutionResult, ReviewResult
+    from master.adapters.base import ImplementResult, ReviewResult
 
     adapter = APIAdapter(inbox=None, task_id="t1")
     result = await adapter.review(
-        ExecutionResult(success=True, summary="done"),
+        ImplementResult(success=True, summary="done"),
         cwd=Path("/tmp"),
     )
     assert isinstance(result, ReviewResult)

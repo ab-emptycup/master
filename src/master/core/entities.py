@@ -31,9 +31,9 @@ def make_worker_id(task_id: str, index: int) -> str:
 
 
 DEFAULT_SCOPE: dict[str, tuple[str, ...]] = {
-    "feature": ("plan", "execute", "review"),
-    "bug": ("plan", "execute", "review"),
-    "chore": ("plan", "execute", "review"),
+    "feature": ("plan", "implement", "review"),
+    "bug": ("plan", "implement", "review"),
+    "chore": ("plan", "implement", "review"),
     "research": ("explore",),
     "brainstorm": ("explore", "design"),
 }
@@ -56,7 +56,7 @@ class Task:
     def __post_init__(self) -> None:
         object.__setattr__(self, "summary", self.summary.strip())
         if not self.scope:
-            default = DEFAULT_SCOPE.get(self.kind.value, ("plan", "execute", "review"))
+            default = DEFAULT_SCOPE.get(self.kind.value, ("plan", "implement", "review"))
             object.__setattr__(self, "scope", default)
 
 

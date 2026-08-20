@@ -10,7 +10,7 @@ import pytest
 
 from master.adapters.base import (
     DesignResult,
-    ExecutionResult,
+    ImplementResult,
     ExploreResult,
     PlanResult,
     ReviewResult,
@@ -87,13 +87,13 @@ def project(tmp_path: Path) -> ProjectConfig:
 def mock_adapter() -> AsyncMock:
     from master.adapters.base import ModelAdapter
     adapter = AsyncMock(spec=ModelAdapter)
-    adapter.run = AsyncMock(return_value=ExecutionResult(
+    adapter.run = AsyncMock(return_value=ImplementResult(
         success=True, summary="done", files_changed=["a.py"],
     ))
     adapter.explore = AsyncMock(return_value=ExploreResult(summary="explored"))
     adapter.design = AsyncMock(return_value=DesignResult(summary="designed"))
     adapter.plan = AsyncMock(return_value=PlanResult(summary="planned"))
-    adapter.execute = AsyncMock(return_value=ExecutionResult(
+    adapter.implement = AsyncMock(return_value=ImplementResult(
         success=True, summary="done", files_changed=["a.py"],
     ))
     adapter.review = AsyncMock(return_value=ReviewResult(approved=True))
@@ -186,7 +186,7 @@ async def test_planner_adapter_fails_on_execution_failure(
 ):
     from master.adapters.base import ModelAdapter
     adapter = AsyncMock(spec=ModelAdapter)
-    adapter.run = AsyncMock(return_value=ExecutionResult(
+    adapter.run = AsyncMock(return_value=ImplementResult(
         success=False, summary="", error="tests failed",
     ))
     adapter.shutdown = AsyncMock()

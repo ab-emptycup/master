@@ -32,7 +32,7 @@ def test_feature_default_scope():
         id="t1", project="proj", status=TaskStatus.QUEUED,
         kind=TaskKind.FEATURE, summary="test",
     )
-    assert task.scope == ("plan", "execute", "review")
+    assert task.scope == ("plan", "implement", "review")
 
 
 def test_bug_default_scope():
@@ -43,7 +43,7 @@ def test_bug_default_scope():
         id="t1", project="proj", status=TaskStatus.QUEUED,
         kind=TaskKind.BUG, summary="test",
     )
-    assert task.scope == ("plan", "execute", "review")
+    assert task.scope == ("plan", "implement", "review")
 
 
 def test_brainstorm_default_scope():
@@ -76,7 +76,7 @@ def test_chore_default_scope():
         id="t1", project="proj", status=TaskStatus.QUEUED,
         kind=TaskKind.CHORE, summary="test",
     )
-    assert task.scope == ("plan", "execute", "review")
+    assert task.scope == ("plan", "implement", "review")
 
 
 def test_explicit_scope_overrides_default():
@@ -86,9 +86,9 @@ def test_explicit_scope_overrides_default():
     task = Task(
         id="t1", project="proj", status=TaskStatus.QUEUED,
         kind=TaskKind.FEATURE, summary="test",
-        scope=("explore", "design", "plan", "execute", "review"),
+        scope=("explore", "design", "plan", "implement", "review"),
     )
-    assert task.scope == ("explore", "design", "plan", "execute", "review")
+    assert task.scope == ("explore", "design", "plan", "implement", "review")
 
 
 @pytest.mark.asyncio

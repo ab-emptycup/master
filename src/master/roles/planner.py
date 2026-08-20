@@ -7,7 +7,7 @@ from pathlib import Path
 
 from master.adapters.base import (
     DesignResult,
-    ExecutionResult,
+    ImplementResult,
     ExploreResult,
     PlanResult,
     ReviewResult,
@@ -123,7 +123,7 @@ class Planner:
                     task_id=task.id, success=True, summary=result.summary,
                 )
 
-            if isinstance(result, ExecutionResult) and not result.success:
+            if isinstance(result, ImplementResult) and not result.success:
                 error_msg = result.error or "execution failed"
                 await self._set_status(task.id, TaskStatus.FAILED)
                 await self._bus.emit(
@@ -137,7 +137,7 @@ class Planner:
             # Success with file changes — integrate
             files = (
                 result.files_changed
-                if isinstance(result, ExecutionResult)
+                if isinstance(result, ImplementResult)
                 else []
             )
             if files:

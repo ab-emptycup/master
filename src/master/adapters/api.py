@@ -69,7 +69,7 @@ class APIAdapter(ModelAdapter):
         )
         return PlanResult(summary=response, raw=response)
 
-    async def execute(self, plan_result, *, cwd):
+    async def implement(self, plan_result, *, cwd):
         raise NotImplementedError(
             "APIAdapter has no tools — cannot execute code changes"
         )
