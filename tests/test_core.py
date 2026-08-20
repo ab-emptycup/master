@@ -595,16 +595,97 @@ async def test_schema_v3_adds_target_ref(tmp_path):
         assert row["target_ref"] is None
 
 
+async def _create_v2_database(store: Store) -> None:
+    """Recreate a v2-era database: base tables predating the v3 kind-rename migration."""
+    v2_tables = """
+    CREATE TABLE events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        timestamp TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f', 'now')),
+        type TEXT NOT NULL,
+        task_id TEXT,
+        worker_id TEXT,
+        project TEXT,
+        data TEXT
+    );
+    CREATE TABLE tasks (
+        id TEXT PRIMARY KEY,
+        project TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'queued',
+        kind TEXT NOT NULL DEFAULT 'feature',
+        summary TEXT NOT NULL DEFAULT '',
+        output_tokens INTEGER NOT NULL DEFAULT 0,
+        planner_session TEXT,
+        worktree_path TEXT,
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f', 'now')),
+        updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f', 'now'))
+    );
+    CREATE TABLE workers (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id),
+        status TEXT NOT NULL DEFAULT 'starting',
+        brief_summary TEXT NOT NULL DEFAULT '',
+        session_id TEXT,
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f', 'now')),
+        updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f', 'now'))
+    );
+    CREATE TABLE sessions (
+        id TEXT PRIMARY KEY,
+        role TEXT NOT NULL,
+        pid INTEGER,
+        port INTEGER,
+        status TEXT NOT NULL DEFAULT 'warming',
+        task_id TEXT,
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f', 'now')),
+        updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f', 'now'))
+    );
+    CREATE TABLE inbox (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id),
+        questions TEXT NOT NULL DEFAULT '[]',
+        answers TEXT,
+        status TEXT NOT NULL DEFAULT 'pending',
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f', 'now')),
+        updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f', 'now'))
+    );
+    CREATE TABLE experiences (
+        id TEXT PRIMARY KEY,
+        project TEXT NOT NULL,
+        role TEXT NOT NULL,
+        category TEXT NOT NULL,
+        content TEXT NOT NULL,
+        source_task_id TEXT,
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f', 'now'))
+    );
+    CREATE TABLE learnings (
+        id TEXT PRIMARY KEY,
+        project TEXT,
+        role TEXT,
+        content TEXT NOT NULL,
+        confirmed INTEGER NOT NULL DEFAULT 0,
+        source_experience_ids TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f', 'now'))
+    );
+    CREATE TABLE schema_version (
+        version INTEGER NOT NULL
+    );
+    """
+    for statement in v2_tables.strip().split(";"):
+        statement = statement.strip()
+        if statement:
+            await store.execute(statement)
+    await store.execute("INSERT INTO schema_version (version) VALUES (2)")
+
+
 @pytest.mark.asyncio
 async def test_schema_v3_migrates_investigation_to_research(tmp_path):
     store = Store(tmp_path / "test.db")
     async with store:
-        await initialize(store)
+        await _create_v2_database(store)
         await store.execute(
             "INSERT INTO tasks (id, project, summary, kind) VALUES (?, ?, ?, ?)",
             ("t1", "master", "test", "investigation"),
         )
-        # Re-run initialize to trigger migration
+        # Upgrading from v2 must run the v3 kind-rename migration along the way.
         await initialize(store)
         row = await store.fetch_one(
             "SELECT kind FROM tasks WHERE id = ?", ("t1",),

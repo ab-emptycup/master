@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from master.db.store import Store
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 _TABLES = """
 CREATE TABLE IF NOT EXISTS events (
@@ -25,6 +25,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     input_tokens INTEGER NOT NULL DEFAULT 0,
     scope TEXT NOT NULL DEFAULT '',
     planner_session TEXT,
+    planner_claim_id TEXT,
+    planner_claimed_at TEXT,
     worktree_path TEXT,
     target_ref TEXT,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f', 'now')),
@@ -116,6 +118,77 @@ CREATE TABLE IF NOT EXISTS learnings (
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f', 'now'))
 );
 
+CREATE TABLE IF NOT EXISTS page_mappings (
+    id TEXT PRIMARY KEY,
+    origin TEXT NOT NULL,
+    path_prefix TEXT NOT NULL,
+    project TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    deleted_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS task_inputs (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK(kind IN ('initial', 'feedback')),
+    source TEXT NOT NULL,
+    text TEXT NOT NULL,
+    data TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL CHECK(status IN ('pending', 'delivering', 'applied', 'failed')),
+    delivery_id TEXT NOT NULL UNIQUE,
+    delivery_attempts INTEGER NOT NULL DEFAULT 0,
+    last_attempt_at TEXT,
+    application TEXT,
+    error TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS eagle_submissions (
+    id TEXT PRIMARY KEY,
+    payload_sha256 TEXT NOT NULL,
+    project TEXT NOT NULL,
+    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    task_input_id TEXT NOT NULL UNIQUE REFERENCES task_inputs(id) ON DELETE CASCADE,
+    route TEXT NOT NULL CHECK(route IN ('new_task', 'task_feedback')),
+    mapping_id TEXT NOT NULL REFERENCES page_mappings(id),
+    source_url TEXT NOT NULL,
+    page_title TEXT NOT NULL,
+    artifact_dir TEXT NOT NULL,
+    screenshot_sha256 TEXT NOT NULL,
+    screenshot_bytes INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('accepted', 'applied', 'failed')),
+    artifact_expires_at TEXT,
+    error TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS task_actions (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    action_key TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK(kind IN ('plan_revision', 'review_invalidation', 'rework')),
+    payload TEXT NOT NULL,
+    status TEXT NOT NULL
+        CHECK(status IN ('pending', 'running', 'completed', 'failed', 'superseded')),
+    claim_token TEXT,
+    claimed_at TEXT,
+    worker_id TEXT REFERENCES workers(id) ON DELETE SET NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    error TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(task_id, action_key)
+);
+
+CREATE TABLE IF NOT EXISTS task_input_action_links (
+    task_input_id TEXT NOT NULL REFERENCES task_inputs(id) ON DELETE CASCADE,
+    task_action_id TEXT NOT NULL REFERENCES task_actions(id) ON DELETE CASCADE,
+    PRIMARY KEY(task_input_id, task_action_id)
+);
+
 CREATE TABLE IF NOT EXISTS schema_version (
     version INTEGER NOT NULL
 );
@@ -132,10 +205,36 @@ CREATE INDEX IF NOT EXISTS idx_learnings_confirmed ON learnings(confirmed);
 CREATE INDEX IF NOT EXISTS idx_brainstorm_rounds_session ON brainstorm_rounds(session_id);
 CREATE INDEX IF NOT EXISTS idx_review_cards_session ON review_cards(session_id);
 CREATE INDEX IF NOT EXISTS idx_review_cards_status ON review_cards(status);
+CREATE INDEX IF NOT EXISTS idx_page_mappings_origin ON page_mappings(origin);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_page_mappings_active_origin_prefix
+    ON page_mappings(origin, path_prefix) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_task_inputs_pending ON task_inputs(task_id, status, created_at);
+CREATE INDEX IF NOT EXISTS idx_eagle_submissions_task ON eagle_submissions(task_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_task_actions_pending ON task_actions(task_id, status, created_at);
 """
 
 
-_MIGRATIONS = {
+def _split_statements(sql: str) -> list[str]:
+    statements = []
+    for statement in sql.strip().split(";"):
+        statement = statement.strip()
+        if statement:
+            statements.append(statement)
+    return statements
+
+
+async def _add_column_if_missing(
+    store: Store, table: str, column: str, ddl: str
+) -> None:
+    rows = await store.fetch_all(f"PRAGMA table_info({table})")
+    if any(row["name"] == column for row in rows):
+        return
+    await store.execute(ddl)
+
+
+_MigrationStep = str | tuple[str, str, str]
+
+_MIGRATIONS: dict[int, list[_MigrationStep]] = {
     2: ["ALTER TABLE tasks ADD COLUMN output_tokens INTEGER NOT NULL DEFAULT 0"],
     3: [
         "CREATE TABLE IF NOT EXISTS brainstorm_sessions ("
@@ -166,38 +265,97 @@ _MIGRATIONS = {
     ],
     4: ["ALTER TABLE tasks ADD COLUMN input_tokens INTEGER NOT NULL DEFAULT 0"],
     5: ["ALTER TABLE tasks ADD COLUMN scope TEXT NOT NULL DEFAULT ''"],
+    6: [
+        "CREATE TABLE IF NOT EXISTS page_mappings ("
+        "id TEXT PRIMARY KEY, origin TEXT NOT NULL, path_prefix TEXT NOT NULL, "
+        "project TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, "
+        "deleted_at TEXT)",
+        "CREATE INDEX IF NOT EXISTS idx_page_mappings_origin ON page_mappings(origin)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_page_mappings_active_origin_prefix "
+        "ON page_mappings(origin, path_prefix) WHERE deleted_at IS NULL",
+        "CREATE TABLE IF NOT EXISTS task_inputs ("
+        "id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, "
+        "kind TEXT NOT NULL CHECK(kind IN ('initial', 'feedback')), "
+        "source TEXT NOT NULL, text TEXT NOT NULL, data TEXT NOT NULL DEFAULT '{}', "
+        "status TEXT NOT NULL CHECK(status IN ('pending', 'delivering', 'applied', 'failed')), "
+        "delivery_id TEXT NOT NULL UNIQUE, delivery_attempts INTEGER NOT NULL DEFAULT 0, "
+        "last_attempt_at TEXT, application TEXT, error TEXT, "
+        "created_at TEXT NOT NULL, updated_at TEXT NOT NULL)",
+        "CREATE INDEX IF NOT EXISTS idx_task_inputs_pending "
+        "ON task_inputs(task_id, status, created_at)",
+        "CREATE TABLE IF NOT EXISTS eagle_submissions ("
+        "id TEXT PRIMARY KEY, payload_sha256 TEXT NOT NULL, project TEXT NOT NULL, "
+        "task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, "
+        "task_input_id TEXT NOT NULL UNIQUE REFERENCES task_inputs(id) ON DELETE CASCADE, "
+        "route TEXT NOT NULL CHECK(route IN ('new_task', 'task_feedback')), "
+        "mapping_id TEXT NOT NULL REFERENCES page_mappings(id), "
+        "source_url TEXT NOT NULL, page_title TEXT NOT NULL, artifact_dir TEXT NOT NULL, "
+        "screenshot_sha256 TEXT NOT NULL, screenshot_bytes INTEGER NOT NULL, "
+        "status TEXT NOT NULL CHECK(status IN ('accepted', 'applied', 'failed')), "
+        "artifact_expires_at TEXT, error TEXT, "
+        "created_at TEXT NOT NULL, updated_at TEXT NOT NULL)",
+        "CREATE INDEX IF NOT EXISTS idx_eagle_submissions_task "
+        "ON eagle_submissions(task_id, created_at)",
+        "CREATE TABLE IF NOT EXISTS task_actions ("
+        "id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, "
+        "action_key TEXT NOT NULL, "
+        "kind TEXT NOT NULL CHECK(kind IN ('plan_revision', 'review_invalidation', 'rework')), "
+        "payload TEXT NOT NULL, "
+        "status TEXT NOT NULL CHECK(status IN "
+        "('pending', 'running', 'completed', 'failed', 'superseded')), "
+        "claim_token TEXT, claimed_at TEXT, "
+        "worker_id TEXT REFERENCES workers(id) ON DELETE SET NULL, "
+        "attempts INTEGER NOT NULL DEFAULT 0, error TEXT, "
+        "created_at TEXT NOT NULL, updated_at TEXT NOT NULL, "
+        "UNIQUE(task_id, action_key))",
+        "CREATE INDEX IF NOT EXISTS idx_task_actions_pending "
+        "ON task_actions(task_id, status, created_at)",
+        "CREATE TABLE IF NOT EXISTS task_input_action_links ("
+        "task_input_id TEXT NOT NULL REFERENCES task_inputs(id) ON DELETE CASCADE, "
+        "task_action_id TEXT NOT NULL REFERENCES task_actions(id) ON DELETE CASCADE, "
+        "PRIMARY KEY(task_input_id, task_action_id))",
+        ("tasks", "planner_claim_id", "ALTER TABLE tasks ADD COLUMN planner_claim_id TEXT"),
+        ("tasks", "planner_claimed_at", "ALTER TABLE tasks ADD COLUMN planner_claimed_at TEXT"),
+    ],
 }
 
 
+async def _run_migration_statement(store: Store, statement: _MigrationStep) -> None:
+    if isinstance(statement, tuple):
+        table, column, ddl = statement
+        await _add_column_if_missing(store, table, column, ddl)
+    else:
+        await store.execute(statement)
+
+
 async def initialize(store: Store) -> None:
-    for statement in _TABLES.strip().split(";"):
-        statement = statement.strip()
-        if statement:
+    has_version_table = await store.fetch_val(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='schema_version'"
+    )
+
+    if not has_version_table:
+        for statement in _split_statements(_TABLES):
             await store.execute(statement)
-    existing = await store.fetch_val("SELECT version FROM schema_version LIMIT 1")
-
-    # Migrations run unconditionally on every call (not just when upgrading from
-    # an older stored version) so data-fixup migrations reliably converge even
-    # if they're introduced after a DB is already stamped at SCHEMA_VERSION.
-    # Each statement must be safe to re-run: ALTER TABLE errors (column already
-    # exists) are swallowed, and data UPDATEs are naturally idempotent.
-    for version in sorted(_MIGRATIONS):
-        if version > SCHEMA_VERSION:
-            continue
-        for sql in _MIGRATIONS[version]:
-            try:
-                await store.execute(sql)
-            except Exception:
-                pass
-
-    if existing is None:
         await store.execute(
             "INSERT INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION,)
         )
-    elif int(existing) < SCHEMA_VERSION:
-        await store.execute(
-            "UPDATE schema_version SET version = ?", (SCHEMA_VERSION,)
+        return
+
+    current = await check_version(store)
+    if current > SCHEMA_VERSION:
+        raise RuntimeError(
+            f"database version {current} is newer than executable version {SCHEMA_VERSION}"
         )
+    if current == SCHEMA_VERSION:
+        return
+
+    for version in sorted(_MIGRATIONS):
+        if version <= current or version > SCHEMA_VERSION:
+            continue
+        async with store.transaction():
+            for statement in _MIGRATIONS[version]:
+                await _run_migration_statement(store, statement)
+            await store.execute("UPDATE schema_version SET version = ?", (version,))
 
 
 async def check_version(store: Store) -> int:
