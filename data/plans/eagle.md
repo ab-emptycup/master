@@ -7,7 +7,7 @@
 - Worktree: `projects/master/eagle`
 - Transport: authenticated HTTP bound to `127.0.0.1`
 - Protocol version: `1`
-- Current schema version: `3` (Eagle migration target: `4`)
+- Current schema version: `5` (Eagle migration target: `6`)
 
 ## 1. Summary
 
@@ -882,19 +882,18 @@ The adapter must not turn a post-commit event subscriber failure into an HTTP fa
 
 Eagle requires an ordered migration framework to replace the current pattern of unconditional
 `CREATE TABLE IF NOT EXISTS` plus swallowed `ALTER TABLE` attempts. The current schema is at
-version 3 (tables: `events`, `tasks`, `workers`, `sessions`, `inbox`, `brainstorm_sessions`,
-`brainstorm_rounds`, `review_cards`, `experiences`, `learnings`). Eagle's migration target is
-version 4.
+version 5 (migrations: v2 `output_tokens`, v3 brainstorm tables + inbox columns +
+`target_ref`, v4 `input_tokens`, v5 `scope`). Eagle's migration target is version 6.
 
 Requirements:
 
-1. A fresh database creates the latest schema (version 4).
-2. An existing version 3 database migrates transactionally to version 4.
+1. A fresh database creates the latest schema (version 6).
+2. An existing version 5 database migrates transactionally to version 6.
 3. Initialization is idempotent.
 4. Databases newer than the executable are rejected.
 5. The version row is updated only after a migration succeeds.
-6. Migration tests use a real version 3 fixture.
-7. The existing swallowed-error `ALTER TABLE` migrations (versions 2 and 3) are preserved
+6. Migration tests use a real version 5 fixture.
+7. The existing swallowed-error `ALTER TABLE` migrations (versions 2-5) are preserved
    as ordered entries so the runner handles all historical versions.
 
 The migration also adds nullable `planner_claim_id` and `planner_claimed_at` columns to
@@ -1592,9 +1591,9 @@ Exit criteria:
 Scope:
 
 - replace swallowed-error `ALTER TABLE` pattern with ordered schema migrations;
-- migrate version 3 to version 4 (Eagle tables and `planner_claim_id`/`planner_claimed_at`
+- migrate version 5 to version 6 (Eagle tables and `planner_claim_id`/`planner_claimed_at`
   columns on `tasks`);
-- preserve existing migrations (versions 2 and 3) as ordered runner entries;
+- preserve existing migrations (versions 2-5) as ordered runner entries;
 - make Store transactions coroutine-safe with `asyncio.Lock` and task ownership;
 - make `Store.db` private; route all SQL through owner-aware Store methods;
 - update `schema.py` and `EventBus` to use Store methods instead of raw connection;
@@ -1616,7 +1615,7 @@ Primary files:
 
 Exit criteria:
 
-- fresh and version 3 databases initialize correctly to version 4;
+- fresh and version 5 databases initialize correctly to version 6;
 - concurrent writer tests prove transaction isolation;
 - no code outside Store calls `execute`, `commit`, or `rollback` on the raw connection;
 - subscriber failure cannot alter committed operation results;
