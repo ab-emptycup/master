@@ -43,9 +43,14 @@ from master.eagle.service import EagleIngressService
 
 log = logging.getLogger(__name__)
 
-_LOOPBACK_RE = re.compile(r"^(127\.\d{1,3}\.\d{1,3}\.\d{1,3}|localhost|\[::1\])(:\d+)?$")
-_EXTENSION_ORIGIN_RE = re.compile(r"^chrome-extension://[a-z]{32}$")
+_LOOPBACK_RE = re.compile(
+    r"^(127\.\d{1,3}\.\d{1,3}\.\d{1,3}|localhost|\[::1\])(:\d+)?$"
+)
 _MUTATION_METHODS = frozenset({"POST", "PUT", "DELETE"})
+_ALLOWED_CORS_HEADERS = frozenset({
+    "authorization", "content-type", "x-master-instance-id",
+})
+_ALLOWED_CORS_HEADERS_STR = "Authorization, Content-Type, X-Master-Instance-ID"
 
 _ERROR_STATUS_MAP: dict[type[EagleError], int] = {
     InvalidCapture: 400,
@@ -72,7 +77,9 @@ def _error_response(
             "details": {},
         }
     }
-    return web.json_response(body, status=status)
+    resp = web.json_response(body, status=status)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
 
 
 def _is_health(path: str) -> bool:
@@ -89,8 +96,11 @@ async def ensure_credentials(data_dir: Path) -> tuple[str, str]:
         token = token_path.read_text().strip()
     else:
         token = os.urandom(32).hex()
-        token_path.write_text(token)
-        token_path.chmod(0o600)
+        fd = os.open(str(token_path), os.O_CREAT | os.O_WRONLY | os.O_EXCL, 0o600)
+        try:
+            os.write(fd, token.encode())
+        finally:
+            os.close(fd)
 
     instance_path = eagle_dir / "instance-id"
     if instance_path.exists():
@@ -110,12 +120,14 @@ class EagleHTTPAdapter:
         token: str,
         instance_id: str,
         master_version: str,
+        project_names: tuple[str, ...] = (),
     ) -> None:
         self._service = service
         self._config = config
         self._token = token
         self._instance_id = instance_id
         self._master_version = master_version
+        self._project_names = project_names
         self._app: web.Application | None = None
         self._runner: web.AppRunner | None = None
         self._site: web.TCPSite | None = None
@@ -131,12 +143,12 @@ class EagleHTTPAdapter:
     def _build_app(self) -> web.Application:
         app = web.Application(
             middlewares=[
+                self._cache_control_middleware,
                 self._size_limit_middleware,
                 self._host_validation_middleware,
                 self._cors_middleware,
                 self._auth_middleware,
                 self._instance_validation_middleware,
-                self._cache_control_middleware,
             ],
             client_max_size=self._config.max_request_bytes,
         )
@@ -146,11 +158,14 @@ class EagleHTTPAdapter:
         r.add_get("/eagle/v1/page-mappings", self._handle_list_mappings)
         r.add_post("/eagle/v1/page-mappings", self._handle_create_mapping)
         r.add_put("/eagle/v1/page-mappings/{id}", self._handle_update_mapping)
-        r.add_delete("/eagle/v1/page-mappings/{id}", self._handle_delete_mapping)
+        r.add_delete(
+            "/eagle/v1/page-mappings/{id}", self._handle_delete_mapping
+        )
         r.add_get("/eagle/v1/tasks", self._handle_tasks)
         r.add_post("/eagle/v1/captures", self._handle_capture)
-        r.add_get("/eagle/v1/submissions/{id}", self._handle_submission_status)
-        # Preflight for all endpoints
+        r.add_get(
+            "/eagle/v1/submissions/{id}", self._handle_submission_status
+        )
         r.add_route("OPTIONS", "/eagle/v1/{tail:.*}", self._handle_options)
         return app
 
@@ -166,7 +181,10 @@ class EagleHTTPAdapter:
             )
             await self._site.start()
             self._running = True
-            log.info("Eagle HTTP adapter listening on %s:%d", EAGLE_BIND_HOST, self._config.port)
+            log.info(
+                "Eagle HTTP adapter listening on %s:%d",
+                EAGLE_BIND_HOST, self._config.port,
+            )
         except OSError:
             await self._runner.cleanup()
             self._runner = None
@@ -188,17 +206,27 @@ class EagleHTTPAdapter:
     # -- Middleware --
 
     @middleware
+    async def _cache_control_middleware(self, request: web.Request, handler):
+        resp = await handler(request)
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @middleware
     async def _size_limit_middleware(self, request: web.Request, handler):
         cl = request.content_length
         if cl is not None and cl > self._config.max_request_bytes:
-            return _error_response(413, "request_too_large", "Request body too large")
+            return _error_response(
+                413, "request_too_large", "Request body too large"
+            )
         return await handler(request)
 
     @middleware
     async def _host_validation_middleware(self, request: web.Request, handler):
         host = request.host
         if not _LOOPBACK_RE.match(host):
-            return _error_response(403, "forbidden_host", "Non-loopback Host rejected")
+            return _error_response(
+                403, "forbidden_host", "Non-loopback Host rejected"
+            )
         return await handler(request)
 
     @middleware
@@ -207,26 +235,47 @@ class EagleHTTPAdapter:
 
         if request.method == "OPTIONS":
             if not origin or origin not in self._allowed_origins:
-                return _error_response(403, "disallowed_origin", "Origin not allowed")
-            req_method = request.headers.get("Access-Control-Request-Method", "")
+                return _error_response(
+                    403, "disallowed_origin", "Origin not allowed"
+                )
+            req_method = request.headers.get(
+                "Access-Control-Request-Method", ""
+            )
             if req_method not in {"GET", "POST", "PUT", "DELETE"}:
-                return _error_response(403, "disallowed_method", "Method not allowed")
+                return _error_response(
+                    403, "disallowed_method", "Method not allowed"
+                )
+            raw_headers = request.headers.get(
+                "Access-Control-Request-Headers", ""
+            )
+            if raw_headers:
+                requested = {h.strip().lower() for h in raw_headers.split(",")}
+                if not requested <= _ALLOWED_CORS_HEADERS:
+                    return _error_response(
+                        403, "disallowed_headers", "Requested headers not allowed"
+                    )
             resp = web.Response(status=204)
             resp.headers["Access-Control-Allow-Origin"] = origin
-            resp.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS"
+            resp.headers["Access-Control-Allow-Methods"] = (
+                "GET, POST, PUT, DELETE, OPTIONS"
+            )
             resp.headers["Access-Control-Allow-Headers"] = (
-                "Authorization, Content-Type, X-Master-Instance-ID"
+                _ALLOWED_CORS_HEADERS_STR
             )
             resp.headers["Access-Control-Max-Age"] = "3600"
             resp.headers["Vary"] = "Origin"
             return resp
 
+        # Non-OPTIONS: reject disallowed origin BEFORE running handler
+        if origin and origin not in self._allowed_origins:
+            return _error_response(
+                403, "disallowed_origin", "Origin not allowed"
+            )
+
         resp = await handler(request)
         if origin and origin in self._allowed_origins:
             resp.headers["Access-Control-Allow-Origin"] = origin
             resp.headers["Vary"] = "Origin"
-        elif origin:
-            return _error_response(403, "disallowed_origin", "Origin not allowed")
         return resp
 
     @middleware
@@ -236,49 +285,54 @@ class EagleHTTPAdapter:
 
         auth = request.headers.get("Authorization", "")
         if not auth.startswith("Bearer "):
-            return _error_response(401, "unauthorized", "Missing or invalid bearer token")
+            return _error_response(
+                401, "unauthorized", "Missing or invalid bearer token"
+            )
 
         provided = auth[7:]
         if not hmac.compare_digest(provided, self._token):
-            return _error_response(401, "unauthorized", "Missing or invalid bearer token")
+            return _error_response(
+                401, "unauthorized", "Missing or invalid bearer token"
+            )
 
         return await handler(request)
 
     @middleware
-    async def _instance_validation_middleware(self, request: web.Request, handler):
+    async def _instance_validation_middleware(
+        self, request: web.Request, handler,
+    ):
         if request.method in _MUTATION_METHODS and request.method != "OPTIONS":
             instance = request.headers.get("X-Master-Instance-ID")
             if not instance:
                 return _error_response(
-                    409, "wrong_instance", "Missing X-Master-Instance-ID header"
+                    409, "wrong_instance",
+                    "Missing X-Master-Instance-ID header",
                 )
             if not hmac.compare_digest(instance, self._instance_id):
                 return _error_response(
-                    409, "wrong_instance", "Instance ID mismatch", retryable=True
+                    409, "wrong_instance", "Instance ID mismatch",
+                    retryable=True,
                 )
         return await handler(request)
-
-    @middleware
-    async def _cache_control_middleware(self, request: web.Request, handler):
-        resp = await handler(request)
-        resp.headers["Cache-Control"] = "no-store"
-        return resp
 
     # -- Route handlers --
 
     async def _handle_health(self, _request: web.Request) -> web.Response:
         if not self._running:
             return _error_response(503, "unavailable", "Adapter not ready")
-        return web.json_response({"status": "ok", "api_version": EAGLE_API_VERSION})
+        return web.json_response(
+            {"status": "ok", "api_version": EAGLE_API_VERSION}
+        )
 
     async def _handle_options(self, _request: web.Request) -> web.Response:
-        # CORS middleware handles OPTIONS; this just provides a route target
         return web.Response(status=204)
 
     async def _handle_handshake(self, request: web.Request) -> web.Response:
         url = request.query.get("url")
         if not url:
-            return _error_response(400, "missing_url", "Query parameter 'url' is required")
+            return _error_response(
+                400, "missing_url", "Query parameter 'url' is required"
+            )
         try:
             page = await self._service.resolve_page(url)
             return web.json_response({
@@ -293,6 +347,7 @@ class EagleHTTPAdapter:
                     "task_feedback": True,
                 },
                 "page": _mapping_dict(page) if page else None,
+                "projects": list(self._project_names),
             })
         except EagleError as exc:
             return _eagle_error_response(exc)
@@ -300,7 +355,9 @@ class EagleHTTPAdapter:
     async def _handle_list_mappings(self, request: web.Request) -> web.Response:
         url = request.query.get("url")
         if not url:
-            return _error_response(400, "missing_url", "Query parameter 'url' is required")
+            return _error_response(
+                400, "missing_url", "Query parameter 'url' is required"
+            )
         try:
             mappings = await self._service.list_mappings(url)
             return web.json_response({
@@ -312,15 +369,20 @@ class EagleHTTPAdapter:
     async def _handle_create_mapping(self, request: web.Request) -> web.Response:
         try:
             body = await request.json()
-        except (json.JSONDecodeError, Exception):
+        except Exception:
             return _error_response(400, "invalid_json", "Invalid JSON body")
         url = body.get("url")
         path_prefix = body.get("path_prefix", "/")
         project = body.get("project")
         if not url or not project:
-            return _error_response(400, "missing_fields", "Fields 'url' and 'project' are required")
+            return _error_response(
+                400, "missing_fields",
+                "Fields 'url' and 'project' are required",
+            )
         try:
-            mapping = await self._service.create_mapping(url, path_prefix, project)
+            mapping = await self._service.create_mapping(
+                url, path_prefix, project
+            )
             return web.json_response(_mapping_dict(mapping), status=201)
         except EagleError as exc:
             return _eagle_error_response(exc)
@@ -329,15 +391,20 @@ class EagleHTTPAdapter:
         mapping_id = request.match_info["id"]
         try:
             body = await request.json()
-        except (json.JSONDecodeError, Exception):
+        except Exception:
             return _error_response(400, "invalid_json", "Invalid JSON body")
         url = body.get("url")
         path_prefix = body.get("path_prefix", "/")
         project = body.get("project")
         if not url or not project:
-            return _error_response(400, "missing_fields", "Fields 'url' and 'project' are required")
+            return _error_response(
+                400, "missing_fields",
+                "Fields 'url' and 'project' are required",
+            )
         try:
-            mapping = await self._service.update_mapping(mapping_id, url, path_prefix, project)
+            mapping = await self._service.update_mapping(
+                mapping_id, url, path_prefix, project
+            )
             return web.json_response(_mapping_dict(mapping))
         except EagleError as exc:
             return _eagle_error_response(exc)
@@ -353,7 +420,9 @@ class EagleHTTPAdapter:
     async def _handle_tasks(self, request: web.Request) -> web.Response:
         url = request.query.get("url")
         if not url:
-            return _error_response(400, "missing_url", "Query parameter 'url' is required")
+            return _error_response(
+                400, "missing_url", "Query parameter 'url' is required"
+            )
         try:
             tasks = await self._service.list_eligible_tasks(url)
             return web.json_response({"tasks": tasks})
@@ -378,30 +447,44 @@ class EagleHTTPAdapter:
                     raw = await part.read(decode=False)
                     if len(raw) > EAGLE_DEFAULT_MAX_METADATA_BYTES:
                         return _error_response(
-                            400, "metadata_too_large", "Metadata exceeds 256 KiB"
+                            400, "metadata_too_large",
+                            "Metadata exceeds 256 KiB",
                         )
                     metadata_json = raw
                 elif name == "screenshot":
                     part_ct = part.headers.get("Content-Type", "")
                     if part_ct and "png" not in part_ct:
                         return _error_response(
-                            415, "unsupported_media_type", "Screenshot must be PNG"
+                            415, "unsupported_media_type",
+                            "Screenshot must be PNG",
                         )
                     screenshot_data = await part.read(decode=False)
                 else:
                     await part.read(decode=False)
+        except web.HTTPRequestEntityTooLarge:
+            return _error_response(
+                413, "request_too_large", "Request body too large"
+            )
         except Exception:
-            return _error_response(400, "invalid_multipart", "Malformed multipart body")
+            return _error_response(
+                400, "invalid_multipart", "Malformed multipart body"
+            )
 
         if metadata_json is None:
-            return _error_response(400, "missing_metadata", "Missing 'metadata' part")
+            return _error_response(
+                400, "missing_metadata", "Missing 'metadata' part"
+            )
         if screenshot_data is None:
-            return _error_response(400, "missing_screenshot", "Missing 'screenshot' part")
+            return _error_response(
+                400, "missing_screenshot", "Missing 'screenshot' part"
+            )
 
         try:
             meta_dict = json.loads(metadata_json)
         except json.JSONDecodeError:
-            return _error_response(400, "invalid_json", "Metadata is not valid JSON")
+            return _error_response(
+                400, "invalid_json", "Metadata is not valid JSON"
+            )
 
         try:
             metadata = _parse_capture_metadata(meta_dict)
@@ -414,7 +497,9 @@ class EagleHTTPAdapter:
         except EagleError as exc:
             return _eagle_error_response(exc)
 
-    async def _handle_submission_status(self, request: web.Request) -> web.Response:
+    async def _handle_submission_status(
+        self, request: web.Request,
+    ) -> web.Response:
         submission_id = request.match_info["id"]
         try:
             result = await self._service.get_submission_status(submission_id)
@@ -440,7 +525,9 @@ def _mapping_dict(m) -> dict:
 
 def _eagle_error_response(exc: EagleError) -> web.Response:
     status = _ERROR_STATUS_MAP.get(type(exc), 500)
-    return _error_response(status, exc.code, exc.message, retryable=exc.retryable)
+    return _error_response(
+        status, exc.code, exc.message, retryable=exc.retryable
+    )
 
 
 def _parse_capture_metadata(d: dict) -> CaptureMetadata:

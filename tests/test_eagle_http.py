@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import io
 import json
 import struct
 from unittest.mock import AsyncMock, MagicMock
@@ -14,8 +13,10 @@ from aiohttp.test_utils import TestClient, TestServer
 from master.eagle import EAGLE_API_VERSION, EAGLE_SCHEMA_VERSION
 from master.eagle.config import EagleConfig
 from master.eagle.errors import (
+    DuplicateMapping,
     IdempotencyConflict,
     InvalidCapture,
+    MappingNotFound,
     MappingProjectMissing,
     PageUnregistered,
     TaskNotFeedbackable,
@@ -30,6 +31,7 @@ _TOKEN = "a" * 64
 _INSTANCE_ID = "test-instance-00000000-0000-0000-0000-000000000000"
 _EXTENSION_ID = "abcdefghijklmnopqrstuvwxyzabcdef"
 _MASTER_VERSION = "0.1.0-test"
+_PROJECT_NAMES = ("myproj", "other")
 
 
 def _make_png(width: int = 1, height: int = 1) -> bytes:
@@ -71,11 +73,12 @@ def _adapter(service=None, config=None) -> EagleHTTPAdapter:
         token=_TOKEN,
         instance_id=_INSTANCE_ID,
         master_version=_MASTER_VERSION,
+        project_names=_PROJECT_NAMES,
     )
 
 
 @pytest.fixture
-async def client(aiohttp_client=None):
+async def client():
     """Create a test client with a mocked service."""
     svc = _mock_service()
     adapter = _adapter(service=svc)
@@ -105,7 +108,9 @@ def _mutation_headers(**extra) -> dict:
 # -- Health --
 
 async def test_health_returns_200_unauthenticated(client):
-    resp = await client.get("/eagle/v1/health", headers={"Host": "127.0.0.1:8765"})
+    resp = await client.get(
+        "/eagle/v1/health", headers={"Host": "127.0.0.1:8765"}
+    )
     assert resp.status == 200
     body = await resp.json()
     assert body["status"] == "ok"
@@ -113,7 +118,9 @@ async def test_health_returns_200_unauthenticated(client):
 
 
 async def test_health_no_auth_required(client):
-    resp = await client.get("/eagle/v1/health", headers={"Host": "127.0.0.1:8765"})
+    resp = await client.get(
+        "/eagle/v1/health", headers={"Host": "127.0.0.1:8765"}
+    )
     assert resp.status == 200
 
 
@@ -168,6 +175,20 @@ async def test_disallowed_origin_returns_403(client):
     assert body["error"]["code"] == "disallowed_origin"
 
 
+async def test_disallowed_origin_blocks_before_handler(client):
+    """Verify disallowed origin is rejected before the handler runs."""
+    resp = await client.post(
+        "/eagle/v1/page-mappings",
+        json={"url": "https://x.com", "project": "p", "path_prefix": "/"},
+        headers={
+            **_mutation_headers(),
+            "Origin": "https://evil.com",
+        },
+    )
+    assert resp.status == 403
+    client._eagle_service.create_mapping.assert_not_called()
+
+
 # -- Preflight --
 
 async def test_preflight_without_auth_succeeds(client):
@@ -182,7 +203,9 @@ async def test_preflight_without_auth_succeeds(client):
     )
     assert resp.status == 204
     assert resp.headers["Access-Control-Allow-Origin"] == origin
-    assert "Authorization" in resp.headers.get("Access-Control-Allow-Headers", "")
+    assert "Authorization" in resp.headers.get(
+        "Access-Control-Allow-Headers", ""
+    )
 
 
 async def test_preflight_disallowed_origin_returns_403(client):
@@ -195,6 +218,38 @@ async def test_preflight_disallowed_origin_returns_403(client):
         },
     )
     assert resp.status == 403
+
+
+async def test_preflight_disallowed_headers_returns_403(client):
+    origin = f"chrome-extension://{_EXTENSION_ID}"
+    resp = await client.options(
+        "/eagle/v1/handshake",
+        headers={
+            "Host": "127.0.0.1:8765",
+            "Origin": origin,
+            "Access-Control-Request-Method": "GET",
+            "Access-Control-Request-Headers": "Authorization, X-Evil-Header",
+        },
+    )
+    assert resp.status == 403
+    body = await resp.json()
+    assert body["error"]["code"] == "disallowed_headers"
+
+
+async def test_preflight_allowed_headers_succeeds(client):
+    origin = f"chrome-extension://{_EXTENSION_ID}"
+    resp = await client.options(
+        "/eagle/v1/handshake",
+        headers={
+            "Host": "127.0.0.1:8765",
+            "Origin": origin,
+            "Access-Control-Request-Method": "GET",
+            "Access-Control-Request-Headers": (
+                "Authorization, Content-Type, X-Master-Instance-ID"
+            ),
+        },
+    )
+    assert resp.status == 204
 
 
 # -- Host validation --
@@ -222,7 +277,11 @@ async def test_localhost_host_accepted(client):
 async def test_missing_instance_id_on_post_returns_409(client):
     resp = await client.post(
         "/eagle/v1/page-mappings",
-        json={"url": "https://example.com", "project": "myproj", "path_prefix": "/"},
+        json={
+            "url": "https://example.com",
+            "project": "myproj",
+            "path_prefix": "/",
+        },
         headers=_auth_headers(),
     )
     assert resp.status == 409
@@ -233,7 +292,11 @@ async def test_missing_instance_id_on_post_returns_409(client):
 async def test_wrong_instance_id_returns_409(client):
     resp = await client.post(
         "/eagle/v1/page-mappings",
-        json={"url": "https://example.com", "project": "myproj", "path_prefix": "/"},
+        json={
+            "url": "https://example.com",
+            "project": "myproj",
+            "path_prefix": "/",
+        },
         headers=_auth_headers(**{"X-Master-Instance-ID": "wrong-id"}),
     )
     assert resp.status == 409
@@ -261,6 +324,7 @@ async def test_handshake_returns_full_response(client):
     assert body["instance_id"] == _INSTANCE_ID
     assert body["capabilities"]["screenshots"] is True
     assert body["page"]["id"] == "map-test"
+    assert body["projects"] == list(_PROJECT_NAMES)
 
 
 async def test_handshake_missing_url_returns_400(client):
@@ -298,7 +362,11 @@ async def test_create_mapping(client):
 
     resp = await client.post(
         "/eagle/v1/page-mappings",
-        json={"url": "https://example.com", "path_prefix": "/", "project": "myproj"},
+        json={
+            "url": "https://example.com",
+            "path_prefix": "/",
+            "project": "myproj",
+        },
         headers=_mutation_headers(),
     )
     assert resp.status == 201
@@ -316,7 +384,11 @@ async def test_update_mapping(client):
 
     resp = await client.put(
         "/eagle/v1/page-mappings/map-old",
-        json={"url": "https://example.com", "path_prefix": "/new", "project": "myproj"},
+        json={
+            "url": "https://example.com",
+            "path_prefix": "/new",
+            "project": "myproj",
+        },
         headers=_mutation_headers(),
     )
     assert resp.status == 200
@@ -338,7 +410,10 @@ async def test_delete_mapping(client):
 
 async def test_list_tasks(client):
     client._eagle_service.list_eligible_tasks.return_value = [
-        {"id": "task-1", "summary": "Fix bug", "status": "running", "updated_at": "2025-01-01T00:00:00Z"},
+        {
+            "id": "task-1", "summary": "Fix bug",
+            "status": "running", "updated_at": "2025-01-01T00:00:00Z",
+        },
     ]
     resp = await client.get(
         "/eagle/v1/tasks?url=https://example.com",
@@ -396,8 +471,14 @@ async def test_capture_multipart_creates_submission(client):
     }
 
     data = FormData()
-    data.add_field("metadata", json.dumps(_capture_metadata_dict()), content_type="application/json")
-    data.add_field("screenshot", _make_png(800, 600), content_type="image/png", filename="screenshot.png")
+    data.add_field(
+        "metadata", json.dumps(_capture_metadata_dict()),
+        content_type="application/json",
+    )
+    data.add_field(
+        "screenshot", _make_png(800, 600),
+        content_type="image/png", filename="screenshot.png",
+    )
 
     resp = await client.post(
         "/eagle/v1/captures",
@@ -412,7 +493,10 @@ async def test_capture_multipart_creates_submission(client):
 
 async def test_capture_missing_metadata_returns_400(client):
     data = FormData()
-    data.add_field("screenshot", _make_png(), content_type="image/png", filename="s.png")
+    data.add_field(
+        "screenshot", _make_png(),
+        content_type="image/png", filename="s.png",
+    )
 
     resp = await client.post(
         "/eagle/v1/captures",
@@ -424,7 +508,10 @@ async def test_capture_missing_metadata_returns_400(client):
 
 async def test_capture_missing_screenshot_returns_400(client):
     data = FormData()
-    data.add_field("metadata", json.dumps(_capture_metadata_dict()), content_type="application/json")
+    data.add_field(
+        "metadata", json.dumps(_capture_metadata_dict()),
+        content_type="application/json",
+    )
 
     resp = await client.post(
         "/eagle/v1/captures",
@@ -447,14 +534,18 @@ async def test_submission_status_found(client):
         "route": "new_task",
         "created_at": "2025-01-01T00:00:00Z",
     }
-    resp = await client.get("/eagle/v1/submissions/sub-1", headers=_auth_headers())
+    resp = await client.get(
+        "/eagle/v1/submissions/sub-1", headers=_auth_headers()
+    )
     assert resp.status == 200
     body = await resp.json()
     assert body["submission_id"] == "sub-1"
 
 
 async def test_submission_not_found_returns_404(client):
-    resp = await client.get("/eagle/v1/submissions/missing", headers=_auth_headers())
+    resp = await client.get(
+        "/eagle/v1/submissions/missing", headers=_auth_headers()
+    )
     assert resp.status == 404
 
 
@@ -469,6 +560,8 @@ _ERROR_CASES = [
     (IdempotencyConflict("dup"), 409),
     (WrongInstance("mismatch"), 409),
     (TaskProjectMismatch("wrong"), 422),
+    (MappingNotFound("missing"), 404),
+    (DuplicateMapping("dup"), 409),
 ]
 
 
@@ -519,7 +612,9 @@ async def test_oversized_content_length_returns_413():
 # -- Cache-Control --
 
 async def test_cache_control_no_store(client):
-    resp = await client.get("/eagle/v1/health", headers={"Host": "127.0.0.1:8765"})
+    resp = await client.get(
+        "/eagle/v1/health", headers={"Host": "127.0.0.1:8765"}
+    )
     assert resp.headers.get("Cache-Control") == "no-store"
 
 
@@ -528,4 +623,31 @@ async def test_cache_control_on_authenticated_response(client):
         "/eagle/v1/handshake?url=https://example.com",
         headers=_auth_headers(),
     )
+    assert resp.headers.get("Cache-Control") == "no-store"
+
+
+async def test_cache_control_on_401_rejection(client):
+    resp = await client.get(
+        "/eagle/v1/handshake?url=https://example.com",
+        headers={"Host": "127.0.0.1:8765"},
+    )
+    assert resp.status == 401
+    assert resp.headers.get("Cache-Control") == "no-store"
+
+
+async def test_cache_control_on_403_host_rejection(client):
+    resp = await client.get(
+        "/eagle/v1/health",
+        headers={"Host": "evil.example.com"},
+    )
+    assert resp.status == 403
+    assert resp.headers.get("Cache-Control") == "no-store"
+
+
+async def test_cache_control_on_cors_rejection(client):
+    resp = await client.get(
+        "/eagle/v1/handshake?url=https://example.com",
+        headers=_auth_headers(Origin="https://evil.com"),
+    )
+    assert resp.status == 403
     assert resp.headers.get("Cache-Control") == "no-store"

@@ -30,14 +30,18 @@ _TOKEN = "b" * 64
 _INSTANCE_ID = "lifecycle-test-instance"
 
 
-def _adapter(port: int = 0) -> EagleHTTPAdapter:
+def _adapter(port: int = 0, service=None) -> EagleHTTPAdapter:
     return EagleHTTPAdapter(
-        service=_mock_service(),
+        service=service or _mock_service(),
         config=EagleConfig(enabled=True, port=port),
         token=_TOKEN,
         instance_id=_INSTANCE_ID,
         master_version="0.1.0-test",
     )
+
+
+def _get_bound_port(adapter: EagleHTTPAdapter) -> int:
+    return adapter._site._server.sockets[0].getsockname()[1]
 
 
 # -- Start/stop --
@@ -71,8 +75,7 @@ async def test_double_stop_is_safe():
 async def test_port_occupied_raises_os_error():
     first = _adapter(port=0)
     await first.start()
-    # Get the port the first adapter bound to
-    port = first._site._server.sockets[0].getsockname()[1]
+    port = _get_bound_port(first)
     try:
         second = _adapter(port=port)
         with pytest.raises(OSError):
@@ -80,6 +83,44 @@ async def test_port_occupied_raises_os_error():
         assert second.running is False
     finally:
         await first.stop()
+
+
+# -- Stop during request --
+
+async def test_stop_during_request_completes_or_503():
+    """Active request either completes or gets 503 when adapter stops."""
+    gate = asyncio.Event()
+    svc = _mock_service()
+
+    async def slow_resolve(url):
+        await gate.wait()
+        return None
+
+    svc.resolve_page = AsyncMock(side_effect=slow_resolve)
+    adapter = _adapter(port=0, service=svc)
+    await adapter.start()
+    port = _get_bound_port(adapter)
+
+    async with ClientSession() as session:
+        url = f"http://127.0.0.1:{port}/eagle/v1/handshake?url=https://x.com"
+        headers = {
+            "Authorization": f"Bearer {_TOKEN}",
+            "Host": f"127.0.0.1:{port}",
+        }
+
+        req_task = asyncio.create_task(session.get(url, headers=headers))
+        await asyncio.sleep(0.05)
+
+        stop_task = asyncio.create_task(adapter.stop())
+        gate.set()
+
+        resp = await req_task
+        assert resp.status in (200, 503)
+        resp.close()
+
+        await stop_task
+
+    assert adapter.running is False
 
 
 # -- ensure_credentials --
@@ -93,7 +134,6 @@ async def test_ensure_credentials_creates_files(tmp_path: Path):
     assert (eagle_dir / "adapter-token").exists()
     assert (eagle_dir / "instance-id").exists()
 
-    # Permissions on token file
     token_stat = (eagle_dir / "adapter-token").stat()
     assert oct(token_stat.st_mode & 0o777) == "0o600"
 
