@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from master.core.entities import Task
-from master.core.enums import TaskKind, TaskStatus
+from master.core.enums import TaskStatus
 from master.db.schema import initialize
 from master.db.store import Store
 from master.events.bus import EventBus

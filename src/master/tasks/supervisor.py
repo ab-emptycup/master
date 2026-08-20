@@ -11,7 +11,7 @@ from typing import Any, Protocol
 from uuid import uuid4
 
 from master.core.entities import Task
-from master.core.enums import TaskKind, TaskStatus
+from master.core.enums import TaskStatus
 from master.db.store import Store
 from master.events.bus import EventBus
 from master.events.types import EventRecord, EventType
@@ -102,7 +102,7 @@ class TaskSupervisor:
         )
 
         row = await self._store.fetch_one(
-            "SELECT id, project, status, kind, summary, target_ref, "
+            "SELECT id, project, status, summary, target_ref, "
             "planner_claim_id FROM tasks "
             "WHERE id = ? AND planner_claim_id = ?",
             (task_id, claim_id),
@@ -114,7 +114,6 @@ class TaskSupervisor:
             id=row["id"],
             project=row["project"],
             status=TaskStatus(row["status"]),
-            kind=TaskKind(row["kind"]),
             summary=row["summary"],
             target_ref=row.get("target_ref"),
         )

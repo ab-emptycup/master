@@ -13,7 +13,7 @@ import aiosqlite
 
 from master.config import ProjectConfig
 from master.core.entities import make_task_id
-from master.core.enums import TaskKind, TaskStatus
+from master.core.enums import TaskStatus
 from master.db.store import Store
 from master.eagle.config import EAGLE_DEFAULT_MAX_SCREENSHOT_BYTES
 from master.eagle.errors import (
@@ -380,12 +380,11 @@ class EagleIngressService:
         async with self._store.transaction():
             await self._store.execute(
                 "INSERT INTO tasks "
-                "(id, project, status, kind, summary, "
+                "(id, project, status, summary, "
                 "created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                " VALUES (?, ?, ?, ?, ?, ?)",
                 (task_id, mapping.project,
                  TaskStatus.QUEUED.value,
-                 TaskKind.FEATURE.value,
                  metadata.feedback_text or metadata.page_title,
                  now, now),
             )
