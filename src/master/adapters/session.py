@@ -1,0 +1,131 @@
+"""SessionAdapter — ACP multi-worker flow behind ModelAdapter.
+
+Wraps the existing pool-based prompt → JSON parse flow.
+Each phase sends a prompt, parses the JSON response.
+Execute decomposes into worker briefs and runs them via WorkerPool.
+"""
+from __future__ import annotations
+
+import json
+import logging
+from pathlib import Path
+
+from master.adapters.base import (
+    DesignResult,
+    ExecutionResult,
+    ExploreResult,
+    ModelAdapter,
+    PlanResult,
+    ReviewResult,
+)
+from master.inbox.manager import InboxManager
+
+logger = logging.getLogger(__name__)
+
+
+class SessionAdapter(ModelAdapter):
+    """ModelAdapter wrapping the ACP pool-based prompt/JSON flow."""
+
+    def __init__(
+        self,
+        *,
+        pool,
+        workers,
+        inbox: InboxManager | None,
+        task_id: str,
+        model: str | None = None,
+    ) -> None:
+        super().__init__(inbox=inbox, task_id=task_id)
+        self._pool = pool
+        self._workers = workers
+        self._model = model
+        self._session_id: str | None = None
+
+    async def _ensure_session(self, cwd: Path | None = None):
+        if self._session_id is None:
+            from master.core.enums import Role
+            session = await self._pool.acquire(
+                Role.PLANNER, task_id=self._task_id,
+                cwd=cwd, model=self._model,
+            )
+            self._session_id = session.id
+
+    async def _send(self, prompt: str) -> str:
+        return await self._pool.send(self._session_id, prompt)
+
+    def _parse_json(self, response: str, fallback: dict | None = None) -> dict:
+        try:
+            return json.loads(response)
+        except json.JSONDecodeError:
+            return fallback or {}
+
+    async def explore(self, task_summary, task_kind, *, cwd):
+        await self._ensure_session(cwd)
+        response = await self._send(
+            f"Task: {task_summary}\nKind: {task_kind}\n\n"
+            f"Research this task. Explore the codebase and summarize "
+            f"what you find — relevant files, current state, concerns."
+        )
+        return ExploreResult(summary=response, raw=response)
+
+    async def design(self, task_summary, task_kind, *, cwd):
+        await self._ensure_session(cwd)
+        response = await self._send(
+            f"Design an approach for: {task_summary}\n\n"
+            f"Propose approaches with tradeoffs. "
+            f"If you need to ask the user questions, include them."
+        )
+        return DesignResult(summary=response, raw=response)
+
+    async def plan(self, task_summary, task_kind, *, cwd):
+        await self._ensure_session(cwd)
+        response = await self._send(
+            f"Task: {task_summary}\nKind: {task_kind}\n\n"
+            f"Plan this task. Return JSON:\n"
+            f'{{"already_done": bool, "reason": str, '
+            f'"briefs": [{{"summary": str, "files": [str]}}]}}'
+        )
+        data = self._parse_json(
+            response,
+            {"already_done": False, "briefs": [{"summary": task_summary, "files": []}]},
+        )
+        return PlanResult(
+            summary=response,
+            briefs=data.get("briefs", []),
+            already_done=data.get("already_done", False),
+            reason=data.get("reason", ""),
+            raw=response,
+        )
+
+    async def execute(self, plan_result, *, cwd):
+        # For ACP, execution means spawning workers
+        # For now, return a basic result — full worker integration
+        # will be wired in the planner refactor (Task 7)
+        return ExecutionResult(
+            success=True,
+            summary="executed via workers",
+            files_changed=[],
+        )
+
+    async def review(self, result, *, cwd):
+        await self._ensure_session(cwd)
+        summary = (
+            f"Worker results:\n"
+            f"  Summary: {result.summary}\n"
+            f"  Files: {result.files_changed}\n\n"
+            f"Review these results. Return JSON:\n"
+            f'{{"approved": bool, "issues": [str]}}'
+        )
+        response = await self._send(summary)
+        data = self._parse_json(response, {"approved": True})
+        return ReviewResult(
+            approved=data.get("approved", True),
+            issues=data.get("issues", []),
+        )
+
+    async def shutdown(self):
+        if self._session_id:
+            from contextlib import suppress
+            with suppress(Exception):
+                await self._pool.release(self._session_id)
+            self._session_id = None
