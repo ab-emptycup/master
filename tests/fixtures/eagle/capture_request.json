@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "request_id": "0d4357ca-465f-43a3-8988-4a0f65e4c49b",
+  "mapping_id": "map-b3f13d44",
+  "url": "https://example.test/app/settings?tab=account",
+  "page_title": "Settings",
+  "captured_at": "2026-08-17T12:00:00Z",
+  "feedback": {
+    "source": "voice",
+    "text": "Move this action into the header"
+  },
+  "task_id": null,
+  "viewport": {
+    "css_width": 1440,
+    "css_height": 900,
+    "device_pixel_ratio": 2,
+    "browser_zoom": 1,
+    "scroll_x": 0,
+    "scroll_y": 400
+  },
+  "target": {
+    "tag": "button",
+    "role": "button",
+    "accessible_name": "Save",
+    "text": "Save",
+    "selector_chain": ["main > form > button.primary"],
+    "rect": {"x": 1100, "y": 780, "width": 120, "height": 40},
+    "pointer": {"x": 1160, "y": 800}
+  },
+  "annotations": []
+}

@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "submission_id": "0d4357ca-465f-43a3-8988-4a0f65e4c49b",
+  "status": "applied",
+  "route": "new_task",
+  "task": {
+    "id": "move-this-action-a1b2c3",
+    "status": "running",
+    "summary": "Move this action into the header"
+  },
+  "input_status": "applied",
+  "artifact_status": "retained",
+  "error": null
+}

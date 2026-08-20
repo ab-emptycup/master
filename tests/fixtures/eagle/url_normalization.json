@@ -1,0 +1,168 @@
+[
+  {
+    "note": "basic http, default port omitted",
+    "input": "http://example.com/",
+    "expected_origin": "http://example.com",
+    "expected_path_prefix": "/"
+  },
+  {
+    "note": "basic https, default port omitted",
+    "input": "https://example.com/path",
+    "expected_origin": "https://example.com",
+    "expected_path_prefix": "/path"
+  },
+  {
+    "note": "http with non-default port retained",
+    "input": "http://example.com:8080/path",
+    "expected_origin": "http://example.com:8080",
+    "expected_path_prefix": "/path"
+  },
+  {
+    "note": "https with non-default port retained",
+    "input": "https://example.com:8443/path",
+    "expected_origin": "https://example.com:8443",
+    "expected_path_prefix": "/path"
+  },
+  {
+    "note": "explicit default https port 443 is removed",
+    "input": "https://example.com:443/path",
+    "expected_origin": "https://example.com",
+    "expected_path_prefix": "/path"
+  },
+  {
+    "note": "explicit default http port 80 is removed",
+    "input": "http://example.com:80/path",
+    "expected_origin": "http://example.com",
+    "expected_path_prefix": "/path"
+  },
+  {
+    "note": "empty path normalizes to /",
+    "input": "https://example.com",
+    "expected_origin": "https://example.com",
+    "expected_path_prefix": "/"
+  },
+  {
+    "note": "trailing slash removed on non-root path",
+    "input": "https://example.com/app/",
+    "expected_origin": "https://example.com",
+    "expected_path_prefix": "/app"
+  },
+  {
+    "note": "root path trailing slash preserved as /",
+    "input": "https://example.com/",
+    "expected_origin": "https://example.com",
+    "expected_path_prefix": "/"
+  },
+  {
+    "note": "dot segment resolution",
+    "input": "https://example.com/a/./b/../c",
+    "expected_origin": "https://example.com",
+    "expected_path_prefix": "/a/c"
+  },
+  {
+    "note": "IDNA host normalization to punycode",
+    "input": "https://münchen.example/",
+    "expected_origin": "https://xn--mnchen-3ya.example",
+    "expected_path_prefix": "/"
+  },
+  {
+    "note": "IPv6 host normalization, brackets and compression",
+    "input": "http://[2001:0db8:0000:0000:0000:0000:0000:0001]/path",
+    "expected_origin": "http://[2001:db8::1]",
+    "expected_path_prefix": "/path"
+  },
+  {
+    "note": "IPv6 host with non-default port retained",
+    "input": "http://[2001:db8::1]:8080/path",
+    "expected_origin": "http://[2001:db8::1]:8080",
+    "expected_path_prefix": "/path"
+  },
+  {
+    "note": "IPv6 zone ID rejected",
+    "input": "http://[fe80::1%25eth0]/",
+    "error": "invalid_host"
+  },
+  {
+    "note": "percent-encoded unreserved characters are decoded to literal form",
+    "input": "https://example.com/%41%42%43",
+    "expected_origin": "https://example.com",
+    "expected_path_prefix": "/ABC"
+  },
+  {
+    "note": "percent-encoded reserved characters are preserved, hex uppercased",
+    "input": "https://example.com/key%3dvalue",
+    "expected_origin": "https://example.com",
+    "expected_path_prefix": "/key%3Dvalue"
+  },
+  {
+    "note": "encoded unreserved %2e normalizes before dot-segment removal",
+    "input": "https://example.com/a/%2e%2e/b",
+    "expected_origin": "https://example.com",
+    "expected_path_prefix": "/b"
+  },
+  {
+    "note": "encoded forward slash %2F rejected",
+    "input": "https://example.com/a%2Fb",
+    "error": "encoded_separator"
+  },
+  {
+    "note": "encoded forward slash %2f rejected case-insensitively",
+    "input": "https://example.com/a%2fb",
+    "error": "encoded_separator"
+  },
+  {
+    "note": "encoded backslash %5C rejected",
+    "input": "https://example.com/a%5Cb",
+    "error": "encoded_separator"
+  },
+  {
+    "note": "URL credentials rejected",
+    "input": "https://user:pass@example.com/",
+    "error": "url_credentials"
+  },
+  {
+    "note": "literal backslash rejected",
+    "input": "https://example.com/a\\b",
+    "error": "backslash_in_url"
+  },
+  {
+    "note": "non-http scheme rejected (ftp)",
+    "input": "ftp://example.com/",
+    "error": "unsupported_scheme"
+  },
+  {
+    "note": "non-http scheme rejected (chrome)",
+    "input": "chrome://settings/",
+    "error": "unsupported_scheme"
+  },
+  {
+    "note": "segment boundary vector: /app/settings normalizes distinctly from /application",
+    "input": "https://example.com/app/settings",
+    "expected_origin": "https://example.com",
+    "expected_path_prefix": "/app/settings"
+  },
+  {
+    "note": "segment boundary vector: /application is not a child of /app",
+    "input": "https://example.com/application",
+    "expected_origin": "https://example.com",
+    "expected_path_prefix": "/application"
+  },
+  {
+    "note": "query and fragment stripped for matching purposes",
+    "input": "https://example.com/app?tab=1#section",
+    "expected_origin": "https://example.com",
+    "expected_path_prefix": "/app"
+  },
+  {
+    "note": "trailing dot on host removed",
+    "input": "https://example.com./path",
+    "expected_origin": "https://example.com",
+    "expected_path_prefix": "/path"
+  },
+  {
+    "note": "host lowercased, path preserves case",
+    "input": "https://EXAMPLE.com/Path",
+    "expected_origin": "https://example.com",
+    "expected_path_prefix": "/Path"
+  }
+]

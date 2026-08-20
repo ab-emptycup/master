@@ -68,6 +68,10 @@ class EventType(StrEnum):
     HYGIENE_COMPLETED_PRUNED = "hygiene_completed_pruned"
     HYGIENE_UNCOMMITTED_RESCUED = "hygiene_uncommitted_rescued"
     HYGIENE_AUTO_ACTION = "hygiene_auto_action"
+    # Eagle
+    EAGLE_CAPTURE_ACCEPTED = "eagle_capture_accepted"
+    TASK_FEEDBACK_RECEIVED = "task_feedback_received"
+    TASK_FEEDBACK_APPLIED = "task_feedback_applied"
     # Brainstorm
 
 

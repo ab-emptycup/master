@@ -1,0 +1,6 @@
+{
+  "schema_version": 1,
+  "url": "http://localhost:3000/admin/settings",
+  "path_prefix": "/admin",
+  "project": "master"
+}

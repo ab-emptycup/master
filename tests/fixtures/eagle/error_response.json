@@ -1,0 +1,8 @@
+{
+  "error": {
+    "code": "page_unregistered",
+    "message": "This page is not bound to a Master project.",
+    "retryable": false,
+    "details": {}
+  }
+}

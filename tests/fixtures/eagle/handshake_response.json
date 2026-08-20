@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "api_version": 1,
+  "master_version": "0.1.0",
+  "instance_id": "9ce09aa6-6d12-48a8-a45c-ab9e644dd169",
+  "capabilities": {
+    "screenshots": true,
+    "annotations": ["rectangle", "arrow", "freehand"],
+    "speech_transcript": true,
+    "task_feedback": true
+  },
+  "page": {
+    "status": "matched",
+    "mapping_id": "map-b3f13d44",
+    "project": "podium",
+    "origin": "https://example.test",
+    "path_prefix": "/app"
+  },
+  "projects": [
+    {"name": "podium", "aliases": ["podium-repo"]}
+  ]
+}

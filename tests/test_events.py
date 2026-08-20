@@ -104,6 +104,7 @@ async def test_event_type_enum_has_all_spec_types() -> None:
         "hygiene_branch_cleaned", "hygiene_worktree_cleaned",
         "hygiene_events_pruned", "hygiene_completed_pruned",
         "hygiene_uncommitted_rescued", "hygiene_auto_action",
+        "eagle_capture_accepted", "task_feedback_received", "task_feedback_applied",
     }
     actual = {e.value for e in EventType}
     assert actual == expected
