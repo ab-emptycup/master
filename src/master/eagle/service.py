@@ -431,7 +431,13 @@ class EagleIngressService:
                     "submission_id": submission_id,
                 },
             )
-            events = [ev1, ev2]
+            ev3 = await self._bus.record(
+                EventType.TASK_QUEUED,
+                task_id=task_id,
+                project=mapping.project,
+                data={"source": "eagle"},
+            )
+            events = [ev1, ev2, ev3]
 
         return {
             "submission_id": submission_id,
