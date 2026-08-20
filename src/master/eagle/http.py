@@ -20,9 +20,11 @@ from master.eagle.config import (
     EagleConfig,
 )
 from master.eagle.errors import (
+    DuplicateMapping,
     EagleError,
     IdempotencyConflict,
     InvalidCapture,
+    MappingNotFound,
     MappingProjectMissing,
     PageUnregistered,
     TaskNotFeedbackable,
@@ -54,6 +56,8 @@ _ERROR_STATUS_MAP: dict[type[EagleError], int] = {
     IdempotencyConflict: 409,
     WrongInstance: 409,
     TaskProjectMismatch: 422,
+    MappingNotFound: 404,
+    DuplicateMapping: 409,
 }
 
 
