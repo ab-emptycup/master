@@ -22,18 +22,6 @@ def create_backend(
         from master.sessions.client import OpenCodeClient
         return ACPBackend(OpenCodeClient(opencode_command))
 
-    if name == "claude":
-        from master.sessions.claude_agent import ClaudeAgentBackend
-        return ClaudeAgentBackend()
-
-    if name == "openai-agents":
-        from master.sessions.openai_agents import OpenAIAgentsBackend
-        return OpenAIAgentsBackend()
-
-    if name == "anthropic-api":
-        from master.sessions.anthropic_api import AnthropicAPIBackend
-        return AnthropicAPIBackend()
-
     raise ValueError(f"unknown backend: {name!r}")
 
 
