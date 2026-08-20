@@ -6,6 +6,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from master.eagle.config import (
+    EAGLE_DEFAULT_ARTIFACT_RETENTION_DAYS,
+    EAGLE_DEFAULT_MAX_REQUEST_BYTES,
+    EAGLE_DEFAULT_PORT,
+    EagleConfig,
+)
+
 MIN_OPENCODE_VERSION = (1, 18, 16)
 MASTER_COMPACTION_CONFIG: dict[str, object] = {
     "auto": True,
@@ -111,6 +118,7 @@ class MasterConfig:
     models: ModelConfig = field(default_factory=ModelConfig)
     layout: LayoutConfig = field(default_factory=LayoutConfig)
     backends: BackendConfig = field(default_factory=BackendConfig)
+    eagle: EagleConfig = field(default_factory=EagleConfig)
     batch_window: float = 0.25
     backlog_poll_interval: float = 2.0
     idle_timeout: float = 900.0
@@ -193,6 +201,22 @@ class MasterConfig:
             worker=backend_row.get("worker", "acp"),
             researcher=backend_row.get("researcher", "acp"),
         )
+        eagle_row = raw.get("eagle", {})
+        eagle = EagleConfig(
+            enabled=bool(eagle_row.get("enabled", False)),
+            port=int(eagle_row.get("port", EAGLE_DEFAULT_PORT)),
+            allowed_extension_ids=tuple(
+                str(eid) for eid in eagle_row.get("allowed_extension_ids", ())
+            ),
+            max_request_bytes=int(
+                eagle_row.get("max_request_bytes", EAGLE_DEFAULT_MAX_REQUEST_BYTES)
+            ),
+            artifact_retention_days=int(
+                eagle_row.get(
+                    "artifact_retention_days", EAGLE_DEFAULT_ARTIFACT_RETENTION_DAYS
+                )
+            ),
+        )
         data_dir = (base / str(settings.get("data_dir", "data"))).resolve()
         max_total_workers = max(1, int(settings.get("max_total_workers", 12)))
         if max_total_workers > 12:
@@ -205,6 +229,7 @@ class MasterConfig:
             models=models,
             layout=layout,
             backends=backends,
+            eagle=eagle,
             batch_window=max(0.0, float(settings.get("batch_window", 0.25))),
             backlog_poll_interval=max(0.1, float(settings.get("backlog_poll_interval", 2.0))),
             idle_timeout=max(1.0, float(settings.get("idle_timeout", 900.0))),
