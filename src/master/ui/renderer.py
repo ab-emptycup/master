@@ -37,11 +37,6 @@ _HIDDEN = frozenset({
     EventType.LEARNING_EXTRACTED,
     EventType.EXPERIENCE_RECORDED,
     EventType.INPUT_ROUTED,
-    EventType.BRAINSTORM_RESEARCH_COMPLETE,
-    EventType.BRAINSTORM_ROUND_PRESENTED,
-    EventType.BRAINSTORM_ROUND_ANSWERED,
-    EventType.BRAINSTORM_DESIGN_REVISED,
-    EventType.BRAINSTORM_SPEC_WRITTEN,
     EventType.QUESTIONS_QUEUED,
     EventType.HYGIENE_SESSION_REAPED,
     EventType.HYGIENE_TASK_DIAGNOSED,
@@ -63,12 +58,6 @@ _HIDDEN = frozenset({
     EventType.REBASE_CONFLICT,
     EventType.LEARNING_CONFIRMED,
     EventType.LEARNING_REJECTED,
-    EventType.BRAINSTORM_STARTED,
-    EventType.BRAINSTORM_RESEARCH_STARTED,
-    EventType.BRAINSTORM_DESIGN_PRESENTED,
-    EventType.BRAINSTORM_DESIGN_APPROVED,
-    EventType.BRAINSTORM_SPEC_APPROVED,
-    EventType.BRAINSTORM_CANCELLED,
     EventType.REVIEW_FAILED,
     EventType.REWORK_REQUESTED,
 })
@@ -281,62 +270,19 @@ def _hygiene_auto_action(e: EventRecord) -> tuple[str, str, str]:
     return "▸", "hygiene", f"auto-{action} {task} ({cause}, policy)"
 
 
-def _brainstorm_started(e: EventRecord) -> tuple[str, str, str]:
-    topic = e.data.get("topic", "?")
-    return "●", "", f"brainstorming: {topic}"
-
 
 def _brainstorm_research_started(e: EventRecord) -> tuple[str, str, str]:
     return "▸", "", "researching..."
 
 
-def _brainstorm_research_complete(e: EventRecord) -> tuple[str, str, str]:
-    round_num = e.data.get("round", "?")
-    return "▸", "", f"research complete (round {round_num})"
 
 
-def _brainstorm_round_presented(e: EventRecord) -> tuple[str, str, str]:
-    round_num = e.data.get("round", "?")
-    return "▸", "", f"questions ready (round {round_num})"
 
 
-def _brainstorm_round_answered(e: EventRecord) -> tuple[str, str, str]:
-    round_num = e.data.get("round", "?")
-    return "▸", "", f"answers received (round {round_num})"
 
 
-def _brainstorm_design_presented(e: EventRecord) -> tuple[str, str, str]:
-    section = e.data.get("section", "?")
-    return "▸", "", f"design section: {section}"
 
 
-def _brainstorm_design_approved(e: EventRecord) -> tuple[str, str, str]:
-    section = e.data.get("section", "?")
-    return "✓", "", f"section approved: {section}"
-
-
-def _brainstorm_design_revised(e: EventRecord) -> tuple[str, str, str]:
-    section = e.data.get("section", "?")
-    return "↻", "", f"section revised: {section}"
-
-
-def _brainstorm_spec_written(e: EventRecord) -> tuple[str, str, str]:
-    return "▸", "", "spec drafted"
-
-
-def _brainstorm_spec_approved(e: EventRecord) -> tuple[str, str, str]:
-    spec_path = e.data.get("spec_path", "?")
-    return "✓", "", f"spec approved: {spec_path}"
-
-
-def _brainstorm_completed(e: EventRecord) -> tuple[str, str, str]:
-    topic = e.data.get("topic", "?")
-    return "●", "", f"brainstorm complete: {topic}"
-
-
-def _brainstorm_cancelled(e: EventRecord) -> tuple[str, str, str]:
-    topic = e.data.get("topic", "?")
-    return "●", "", f"brainstorm cancelled: {topic}"
 
 
 _HANDLERS: dict[EventType, callable] = {
@@ -373,19 +319,6 @@ _HANDLERS: dict[EventType, callable] = {
     EventType.HYGIENE_COMPLETED_PRUNED: _hygiene_completed_pruned,
     EventType.HYGIENE_UNCOMMITTED_RESCUED: _hygiene_uncommitted_rescued,
     EventType.HYGIENE_AUTO_ACTION: _hygiene_auto_action,
-    # Brainstorm
-    EventType.BRAINSTORM_STARTED: _brainstorm_started,
-    EventType.BRAINSTORM_RESEARCH_STARTED: _brainstorm_research_started,
-    EventType.BRAINSTORM_RESEARCH_COMPLETE: _brainstorm_research_complete,
-    EventType.BRAINSTORM_ROUND_PRESENTED: _brainstorm_round_presented,
-    EventType.BRAINSTORM_ROUND_ANSWERED: _brainstorm_round_answered,
-    EventType.BRAINSTORM_DESIGN_PRESENTED: _brainstorm_design_presented,
-    EventType.BRAINSTORM_DESIGN_APPROVED: _brainstorm_design_approved,
-    EventType.BRAINSTORM_DESIGN_REVISED: _brainstorm_design_revised,
-    EventType.BRAINSTORM_SPEC_WRITTEN: _brainstorm_spec_written,
-    EventType.BRAINSTORM_SPEC_APPROVED: _brainstorm_spec_approved,
-    EventType.BRAINSTORM_COMPLETED: _brainstorm_completed,
-    EventType.BRAINSTORM_CANCELLED: _brainstorm_cancelled,
 }
 
 _COLOR_MAP: dict[EventType, str] = {
@@ -427,17 +360,4 @@ _COLOR_MAP: dict[EventType, str] = {
     EventType.HYGIENE_TASK_DIAGNOSED: _YELLOW,
     EventType.HYGIENE_WORKER_DIAGNOSED: _YELLOW,
     EventType.HYGIENE_AUTO_ACTION: _CYAN,
-    # Brainstorm — cyan for major milestones
-    EventType.BRAINSTORM_STARTED: _CYAN,
-    EventType.BRAINSTORM_RESEARCH_STARTED: _WHITE,
-    EventType.BRAINSTORM_RESEARCH_COMPLETE: _WHITE,
-    EventType.BRAINSTORM_ROUND_PRESENTED: _WHITE,
-    EventType.BRAINSTORM_ROUND_ANSWERED: _WHITE,
-    EventType.BRAINSTORM_DESIGN_PRESENTED: _WHITE,
-    EventType.BRAINSTORM_DESIGN_APPROVED: _GREEN,
-    EventType.BRAINSTORM_DESIGN_REVISED: _YELLOW,
-    EventType.BRAINSTORM_SPEC_WRITTEN: _WHITE,
-    EventType.BRAINSTORM_SPEC_APPROVED: _GREEN,
-    EventType.BRAINSTORM_COMPLETED: _CYAN,
-    EventType.BRAINSTORM_CANCELLED: _RED,
 }

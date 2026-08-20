@@ -283,34 +283,5 @@ def test_hygiene_uses_hygiene_label_hidden() -> None:
     assert r.render(e) is None
 
 
-def test_brainstorm_started_renders() -> None:
-    r = StreamRenderer()
-    e = _event(
-        EventType.BRAINSTORM_STARTED,
-        task_id=None,
-        data={"topic": "caching", "session_id": "bs-1"},
-    )
-    result = r.render(e)
-    assert result is None
 
 
-def test_brainstorm_research_complete_hidden() -> None:
-    r = StreamRenderer()
-    e = _event(
-        EventType.BRAINSTORM_RESEARCH_COMPLETE,
-        task_id=None,
-        data={"session_id": "bs-1", "round": 1},
-    )
-    assert r.render(e) is None
-
-
-def test_brainstorm_completed_renders() -> None:
-    r = StreamRenderer()
-    e = _event(
-        EventType.BRAINSTORM_COMPLETED,
-        task_id=None,
-        data={"topic": "caching", "spec_path": "data/plans/caching.md"},
-    )
-    result = r.render(e)
-    assert result is not None
-    assert "caching" in result

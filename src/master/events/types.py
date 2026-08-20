@@ -69,18 +69,6 @@ class EventType(StrEnum):
     HYGIENE_UNCOMMITTED_RESCUED = "hygiene_uncommitted_rescued"
     HYGIENE_AUTO_ACTION = "hygiene_auto_action"
     # Brainstorm
-    BRAINSTORM_STARTED = "brainstorm_started"
-    BRAINSTORM_RESEARCH_STARTED = "brainstorm_research_started"
-    BRAINSTORM_RESEARCH_COMPLETE = "brainstorm_research_complete"
-    BRAINSTORM_ROUND_PRESENTED = "brainstorm_round_presented"
-    BRAINSTORM_ROUND_ANSWERED = "brainstorm_round_answered"
-    BRAINSTORM_DESIGN_PRESENTED = "brainstorm_design_presented"
-    BRAINSTORM_DESIGN_APPROVED = "brainstorm_design_approved"
-    BRAINSTORM_DESIGN_REVISED = "brainstorm_design_revised"
-    BRAINSTORM_SPEC_WRITTEN = "brainstorm_spec_written"
-    BRAINSTORM_SPEC_APPROVED = "brainstorm_spec_approved"
-    BRAINSTORM_COMPLETED = "brainstorm_completed"
-    BRAINSTORM_CANCELLED = "brainstorm_cancelled"
 
 
 @dataclass(frozen=True, slots=True)

@@ -86,6 +86,6 @@ async def test_similar_finds_matching(recorder: ExperienceRecorder) -> None:
 async def test_experience_category_values() -> None:
     expected = {
         "correction", "back_and_forth", "user_input", "review_finding",
-        "worker_outcome", "brainstorm_choice",
+        "worker_outcome",
     }
     assert {c.value for c in ExperienceCategory} == expected

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from master.core.entities import CompoundCard, Question, ReviewCard
+from master.core.entities import CompoundCard, Question
 
 
 def _make_question_card(card_id: str = "c1", task_id: str = "t1") -> CompoundCard:
@@ -19,13 +19,6 @@ def _make_question_card(card_id: str = "c1", task_id: str = "t1") -> CompoundCar
         session_id="bs-1",
     )
 
-
-def _make_review_card(card_id: str = "rc1") -> ReviewCard:
-    return ReviewCard(
-        id=card_id, session_id="bs-1",
-        section_title="Data Flow",
-        content="Cache entries are created at the service layer on read-miss.",
-    )
 
 
 def test_inputs_panel_imports() -> None:

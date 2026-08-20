@@ -6,7 +6,6 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 from master.core.enums import (
-    BrainstormStatus,
     InboxStatus,
     Role,
     RouteAction,
@@ -145,40 +144,6 @@ class WorkerBrief:
     summary: str
     files: tuple[str, ...] = ()
     depends_on: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True, slots=True)
-class BrainstormSession:
-    session_id: str
-    project: str
-    topic: str
-    status: BrainstormStatus
-    created_at: str = field(default_factory=_now)
-    updated_at: str = field(default_factory=_now)
-
-
-@dataclass(frozen=True, slots=True)
-class BrainstormRound:
-    round_id: str
-    session_id: str
-    round_number: int
-    context: str
-    questions: tuple[Question, ...] = ()
-    answers: tuple[Answer, ...] = ()
-    created_at: str = field(default_factory=_now)
-    answered_at: str | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class ReviewCard:
-    id: str
-    session_id: str
-    section_title: str
-    content: str
-    feedback: str = ""
-    status: InboxStatus = InboxStatus.PENDING
-    created_at: str = field(default_factory=_now)
-    updated_at: str = field(default_factory=_now)
 
 
 @dataclass(frozen=True, slots=True)

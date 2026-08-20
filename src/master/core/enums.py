@@ -89,20 +89,4 @@ VALID_TASK_TRANSITIONS: dict[TaskStatus, set[TaskStatus]] = {
 }
 
 
-class BrainstormStatus(StrEnum):
-    RESEARCHING = "researching"
-    WAITING = "waiting"
-    DRAFTING = "drafting"
-    REVIEW = "review"
-    DONE = "done"
-    CANCELLED = "cancelled"
 
-
-VALID_BRAINSTORM_TRANSITIONS: dict[BrainstormStatus, set[BrainstormStatus]] = {
-    BrainstormStatus.RESEARCHING: {BrainstormStatus.WAITING, BrainstormStatus.CANCELLED},
-    BrainstormStatus.WAITING: {BrainstormStatus.RESEARCHING, BrainstormStatus.DRAFTING, BrainstormStatus.CANCELLED},
-    BrainstormStatus.DRAFTING: {BrainstormStatus.REVIEW, BrainstormStatus.CANCELLED},
-    BrainstormStatus.REVIEW: {BrainstormStatus.DRAFTING, BrainstormStatus.DONE, BrainstormStatus.CANCELLED},
-    BrainstormStatus.DONE: set(),
-    BrainstormStatus.CANCELLED: set(),
-}

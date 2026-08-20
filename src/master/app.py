@@ -11,12 +11,10 @@ from rich.text import Text
 from master.cli.socket import LiveServer
 from master.config import MasterConfig
 from master.core.entities import Task, make_task_id
-from master.core.enums import BrainstormStatus
 from master.db.schema import initialize
 from master.db.store import Store
 from master.events.bus import EventBus
 from master.events.types import EventRecord, EventType
-from master.harness.brainstorm import ResearcherPool
 from master.hygiene.policy import HygieneConfig
 from master.hygiene.service import HygieneService
 from master.inbox.manager import InboxManager
@@ -67,7 +65,6 @@ class MasterApp:
         self._pool: SessionPool | None = None
         self._router: MasterRouter | None = None
         self._inbox: InboxManager | None = None
-        self._researcher_pool: ResearcherPool | None = None
         self._worktrees: WorktreeManager | None = None
         self._workers: WorkerPool | None = None
         self._experiences: ExperienceRecorder | None = None
@@ -103,11 +100,6 @@ class MasterApp:
         )
         self._inbox = InboxManager(self._store, self._bus)
         self._experiences = ExperienceRecorder(self._store, self._bus)
-        self._researcher_pool = ResearcherPool(
-            store=self._store, bus=self._bus, inbox=self._inbox,
-            session_pool=self._pool, data_dir=self._config.data_dir,
-            experiences=self._experiences,
-        )
 
         self._learnings = LearningExtractor(
             self._store, self._bus, self._inbox, self._experiences,
@@ -146,7 +138,6 @@ class MasterApp:
                 EventType.QUESTIONS_QUEUED,
                 EventType.QUESTIONS_ANSWERED,
                 EventType.HYGIENE_INBOX_EXPIRED,
-                EventType.BRAINSTORM_ROUND_PRESENTED,
             }:
                 cards = await self._inbox.pending()
                 self._tui.set_inbox_cards(cards)
@@ -274,15 +265,6 @@ class MasterApp:
                 await self._deliver_feedback(route)
                 continue
 
-            if route.action == RouteAction.BRAINSTORM:
-                project_cfg = self._find_project(route.project)
-                if project_cfg and self._researcher_pool:
-                    self._queue_cleared = False
-                    await self._researcher_pool.start(
-                        project_cfg, route.topic,
-                        model=self._config.models.researcher,
-                    )
-                continue
 
             project_cfg = self._find_project(route.project)
             if not project_cfg:
@@ -442,9 +424,6 @@ class MasterApp:
         if cmd == "/clearq":
             await self._clear_task_queue()
             return
-        if cmd == "/brainstorm":
-            await self._handle_brainstorm_command(command)
-            return
         if cmd == "/merge":
             await self._handle_merge(command)
             return
@@ -453,25 +432,6 @@ class MasterApp:
                 EventType.ROUTE_FAILED,
                 data={"reason": f"unknown command: {cmd}"},
             )
-
-    async def _handle_brainstorm_command(self, command: str) -> None:
-        if not self._researcher_pool:
-            return
-        parts = command.split()
-        if len(parts) >= 3 and parts[1] == "cancel":
-            session_id = parts[2]
-            await self._researcher_pool.cancel(session_id)
-            if self._tui:
-                self._tui.add_event(None, f"cancelled brainstorm {session_id}")
-            return
-        sessions = self._researcher_pool.active()
-        if not self._tui:
-            return
-        if not sessions:
-            self._tui.add_event(None, "no active brainstorm sessions")
-            return
-        for s in sessions:
-            self._tui.add_event(None, f"● {s.project}:{s.topic} ({s.status.value})")
 
     async def _handle_merge(self, command: str) -> None:
         parts = command.split()
@@ -609,11 +569,7 @@ class MasterApp:
                 if self._queue_project
                 else "  (no tasks)"
             )
-            bs_lines = self._brainstorm_queue_lines()
-            if bs_lines:
-                self._tui.update_task_queue(Text("\n").join([Text(empty_state), *bs_lines]))
-            else:
-                self._tui.update_task_queue(empty_state)
+            self._tui.update_task_queue(empty_state)
             return
 
         grouped_rows: dict[str, list[Any]] = {}
@@ -645,34 +601,7 @@ class MasterApp:
             else:
                 for row in project_rows:
                     lines.append(self._render_task_line(row, indent="  "))
-        lines.extend(self._brainstorm_queue_lines())
         self._tui.update_task_queue(Text("\n").join(lines))
-
-    def _brainstorm_queue_lines(self) -> list[Text]:
-        if not self._researcher_pool:
-            return []
-        sessions = self._researcher_pool.all_sessions()
-        if not sessions:
-            return []
-        lines: list[Text] = [Text(), Text("▸ brainstorming")]
-        for s in sessions:
-            if s.status == BrainstormStatus.DONE:
-                lines.append(Text(
-                    f"  ✓ {s.project}:{s.topic}",
-                    style="green", no_wrap=True,
-                ))
-            elif s.status == BrainstormStatus.CANCELLED:
-                lines.append(Text(
-                    f"  ✗ {s.project}:{s.topic}",
-                    style="red", no_wrap=True,
-                ))
-            else:
-                style = "cyan" if s.status == BrainstormStatus.RESEARCHING else "yellow"
-                lines.append(Text(
-                    f"  ● {s.project}:{s.topic} ({s.status.value})",
-                    style=style, no_wrap=True,
-                ))
-        return lines
 
     def _render_task_line(self, row: Any, indent: str = "  ") -> Text:
         status = row["status"]

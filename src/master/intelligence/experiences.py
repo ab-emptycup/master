@@ -15,7 +15,6 @@ class ExperienceCategory(StrEnum):
     USER_INPUT = "user_input"
     REVIEW_FINDING = "review_finding"
     WORKER_OUTCOME = "worker_outcome"
-    BRAINSTORM_CHOICE = "brainstorm_choice"
 
 
 class ExperienceRecorder:

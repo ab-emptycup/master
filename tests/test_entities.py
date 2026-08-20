@@ -93,55 +93,13 @@ def test_worker_brief_has_required_fields() -> None:
     assert brief.summary == "implement auth"
 
 
-def test_brainstorm_status_values() -> None:
-    from master.core.enums import BrainstormStatus
-    expected = {"researching", "waiting", "drafting", "review", "done", "cancelled"}
-    assert {s.value for s in BrainstormStatus} == expected
 
-
-def test_brainstorm_transitions_cover_all_statuses() -> None:
-    from master.core.enums import BrainstormStatus, VALID_BRAINSTORM_TRANSITIONS
-    assert set(VALID_BRAINSTORM_TRANSITIONS.keys()) == set(BrainstormStatus)
-
-
-def test_brainstorm_terminal_statuses() -> None:
-    from master.core.enums import BrainstormStatus, VALID_BRAINSTORM_TRANSITIONS
-    assert VALID_BRAINSTORM_TRANSITIONS[BrainstormStatus.DONE] == set()
-    assert VALID_BRAINSTORM_TRANSITIONS[BrainstormStatus.CANCELLED] == set()
-
-
-def test_brainstorm_researching_can_go_to_waiting() -> None:
-    from master.core.enums import BrainstormStatus, VALID_BRAINSTORM_TRANSITIONS
-    assert BrainstormStatus.WAITING in VALID_BRAINSTORM_TRANSITIONS[BrainstormStatus.RESEARCHING]
-
-
-def test_route_action_has_brainstorm() -> None:
-    assert RouteAction.BRAINSTORM == "brainstorm"
 
 
 def test_role_has_researcher() -> None:
     assert Role.RESEARCHER == "researcher"
 
 
-def test_brainstorm_session_is_frozen() -> None:
-    from master.core.entities import BrainstormSession
-    from master.core.enums import BrainstormStatus
-    s = BrainstormSession(
-        session_id="bs-1", project="myapp", topic="caching",
-        status=BrainstormStatus.RESEARCHING,
-    )
-    with pytest.raises(AttributeError):
-        s.status = BrainstormStatus.WAITING
-
-
-def test_brainstorm_round_defaults() -> None:
-    from master.core.entities import BrainstormRound
-    r = BrainstormRound(
-        round_id="r-1", session_id="bs-1", round_number=1,
-        context="found 3 patterns", questions=(),
-    )
-    assert r.answers == ()
-    assert r.answered_at is None
 
 
 def test_question_descriptions_default_empty() -> None:
@@ -166,18 +124,6 @@ def test_compound_card_context_default_empty() -> None:
     assert card.source_type == "task"
     assert card.session_id is None
 
-
-def test_review_card_is_frozen() -> None:
-    from master.core.entities import ReviewCard
-    from master.core.enums import InboxStatus
-    card = ReviewCard(
-        id="rc-1", session_id="bs-1",
-        section_title="Data Flow", content="Cache entries are...",
-    )
-    assert card.status == InboxStatus.PENDING
-    assert card.feedback == ""
-    with pytest.raises(AttributeError):
-        card.content = "changed"
 
 
 def test_task_kind_research():
