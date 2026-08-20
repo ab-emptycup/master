@@ -48,15 +48,6 @@ class RouteAction(StrEnum):
     ANSWER = "answer"
     CLARIFY = "clarify"
     FEEDBACK = "feedback"
-    BRAINSTORM = "brainstorm"
-
-
-class TaskKind(StrEnum):
-    FEATURE = "feature"
-    BUG = "bug"
-    RESEARCH = "research"
-    CHORE = "chore"
-    BRAINSTORM = "brainstorm"
 
 
 class EscalationType(StrEnum):

@@ -136,7 +136,7 @@ class AgentAdapter(ModelAdapter):
             from claude_agent_sdk import PermissionResultAllow
         return PermissionResultAllow(updated_input=input_data)
 
-    async def explore(self, task_summary, task_kind, *, cwd):
+    async def explore(self, task_summary, *, cwd):
         await self._ensure_client(cwd, permission_mode="plan")
         response = await self._query(
             f"Explore and understand this task:\n{task_summary}\n\n"
@@ -145,7 +145,7 @@ class AgentAdapter(ModelAdapter):
         )
         return ExploreResult(summary=response, raw=response)
 
-    async def design(self, task_summary, task_kind, *, cwd):
+    async def design(self, task_summary, *, cwd):
         await self._ensure_client(cwd, permission_mode="plan")
         response = await self._query(
             f"Based on your exploration, propose a design for: "
@@ -155,7 +155,7 @@ class AgentAdapter(ModelAdapter):
         )
         return DesignResult(summary=response, raw=response)
 
-    async def plan(self, task_summary, task_kind, *, cwd):
+    async def plan(self, task_summary, *, cwd):
         await self._ensure_client(cwd, permission_mode="plan")
         response = await self._query(
             f"Create a concrete implementation plan for: "

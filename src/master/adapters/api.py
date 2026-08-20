@@ -48,21 +48,21 @@ class APIAdapter(ModelAdapter):
             if getattr(b, "type", None) == "text"
         )
 
-    async def explore(self, task_summary, task_kind, *, cwd):
+    async def explore(self, task_summary, *, cwd):
         response = await self._call(
             f"Research this: {task_summary}\nReturn your findings.",
             system="You are a code researcher. Be concise.",
         )
         return ExploreResult(summary=response, raw=response)
 
-    async def design(self, task_summary, task_kind, *, cwd):
+    async def design(self, task_summary, *, cwd):
         response = await self._call(
             f"Design an approach for: {task_summary}",
             system="You are a software designer. Be concise.",
         )
         return DesignResult(summary=response, raw=response)
 
-    async def plan(self, task_summary, task_kind, *, cwd):
+    async def plan(self, task_summary, *, cwd):
         response = await self._call(
             f"Plan the implementation for: {task_summary}",
             system="You are a planner. Return a concrete plan.",

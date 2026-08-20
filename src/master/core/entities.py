@@ -10,7 +10,6 @@ from master.core.enums import (
     Role,
     RouteAction,
     SessionStatus,
-    TaskKind,
     TaskStatus,
     WorkerStatus,
 )
@@ -30,13 +29,7 @@ def make_worker_id(task_id: str, index: int) -> str:
     return f"{short}-w{index}"
 
 
-DEFAULT_SCOPE: dict[str, tuple[str, ...]] = {
-    "feature": ("plan", "implement", "review"),
-    "bug": ("plan", "implement", "review"),
-    "chore": ("plan", "implement", "review"),
-    "research": ("explore",),
-    "brainstorm": ("explore", "design"),
-}
+DEFAULT_SCOPE = ("plan", "implement", "review")
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,9 +37,8 @@ class Task:
     id: str
     project: str
     status: TaskStatus
-    kind: TaskKind
     summary: str
-    scope: tuple[str, ...] = ()
+    scope: tuple[str, ...] = DEFAULT_SCOPE
     planner_session: str | None = None
     worktree_path: str | None = None
     target_ref: str | None = None
@@ -55,9 +47,6 @@ class Task:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "summary", self.summary.strip())
-        if not self.scope:
-            default = DEFAULT_SCOPE.get(self.kind.value, ("plan", "implement", "review"))
-            object.__setattr__(self, "scope", default)
 
 
 @dataclass(frozen=True, slots=True)
@@ -151,10 +140,9 @@ class RouteResult:
     project: str
     action: RouteAction = RouteAction.TASK
     task_id: str | None = None
-    kind: TaskKind = TaskKind.FEATURE
+    scope: tuple[str, ...] = ("plan", "implement", "review")
     target_ref: str | None = None
     summary: str = ""
     answer: str = ""
     question: str = ""
     feedback_message: str = ""
-    topic: str = ""

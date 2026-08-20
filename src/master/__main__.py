@@ -391,7 +391,7 @@ def _backlog(config: MasterConfig, args: argparse.Namespace) -> int:
         task = Task.create(
             args.title,
             args.description,
-            TaskKind(args.kind),
+            (args.kind),
             TaskSource(args.source),
             args.priority,
         )

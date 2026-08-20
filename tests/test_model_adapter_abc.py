@@ -58,15 +58,15 @@ def _make_stub():
             super().__init__(inbox=None, task_id="t1")
             self.called: list[str] = []
 
-        async def explore(self, summary, kind, *, cwd):
+        async def explore(self, summary, *, cwd):
             self.called.append("explore")
             return ExploreResult(summary="explored")
 
-        async def design(self, summary, kind, *, cwd):
+        async def design(self, summary, *, cwd):
             self.called.append("design")
             return DesignResult(summary="designed")
 
-        async def plan(self, summary, kind, *, cwd):
+        async def plan(self, summary, *, cwd):
             self.called.append("plan")
             return PlanResult(summary="planned")
 
@@ -85,7 +85,7 @@ def _make_stub():
 async def test_run_walks_full_scope():
     adapter = _make_stub()
     await adapter.run(
-        "fix bug", "bug",
+        "fix bug",
         scope=("explore", "design", "plan", "implement", "review"),
         cwd=Path("/tmp"),
     )
@@ -98,7 +98,7 @@ async def test_run_brainstorm_scope_stops_at_design():
 
     adapter = _make_stub()
     result = await adapter.run(
-        "think about auth", "brainstorm",
+        "think about auth",
         scope=("explore", "design"), cwd=Path("/tmp"),
     )
     assert adapter.called == ["explore", "design"]
@@ -111,7 +111,7 @@ async def test_run_research_scope_stops_at_explore():
 
     adapter = _make_stub()
     result = await adapter.run(
-        "how does X work", "research",
+        "how does X work",
         scope=("explore",), cwd=Path("/tmp"),
     )
     assert adapter.called == ["explore"]
@@ -122,7 +122,7 @@ async def test_run_research_scope_stops_at_explore():
 async def test_run_default_scope():
     adapter = _make_stub()
     await adapter.run(
-        "add feature", "feature",
+        "add feature",
         scope=("plan", "implement", "review"), cwd=Path("/tmp"),
     )
     assert adapter.called == ["plan", "implement", "review"]
@@ -144,15 +144,15 @@ async def test_run_stops_on_already_done():
             super().__init__(inbox=None, task_id="t1")
             self.called: list[str] = []
 
-        async def explore(self, s, k, *, cwd):
+        async def explore(self, s, *, cwd):
             self.called.append("explore")
             return ExploreResult(summary="")
 
-        async def design(self, s, k, *, cwd):
+        async def design(self, s, *, cwd):
             self.called.append("design")
             return DesignResult(summary="")
 
-        async def plan(self, s, k, *, cwd):
+        async def plan(self, s, *, cwd):
             self.called.append("plan")
             return PlanResult(summary="", already_done=True, reason="already there")
 
@@ -166,7 +166,7 @@ async def test_run_stops_on_already_done():
 
     adapter = AlreadyDoneAdapter()
     result = await adapter.run(
-        "fix X", "bug", scope=("plan", "implement", "review"), cwd=Path("/tmp"),
+        "fix X", scope=("plan", "implement", "review"), cwd=Path("/tmp"),
     )
     assert adapter.called == ["plan"]
     assert result.already_done
@@ -188,15 +188,15 @@ async def test_run_stops_on_execute_failure():
             super().__init__(inbox=None, task_id="t1")
             self.called: list[str] = []
 
-        async def explore(self, s, k, *, cwd):
+        async def explore(self, s, *, cwd):
             self.called.append("explore")
             return ExploreResult(summary="")
 
-        async def design(self, s, k, *, cwd):
+        async def design(self, s, *, cwd):
             self.called.append("design")
             return DesignResult(summary="")
 
-        async def plan(self, s, k, *, cwd):
+        async def plan(self, s, *, cwd):
             self.called.append("plan")
             return PlanResult(summary="p")
 
@@ -210,7 +210,7 @@ async def test_run_stops_on_execute_failure():
 
     adapter = FailAdapter()
     result = await adapter.run(
-        "fix X", "bug", scope=("plan", "implement", "review"), cwd=Path("/tmp"),
+        "fix X", scope=("plan", "implement", "review"), cwd=Path("/tmp"),
     )
     assert adapter.called == ["plan", "implement"]
     assert not result.success
@@ -239,19 +239,19 @@ async def test_ask_user_bridges_to_inbox(tmp_path: Path):
         inbox = InboxManager(store, bus)
 
         await store.execute(
-            "INSERT INTO tasks (id, project, status, kind, summary) "
-            "VALUES (?, ?, ?, ?, ?)",
-            ("t1", "proj", "queued", "feature", "test"),
+            "INSERT INTO tasks (id, project, status, summary) "
+            "VALUES (?, ?, ?, ?)",
+            ("t1", "proj", "queued", "test"),
         )
 
         class TestAdapter(ModelAdapter):
-            async def explore(self, s, k, *, cwd):
+            async def explore(self, s, *, cwd):
                 return ExploreResult(summary="")
 
-            async def design(self, s, k, *, cwd):
+            async def design(self, s, *, cwd):
                 return DesignResult(summary="")
 
-            async def plan(self, s, k, *, cwd):
+            async def plan(self, s, *, cwd):
                 return PlanResult(summary="")
 
             async def implement(self, p, *, cwd):

@@ -59,16 +59,16 @@ class SessionAdapter(ModelAdapter):
         except json.JSONDecodeError:
             return fallback or {}
 
-    async def explore(self, task_summary, task_kind, *, cwd):
+    async def explore(self, task_summary, *, cwd):
         await self._ensure_session(cwd)
         response = await self._send(
-            f"Task: {task_summary}\nKind: {task_kind}\n\n"
+            f"Task: {task_summary}\n\n"
             f"Research this task. Explore the codebase and summarize "
             f"what you find — relevant files, current state, concerns."
         )
         return ExploreResult(summary=response, raw=response)
 
-    async def design(self, task_summary, task_kind, *, cwd):
+    async def design(self, task_summary, *, cwd):
         await self._ensure_session(cwd)
         response = await self._send(
             f"Design an approach for: {task_summary}\n\n"
@@ -77,10 +77,10 @@ class SessionAdapter(ModelAdapter):
         )
         return DesignResult(summary=response, raw=response)
 
-    async def plan(self, task_summary, task_kind, *, cwd):
+    async def plan(self, task_summary, *, cwd):
         await self._ensure_session(cwd)
         response = await self._send(
-            f"Task: {task_summary}\nKind: {task_kind}\n\n"
+            f"Task: {task_summary}\n\n"
             f"Plan this task. Return JSON:\n"
             f'{{"already_done": bool, "reason": str, '
             f'"briefs": [{{"summary": str, "files": [str]}}]}}'

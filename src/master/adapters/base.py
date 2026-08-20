@@ -72,19 +72,19 @@ class ModelAdapter(ABC):
 
     @abstractmethod
     async def explore(
-        self, task_summary: str, task_kind: str, *, cwd: Path,
+        self, task_summary: str, *, cwd: Path,
     ) -> ExploreResult:
         """Read code, understand the problem, gather context."""
 
     @abstractmethod
     async def design(
-        self, task_summary: str, task_kind: str, *, cwd: Path,
+        self, task_summary: str, *, cwd: Path,
     ) -> DesignResult:
         """Propose approaches, make decisions, involve user."""
 
     @abstractmethod
     async def plan(
-        self, task_summary: str, task_kind: str, *, cwd: Path,
+        self, task_summary: str, *, cwd: Path,
     ) -> PlanResult:
         """Concrete implementation steps."""
 
@@ -103,7 +103,6 @@ class ModelAdapter(ABC):
     async def run(
         self,
         task_summary: str,
-        task_kind: str,
         scope: tuple[str, ...],
         *,
         cwd: Path,
@@ -114,11 +113,11 @@ class ModelAdapter(ABC):
 
         for phase in scope:
             if phase == "explore":
-                result = await self.explore(task_summary, task_kind, cwd=cwd)
+                result = await self.explore(task_summary, cwd=cwd)
             elif phase == "design":
-                result = await self.design(task_summary, task_kind, cwd=cwd)
+                result = await self.design(task_summary, cwd=cwd)
             elif phase == "plan":
-                plan_result = await self.plan(task_summary, task_kind, cwd=cwd)
+                plan_result = await self.plan(task_summary, cwd=cwd)
                 result = plan_result
                 if plan_result.already_done:
                     return result

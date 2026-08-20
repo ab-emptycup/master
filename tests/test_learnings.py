@@ -20,8 +20,8 @@ async def store(tmp_path: Path):
     async with s:
         await initialize(s)
         await s.execute(
-            "INSERT INTO tasks (id, project, status, kind, summary) VALUES (?, ?, ?, ?, ?)",
-            ("t1", "myapp", "done", "feature", "test"),
+            "INSERT INTO tasks (id, project, status, summary) VALUES (?, ?, ?, ?)",
+            ("t1", "myapp", "done", "test")
         )
         yield s
 

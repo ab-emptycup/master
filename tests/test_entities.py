@@ -4,7 +4,7 @@ import pytest
 
 from master.core.enums import (
     Role, TaskStatus, WorkerStatus, SessionStatus, InboxStatus,
-    TaskKind, EscalationType, VALID_TASK_TRANSITIONS, RouteAction,
+    EscalationType, VALID_TASK_TRANSITIONS, RouteAction,
 )
 from master.core.entities import (
     Task, Worker, Session, Question, Answer, CompoundCard,
@@ -50,14 +50,14 @@ def test_make_worker_id_includes_task_and_index() -> None:
 
 def test_task_is_frozen() -> None:
     task = Task(id="t1", project="myapp", status=TaskStatus.QUEUED,
-                kind=TaskKind.FEATURE, summary="add login")
+                summary="add login")
     with pytest.raises(AttributeError):
         task.status = TaskStatus.RUNNING  # type: ignore[misc]
 
 
 def test_task_summary_is_stripped() -> None:
     task = Task(id="t1", project="myapp", status=TaskStatus.QUEUED,
-                kind=TaskKind.FEATURE, summary="  hello  ")
+                summary="  hello  ")
     assert task.summary == "hello"
 
 
@@ -126,15 +126,6 @@ def test_compound_card_context_default_empty() -> None:
 
 
 
-def test_task_kind_research():
-    assert TaskKind.RESEARCH == "research"
-    assert TaskKind.RESEARCH.value == "research"
-
-
-def test_task_kind_no_investigation():
-    assert not hasattr(TaskKind, "INVESTIGATION")
-    with pytest.raises(ValueError):
-        TaskKind("investigation")
 
 
 def test_task_status_waiting():
@@ -157,7 +148,7 @@ def test_waiting_transitions_to():
 def test_task_target_ref():
     task = Task(
         id="t1", project="p", status=TaskStatus.QUEUED,
-        kind=TaskKind.FEATURE, summary="test", target_ref="v3",
+        summary="test", target_ref="v3",
     )
     assert task.target_ref == "v3"
 
@@ -165,7 +156,7 @@ def test_task_target_ref():
 def test_task_target_ref_default_none():
     task = Task(
         id="t1", project="p", status=TaskStatus.QUEUED,
-        kind=TaskKind.FEATURE, summary="test",
+        summary="test",
     )
     assert task.target_ref is None
 

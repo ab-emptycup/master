@@ -47,7 +47,7 @@ async def test_explore_sends_prompt_and_returns_result(mock_pool, mock_workers):
     adapter = SessionAdapter(
         pool=mock_pool, workers=mock_workers, inbox=None, task_id="t1",
     )
-    result = await adapter.explore("fix auth bug", "bug", cwd=Path("/tmp"))
+    result = await adapter.explore("fix auth bug", cwd=Path("/tmp"))
 
     assert isinstance(result, ExploreResult)
     assert "auth" in result.summary
@@ -66,7 +66,7 @@ async def test_plan_parses_json_response(mock_pool, mock_workers):
     adapter = SessionAdapter(
         pool=mock_pool, workers=mock_workers, inbox=None, task_id="t1",
     )
-    result = await adapter.plan("fix auth", "bug", cwd=Path("/tmp"))
+    result = await adapter.plan("fix auth", cwd=Path("/tmp"))
 
     assert isinstance(result, PlanResult)
     assert not result.already_done
@@ -82,7 +82,7 @@ async def test_plan_detects_already_done(mock_pool, mock_workers):
     adapter = SessionAdapter(
         pool=mock_pool, workers=mock_workers, inbox=None, task_id="t1",
     )
-    result = await adapter.plan("fix auth", "bug", cwd=Path("/tmp"))
+    result = await adapter.plan("fix auth", cwd=Path("/tmp"))
 
     assert result.already_done
     assert "already fixed" in result.reason
@@ -131,7 +131,7 @@ async def test_shutdown_releases_session(mock_pool, mock_workers):
         pool=mock_pool, workers=mock_workers, inbox=None, task_id="t1",
     )
     # Simulate acquiring a session
-    await adapter.explore("test", "bug", cwd=Path("/tmp"))
+    await adapter.explore("test", cwd=Path("/tmp"))
     await adapter.shutdown()
 
     mock_pool.release.assert_awaited()

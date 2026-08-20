@@ -114,8 +114,8 @@ async def test_harness_inbox_integration(tmp_path, minimal_scenario):
     await h.setup(minimal_scenario)
     try:
         await h.store.execute(
-            "INSERT INTO tasks (id, project, status, kind, summary) VALUES (?, ?, ?, ?, ?)",
-            ("t1", "myapp", "planning", "feature", "test task"),
+            "INSERT INTO tasks (id, project, status, summary) VALUES (?, ?, ?, ?)",
+            ("t1", "myapp", "planning", "test task")
         )
         q = Question(text="pick one", options=("a", "b"), recommended=0, followups={})
         card_id = await h.inbox.create_card("t1", [q])
@@ -140,8 +140,8 @@ async def test_harness_stream_capture(tmp_path):
     await h.setup(scenario)
     try:
         await h.store.execute(
-            "INSERT INTO tasks (id, project, status, kind, summary) "
-            "VALUES ('t1', 'myapp', 'done', 'feature', 'add greeting')",
+            "INSERT INTO tasks (id, project, status, summary) "
+            "VALUES ('t1', 'myapp', 'done', 'add greeting')",
         )
         await h.bus.emit(
             EventType.TASK_COMPLETED, project="myapp", task_id="t1",

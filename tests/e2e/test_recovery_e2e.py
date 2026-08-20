@@ -43,8 +43,8 @@ async def test_crash_during_planning(wired):
     store, bus, tmp_path = wired
 
     await store.execute(
-        "INSERT INTO tasks (id, project, status, kind, summary) VALUES (?, ?, ?, ?, ?)",
-        ("t1", "myapp", TaskStatus.PLANNING.value, "feature", "add auth"),
+        "INSERT INTO tasks (id, project, status, summary) VALUES (?, ?, ?, ?)",
+        ("t1", "myapp", TaskStatus.PLANNING.value, "add auth")
     )
 
     recovery = StartupRecovery(store, bus, _mock_pool(), _mock_worktrees(exists_result=False))
@@ -68,8 +68,8 @@ async def test_crash_during_execution(wired):
     wt_path.mkdir(parents=True)
 
     await store.execute(
-        "INSERT INTO tasks (id, project, status, kind, summary, worktree_path) VALUES (?, ?, ?, ?, ?, ?)",
-        ("t2", "myapp", TaskStatus.RUNNING.value, "feature", "add api", str(wt_path)),
+        "INSERT INTO tasks (id, project, status, summary, worktree_path) VALUES (?, ?, ?, ?, ?)",
+        ("t2", "myapp", TaskStatus.RUNNING.value, "add api", str(wt_path))
     )
 
     recovery = StartupRecovery(store, bus, _mock_pool(), _mock_worktrees(exists_result=True))
@@ -90,8 +90,8 @@ async def test_uncommitted_worktree_discard(wired):
     store, bus, tmp_path = wired
 
     await store.execute(
-        "INSERT INTO tasks (id, project, status, kind, summary, worktree_path) VALUES (?, ?, ?, ?, ?, ?)",
-        ("t3", "myapp", TaskStatus.RUNNING.value, "bug", "fix crash", "/nonexistent/path"),
+        "INSERT INTO tasks (id, project, status, summary, worktree_path) VALUES (?, ?, ?, ?, ?)",
+        ("t3", "myapp", TaskStatus.RUNNING.value, "fix crash", "/nonexistent/path")
     )
 
     recovery = StartupRecovery(store, bus, _mock_pool(), _mock_worktrees(exists_result=False))
@@ -112,8 +112,8 @@ async def test_clean_startup(wired):
     store, bus, tmp_path = wired
 
     await store.execute(
-        "INSERT INTO tasks (id, project, status, kind, summary) VALUES (?, ?, ?, ?, ?)",
-        ("t4", "myapp", TaskStatus.DONE.value, "feature", "completed task"),
+        "INSERT INTO tasks (id, project, status, summary) VALUES (?, ?, ?, ?)",
+        ("t4", "myapp", TaskStatus.DONE.value, "completed task")
     )
 
     recovery = StartupRecovery(store, bus, _mock_pool(), _mock_worktrees())
@@ -128,8 +128,8 @@ async def test_multiple_incomplete_tasks(wired):
 
     for status in [TaskStatus.PLANNING, TaskStatus.RUNNING, TaskStatus.REVIEWING]:
         await store.execute(
-            "INSERT INTO tasks (id, project, status, kind, summary) VALUES (?, ?, ?, ?, ?)",
-            (f"t-{status.value}", "myapp", status.value, "feature", f"task {status.value}"),
+            "INSERT INTO tasks (id, project, status, summary) VALUES (?, ?, ?, ?)",
+            (f"t-{status.value}", "myapp", status.value, f"task {status.value}")
         )
 
     recovery = StartupRecovery(store, bus, _mock_pool(), _mock_worktrees())

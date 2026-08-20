@@ -20,7 +20,7 @@ from tests.e2e.harness import TestHarness
 from tests.e2e.scenarios import RepoSpec, Scenario, ScriptedResponse
 
 from master.core.entities import Answer, Question, Task, make_task_id
-from master.core.enums import Role, TaskKind, TaskStatus
+from master.core.enums import Role, TaskStatus
 from master.events.types import EventType
 from master.roles.planner import Planner, ProjectConfig
 
@@ -29,12 +29,12 @@ async def _insert_task(h: TestHarness, project: str, summary: str) -> Task:
     task_id = make_task_id(summary)
     task = Task(
         id=task_id, project=project,
-        status=TaskStatus.QUEUED, kind=TaskKind.FEATURE,
+        status=TaskStatus.QUEUED,
         summary=summary,
     )
     await h.store.execute(
-        "INSERT INTO tasks (id, project, status, kind, summary) VALUES (?, ?, ?, ?, ?)",
-        (task.id, task.project, task.status.value, task.kind.value, task.summary),
+        "INSERT INTO tasks (id, project, status, summary) VALUES (?, ?, ?, ?)",
+        (task.id, task.project, task.status.value, task.summary),
     )
     return task
 

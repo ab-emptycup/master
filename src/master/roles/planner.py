@@ -13,7 +13,7 @@ from master.adapters.base import (
     ReviewResult,
 )
 from master.adapters.factory import create_adapter
-from master.core.enums import EscalationType, Role, TaskKind, TaskStatus, VALID_TASK_TRANSITIONS, WorkerStatus
+from master.core.enums import EscalationType, Role, TaskStatus, VALID_TASK_TRANSITIONS, WorkerStatus
 from master.core.entities import Answer, Question, Task, WorkerBrief, make_worker_id
 from master.db.store import Store
 from master.events.bus import EventBus
@@ -100,7 +100,7 @@ class Planner:
             await self._set_status(task.id, TaskStatus.RUNNING)
 
             result = await adapter.run(
-                task.summary, task.kind.value, scope=task.scope, cwd=wt_path,
+                task.summary, scope=task.scope, cwd=wt_path,
             )
 
             # Handle result based on type
@@ -217,7 +217,7 @@ class Planner:
                 return TaskResult(task_id=task.id, success=True, summary=reason)
 
             # Research tasks: no worktree, no merge
-            if task.kind == TaskKind.RESEARCH:
+            if "implement" not in task.scope:
                 await self._set_status(task.id, TaskStatus.RUNNING)
                 result = await self._research_execute(task)
                 await self._set_status(task.id, TaskStatus.REVIEWING)
@@ -282,7 +282,7 @@ class Planner:
                 await self._bus.emit(EventType.REVIEW_PASSED, task_id=task.id)
 
                 all_files = [f for r in results for f in r.files_changed]
-                if not all_files and results and task.kind in (TaskKind.FEATURE, TaskKind.BUG):
+                if not all_files and results and "implement" in task.scope:
                     error_msg = "workers changed no files — task incomplete"
                     await self._set_status(task.id, TaskStatus.FAILED)
                     await self._bus.emit(
@@ -372,7 +372,7 @@ class Planner:
         await self._bus.emit(EventType.RESEARCH_STARTED, task_id=task.id)
         prompt = (
             f"Task: {task.summary}\n"
-            f"Kind: {task.kind.value}\n"
+            f"Kind: {task.summary}\n"
             f"Project: {task.project}\n\n"
             f"Research and plan this task. Return JSON:\n"
             f'{{"already_done": bool, "reason": str, '

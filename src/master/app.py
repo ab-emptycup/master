@@ -156,10 +156,10 @@ class MasterApp:
 
     async def _resume_recovered_tasks(self) -> None:
         """Spawn planners for tasks that StartupRecovery reset to queued."""
-        from master.core.enums import TaskKind, TaskStatus
+        from master.core.enums import TaskStatus
 
         rows = await self._store.fetch_all(
-            "SELECT id, project, status, kind, summary, target_ref "
+            "SELECT id, project, status, summary, target_ref "
             "FROM tasks WHERE status = 'queued'"
         )
         for row in rows:
@@ -184,7 +184,6 @@ class MasterApp:
                 id=row["id"],
                 project=row["project"],
                 status=TaskStatus.QUEUED,
-                kind=TaskKind(row["kind"]),
                 summary=row["summary"],
                 target_ref=row.get("target_ref"),
             )
@@ -250,7 +249,7 @@ class MasterApp:
                 )
             return
 
-        from master.core.enums import RouteAction, TaskKind, TaskStatus
+        from master.core.enums import RouteAction, TaskStatus
 
         for route in items:
             if route.action == RouteAction.ANSWER:
@@ -288,15 +287,15 @@ class MasterApp:
                 id=make_task_id(route.summary),
                 project=route.project,
                 status=TaskStatus.QUEUED,
-                kind=TaskKind(route.kind) if isinstance(route.kind, str) else route.kind,
                 summary=route.summary,
+                scope=route.scope,
                 target_ref=route.target_ref,
             )
             self._queue_cleared = False
             await self._store.execute(
-                "INSERT INTO tasks (id, project, status, kind, summary, target_ref) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (task.id, task.project, task.status.value, task.kind.value,
+                "INSERT INTO tasks (id, project, status, summary, target_ref) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (task.id, task.project, task.status.value,
                  task.summary, task.target_ref),
             )
             t = asyncio.create_task(planner.run(task), name=f"planner:{task.id}")
@@ -330,7 +329,7 @@ class MasterApp:
             logger.exception("failed to deliver feedback to task %s", route.task_id)
 
     async def _retry_task(self, project: str, original_summary: str, feedback: str) -> None:
-        from master.core.enums import TaskKind, TaskStatus
+        from master.core.enums import TaskStatus
 
         project_cfg = self._find_project(project)
         if not project_cfg:
@@ -355,13 +354,12 @@ class MasterApp:
             id=make_task_id(summary),
             project=project,
             status=TaskStatus.QUEUED,
-            kind=TaskKind.FEATURE,
             summary=summary,
         )
         self._queue_cleared = False
         await self._store.execute(
-            "INSERT INTO tasks (id, project, status, kind, summary) VALUES (?, ?, ?, ?, ?)",
-            (task.id, task.project, task.status.value, task.kind.value, task.summary),
+            "INSERT INTO tasks (id, project, status, summary) VALUES (?, ?, ?, ?)",
+            (task.id, task.project, task.status.value, task.summary),
         )
         t = asyncio.create_task(planner.run(task), name=f"planner:{task.id}")
         self._planner_tasks.add(t)
@@ -547,7 +545,7 @@ class MasterApp:
         project_filter = "WHERE t.project = ? " if self._queue_project else ""
         params = (self._queue_project,) if self._queue_project else ()
         query = (
-            "SELECT t.id, t.project, t.status, t.kind, t.summary, "
+            "SELECT t.id, t.project, t.status, t.summary, "
             "t.output_tokens, t.input_tokens, "
             "t.target_ref, "
             "(SELECT COUNT(*) FROM workers w WHERE w.task_id = t.id "
@@ -619,7 +617,7 @@ class MasterApp:
             workers = f" [{row['active_workers']}w]" if row["active_workers"] else ""
             label = f"{indent}☐ {summary}{workers}{tokens}"
         style = _TASK_STATUS_STYLES.get(status, "dim")
-        if row.get("kind") == "research":
+        if "explore" in (row.get("scope") or "") and "implement" not in (row.get("scope") or ""):
             style = "purple"
         line = Text(label, style=style, no_wrap=True)
         if tokens:

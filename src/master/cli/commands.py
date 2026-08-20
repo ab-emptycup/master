@@ -8,7 +8,7 @@ from master.db.store import Store
 
 async def list_tasks(store: Store) -> list[dict[str, Any]]:
     rows = await store.fetch_all(
-        "SELECT id, project, status, kind, summary, created_at, updated_at "
+        "SELECT id, project, status, summary, created_at, updated_at "
         "FROM tasks ORDER BY created_at"
     )
     return [dict(r) for r in rows]
@@ -34,13 +34,13 @@ async def task_history(
 ) -> list[dict[str, Any]]:
     if project:
         rows = await store.fetch_all(
-            "SELECT id, project, status, kind, summary, created_at, updated_at "
+            "SELECT id, project, status, summary, created_at, updated_at "
             "FROM tasks WHERE project = ? ORDER BY created_at",
             (project,),
         )
     else:
         rows = await store.fetch_all(
-            "SELECT id, project, status, kind, summary, created_at, updated_at "
+            "SELECT id, project, status, summary, created_at, updated_at "
             "FROM tasks ORDER BY created_at"
         )
     return [dict(r) for r in rows]

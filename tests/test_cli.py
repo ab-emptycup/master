@@ -30,16 +30,16 @@ async def store(tmp_path: Path) -> Store:
 @pytest.fixture
 async def populated_store(store: Store) -> Store:
     await store.execute(
-        "INSERT INTO tasks (id, project, status, kind, summary) VALUES (?, ?, ?, ?, ?)",
-        ("t1", "myapp", "done", "feature", "add login"),
+        "INSERT INTO tasks (id, project, status, summary) VALUES (?, ?, ?, ?)",
+        ("t1", "myapp", "done", "add login")
     )
     await store.execute(
-        "INSERT INTO tasks (id, project, status, kind, summary) VALUES (?, ?, ?, ?, ?)",
-        ("t2", "myapp", "running", "bug", "fix crash"),
+        "INSERT INTO tasks (id, project, status, summary) VALUES (?, ?, ?, ?)",
+        ("t2", "myapp", "running", "fix crash")
     )
     await store.execute(
-        "INSERT INTO tasks (id, project, status, kind, summary) VALUES (?, ?, ?, ?, ?)",
-        ("t3", "api", "queued", "feature", "add endpoint"),
+        "INSERT INTO tasks (id, project, status, summary) VALUES (?, ?, ?, ?)",
+        ("t3", "api", "queued", "add endpoint")
     )
     await store.execute(
         "INSERT INTO events (type, task_id, project, data) VALUES (?, ?, ?, ?)",

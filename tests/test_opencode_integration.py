@@ -266,17 +266,16 @@ class TestPlannerSessionTracking:
         planner = Planner(store, bus, worktrees=worktrees, inbox=inbox, project=config, pool=pool, workers=workers)
 
         from master.core.entities import Task, make_task_id
-        from master.core.enums import TaskKind, TaskStatus
+        from master.core.enums import TaskStatus
         task = Task(
             id=make_task_id("test task"),
             project="myapp",
             status=TaskStatus.QUEUED,
-            kind=TaskKind.FEATURE,
             summary="test task",
         )
         await store.execute(
-            "INSERT INTO tasks (id, project, status, kind, summary) VALUES (?, ?, ?, ?, ?)",
-            (task.id, task.project, task.status.value, task.kind.value, task.summary),
+            "INSERT INTO tasks (id, project, status, summary) VALUES (?, ?, ?, ?)",
+            (task.id, task.project, task.status.value, task.summary),
         )
 
         try:

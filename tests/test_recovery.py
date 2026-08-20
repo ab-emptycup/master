@@ -49,8 +49,8 @@ def recovery(store, bus, mock_pool, mock_worktrees) -> StartupRecovery:
 
 async def _insert_task(store, task_id, status, worktree_path=None):
     await store.execute(
-        "INSERT INTO tasks (id, project, status, kind, summary, worktree_path) VALUES (?, ?, ?, ?, ?, ?)",
-        (task_id, "myapp", status, "feature", f"task {task_id}", worktree_path),
+        "INSERT INTO tasks (id, project, status, summary, worktree_path) VALUES (?, ?, ?, ?, ?)",
+        (task_id, "myapp", status, f"task {task_id}", worktree_path)
     )
 
 

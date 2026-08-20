@@ -64,8 +64,8 @@ async def test_clean_branches_deletes_orphaned(repo: Path, store: Store, bus: Ev
     _git(["branch", "m/t_done/1"], cwd=repo)
     # Insert task as done
     await store.execute(
-        "INSERT INTO tasks (id, project, status, kind, summary) VALUES (?, ?, ?, ?, ?)",
-        ("t_done", "repo", "done", "feature", "finished task"),
+        "INSERT INTO tasks (id, project, status, summary) VALUES (?, ?, ?, ?)",
+        ("t_done", "repo", "done", "finished task")
     )
     branches_before = _git(["branch", "--list", "m/*"], cwd=repo)
     assert "m/t_done/0" in branches_before
@@ -82,8 +82,8 @@ async def test_clean_branches_skips_active(repo: Path, store: Store, bus: EventB
     """Branches for active tasks are not deleted."""
     _git(["branch", "m/t_active/0"], cwd=repo)
     await store.execute(
-        "INSERT INTO tasks (id, project, status, kind, summary) VALUES (?, ?, ?, ?, ?)",
-        ("t_active", "repo", "running", "feature", "active task"),
+        "INSERT INTO tasks (id, project, status, summary) VALUES (?, ?, ?, ?)",
+        ("t_active", "repo", "running", "active task")
     )
 
     count = await cleaner.clean_branches(repo)
@@ -110,8 +110,8 @@ async def test_clean_branches_emits_event(repo: Path, store: Store, bus: EventBu
     """Branch cleanup emits hygiene_branch_cleaned event."""
     _git(["branch", "m/t_old/0"], cwd=repo)
     await store.execute(
-        "INSERT INTO tasks (id, project, status, kind, summary) VALUES (?, ?, ?, ?, ?)",
-        ("t_old", "repo", "failed", "feature", "failed task"),
+        "INSERT INTO tasks (id, project, status, summary) VALUES (?, ?, ?, ?)",
+        ("t_old", "repo", "failed", "failed task")
     )
 
     events_before = await bus.query(types=[EventType.HYGIENE_BRANCH_CLEANED])
@@ -130,8 +130,8 @@ async def test_clean_worktrees_removes_clean_orphan(repo: Path, store: Store, bu
     wt_path = wt_dir / "t_done"
     _git(["worktree", "add", "-b", "m/t_done/0", str(wt_path), "HEAD"], cwd=repo)
     await store.execute(
-        "INSERT INTO tasks (id, project, status, kind, summary) VALUES (?, ?, ?, ?, ?)",
-        ("t_done", "repo", "done", "feature", "done"),
+        "INSERT INTO tasks (id, project, status, summary) VALUES (?, ?, ?, ?)",
+        ("t_done", "repo", "done", "done")
     )
 
     cleaned, rescued = await cleaner.clean_worktrees(repo)
@@ -149,8 +149,8 @@ async def test_clean_worktrees_skips_active(repo: Path, store: Store, bus: Event
     wt_path = wt_dir / "t_active"
     _git(["worktree", "add", "-b", "m/t_active/0", str(wt_path), "HEAD"], cwd=repo)
     await store.execute(
-        "INSERT INTO tasks (id, project, status, kind, summary) VALUES (?, ?, ?, ?, ?)",
-        ("t_active", "repo", "running", "feature", "running"),
+        "INSERT INTO tasks (id, project, status, summary) VALUES (?, ?, ?, ?)",
+        ("t_active", "repo", "running", "running")
     )
 
     cleaned, rescued = await cleaner.clean_worktrees(repo)
@@ -168,8 +168,8 @@ async def test_clean_worktrees_rescues_dirty(repo: Path, store: Store, bus: Even
     wt_path = wt_dir / "t_failed"
     _git(["worktree", "add", "-b", "m/t_failed/0", str(wt_path), "HEAD"], cwd=repo)
     await store.execute(
-        "INSERT INTO tasks (id, project, status, kind, summary) VALUES (?, ?, ?, ?, ?)",
-        ("t_failed", "repo", "failed", "feature", "failed"),
+        "INSERT INTO tasks (id, project, status, summary) VALUES (?, ?, ?, ?)",
+        ("t_failed", "repo", "failed", "failed")
     )
     # Make the worktree dirty
     (wt_path / "uncommitted.py").write_text("important_work = True")
@@ -196,8 +196,8 @@ async def test_clean_worktrees_emits_rescue_event(repo: Path, store: Store, bus:
     wt_path = wt_dir / "t_dirty"
     _git(["worktree", "add", "-b", "m/t_dirty/0", str(wt_path), "HEAD"], cwd=repo)
     await store.execute(
-        "INSERT INTO tasks (id, project, status, kind, summary) VALUES (?, ?, ?, ?, ?)",
-        ("t_dirty", "repo", "cancelled", "feature", "cancelled"),
+        "INSERT INTO tasks (id, project, status, summary) VALUES (?, ?, ?, ?)",
+        ("t_dirty", "repo", "cancelled", "cancelled")
     )
     (wt_path / "partial.py").write_text("x = 1")
 
@@ -230,8 +230,8 @@ async def test_clean_worktrees_emits_cleaned_event(repo: Path, store: Store, bus
     wt_path = wt_dir / "t_clean"
     _git(["worktree", "add", "-b", "m/t_clean/0", str(wt_path), "HEAD"], cwd=repo)
     await store.execute(
-        "INSERT INTO tasks (id, project, status, kind, summary) VALUES (?, ?, ?, ?, ?)",
-        ("t_clean", "repo", "done", "feature", "done"),
+        "INSERT INTO tasks (id, project, status, summary) VALUES (?, ?, ?, ?)",
+        ("t_clean", "repo", "done", "done")
     )
 
     await cleaner.clean_worktrees(repo)

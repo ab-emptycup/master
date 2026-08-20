@@ -59,9 +59,9 @@ async def test_send_tracks_input_tokens(
 
     # Create a task first
     await store.execute(
-        "INSERT INTO tasks (id, project, status, kind, summary) "
-        "VALUES (?, ?, ?, ?, ?)",
-        ("t1", "proj", "running", "feature", "test task"),
+        "INSERT INTO tasks (id, project, status, summary) "
+        "VALUES (?, ?, ?, ?)",
+        ("t1", "proj", "running", "test task"),
     )
 
     session = await pool.acquire(Role.WORKER, task_id="t1")

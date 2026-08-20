@@ -21,8 +21,8 @@ async def store(tmp_path: Path):
     await initialize(s)
     # Insert a dummy task so foreign key on inbox works
     await s.execute(
-        "INSERT INTO tasks (id, project, status, kind, summary) VALUES (?, ?, ?, ?, ?)",
-        ("task-1", "myapp", "planning", "feature", "test task"),
+        "INSERT INTO tasks (id, project, status, summary) VALUES (?, ?, ?, ?)",
+        (("task-1", "myapp", "planning", "test task")),
     )
     yield s
     await s.close()
@@ -80,8 +80,8 @@ async def test_pending_returns_cards(inbox: InboxManager) -> None:
 async def test_pending_filters_by_task(inbox: InboxManager, store: Store) -> None:
     # Add another task
     await store.execute(
-        "INSERT INTO tasks (id, project, status, kind, summary) VALUES (?, ?, ?, ?, ?)",
-        ("task-2", "myapp", "planning", "feature", "other task"),
+        "INSERT INTO tasks (id, project, status, summary) VALUES (?, ?, ?, ?)",
+        (("task-2", "myapp", "planning", "other task")),
     )
     await inbox.create_card("task-1", _make_questions())
     await inbox.create_card("task-2", [_make_questions()[0]])

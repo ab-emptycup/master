@@ -29,7 +29,7 @@ async def test_explore_calls_api():
     mock_client.messages.create = AsyncMock(return_value=mock_response)
     adapter._client = mock_client
 
-    result = await adapter.explore("how does auth work", "research", cwd=Path("/tmp"))
+    result = await adapter.explore("how does auth work", cwd=Path("/tmp"))
     assert isinstance(result, ExploreResult)
     assert "found things" in result.summary
 
@@ -47,7 +47,7 @@ async def test_plan_calls_api():
     mock_client.messages.create = AsyncMock(return_value=mock_response)
     adapter._client = mock_client
 
-    result = await adapter.plan("add feature", "feature", cwd=Path("/tmp"))
+    result = await adapter.plan("add feature", cwd=Path("/tmp"))
     assert isinstance(result, PlanResult)
 
 

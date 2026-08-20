@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from master.core.enums import Role, TaskKind, TaskStatus, WorkerStatus
+from master.core.enums import Role, TaskStatus, WorkerStatus
 from master.core.entities import Answer, Task
 from master.db.schema import initialize
 from master.db.store import Store
@@ -99,15 +99,15 @@ def project(tmp_path: Path) -> ProjectConfig:
 
 async def _insert_task(store: Store, task: Task) -> None:
     await store.execute(
-        "INSERT INTO tasks (id, project, status, kind, summary) VALUES (?, ?, ?, ?, ?)",
-        (task.id, task.project, task.status.value, task.kind.value, task.summary),
+        "INSERT INTO tasks (id, project, status, summary) VALUES (?, ?, ?, ?)",
+        (task.id, task.project, task.status.value, task.summary),
     )
 
 
 def _make_task(task_id: str = "t1", summary: str = "add greeting") -> Task:
     return Task(
         id=task_id, project="myapp",
-        status=TaskStatus.QUEUED, kind=TaskKind.FEATURE,
+        status=TaskStatus.QUEUED,
         summary=summary,
     )
 
@@ -561,10 +561,10 @@ async def test_self_execute_uses_worktree(tmp_path: Path) -> None:
     inbox = InboxManager(s, bus)
 
     task = Task(id="t-self", project="myapp", status=TaskStatus.QUEUED,
-                kind=TaskKind.FEATURE, summary="add a file")
+                summary="add a file")
     await s.execute(
-        "INSERT INTO tasks (id, project, status, kind, summary) VALUES (?, ?, ?, ?, ?)",
-        (task.id, task.project, task.status.value, task.kind.value, task.summary),
+        "INSERT INTO tasks (id, project, status, summary) VALUES (?, ?, ?, ?)",
+        (task.id, task.project, task.status.value, task.summary),
     )
 
     planner = Planner(s, bus, worktrees=wt_mgr, inbox=inbox, project=project, pool=mock_pool, workers=worker_mgr)
@@ -623,9 +623,9 @@ async def test_integrate_auto_commits_dirty_worktree(tmp_path: Path) -> None:
     (wt_path / "dirty.py").write_text("# uncommitted work")
 
     await s.execute(
-        "INSERT INTO tasks (id, project, status, kind, summary, worktree_path) "
-        "VALUES (?, ?, ?, ?, ?, ?)",
-        ("t-dirty", "myapp", "integrating", "feature", "dirty test", str(wt_path)),
+        "INSERT INTO tasks (id, project, status, summary, worktree_path) "
+        "VALUES (?, ?, ?, ?, ?)",
+        ("t-dirty", "myapp", "integrating", "dirty test", str(wt_path)),
     )
 
     mock_pool = AsyncMock(spec=SessionPool)
@@ -637,7 +637,7 @@ async def test_integrate_auto_commits_dirty_worktree(tmp_path: Path) -> None:
     planner = Planner(s, bus, worktrees=wt_mgr, inbox=inbox, project=project, pool=mock_pool, workers=worker_mgr)
     await planner._integrate(Task(
         id="t-dirty", project="myapp", status=TaskStatus.INTEGRATING,
-        kind=TaskKind.FEATURE, summary="dirty test",
+        summary="dirty test",
     ))
 
     # The dirty file should be committed and merged into repo
@@ -679,12 +679,12 @@ async def test_planner_uses_target_ref_as_base(tmp_path):
 
         task = Task(
             id="t1", project="master", status=TaskStatus.QUEUED,
-            kind=TaskKind.FEATURE, summary="add login", target_ref="v3",
+            summary="add login", target_ref="v3",
         )
         await store.execute(
-            "INSERT INTO tasks (id, project, status, kind, summary, target_ref) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (task.id, task.project, "queued", "feature", task.summary, "v3"),
+            "INSERT INTO tasks (id, project, status, summary, target_ref) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (task.id, task.project, "queued", task.summary, "v3"),
         )
 
         planner = Planner(store, bus, worktrees=mock_worktrees, inbox=inbox, project=project, pool=pool, workers=workers)
@@ -725,12 +725,12 @@ async def test_planner_merges_into_target_worktree(tmp_path):
 
         task = Task(
             id="t2", project="master", status=TaskStatus.QUEUED,
-            kind=TaskKind.FEATURE, summary="add logout", target_ref="v3",
+            summary="add logout", target_ref="v3",
         )
         await store.execute(
-            "INSERT INTO tasks (id, project, status, kind, summary, target_ref) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (task.id, task.project, "queued", "feature", task.summary, "v3"),
+            "INSERT INTO tasks (id, project, status, summary, target_ref) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (task.id, task.project, "queued", task.summary, "v3"),
         )
 
         planner = Planner(store, bus, worktrees=mock_worktrees, inbox=inbox, project=project, pool=pool, workers=workers)
@@ -775,12 +775,13 @@ async def test_research_task_skips_worktree(tmp_path):
 
         task = Task(
             id="t-research", project="master", status=TaskStatus.QUEUED,
-            kind=TaskKind.RESEARCH, summary="investigate caching",
+            summary="investigate caching",
+            scope=("explore",),
         )
         await store.execute(
-            "INSERT INTO tasks (id, project, status, kind, summary) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (task.id, task.project, "queued", "research", task.summary),
+            "INSERT INTO tasks (id, project, status, summary) "
+            "VALUES (?, ?, ?, ?)",
+            (task.id, task.project, "queued", task.summary),
         )
 
         planner = Planner(store, bus, worktrees=mock_worktrees, inbox=inbox, project=project, pool=pool, workers=workers)
@@ -812,12 +813,13 @@ async def test_research_task_skips_integrating(tmp_path):
 
         task = Task(
             id="t-research2", project="master", status=TaskStatus.QUEUED,
-            kind=TaskKind.RESEARCH, summary="explore options",
+            summary="explore options",
+            scope=("explore",),
         )
         await store.execute(
-            "INSERT INTO tasks (id, project, status, kind, summary) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (task.id, task.project, "queued", "research", task.summary),
+            "INSERT INTO tasks (id, project, status, summary) "
+            "VALUES (?, ?, ?, ?)",
+            (task.id, task.project, "queued", task.summary),
         )
 
         planner = Planner(store, bus, worktrees=mock_worktrees, inbox=inbox, project=project, pool=pool, workers=workers)
@@ -868,12 +870,12 @@ async def test_planner_enters_waiting_on_questions(tmp_path):
 
         task = Task(
             id="t-wait", project="master", status=TaskStatus.QUEUED,
-            kind=TaskKind.FEATURE, summary="add feature",
+            summary="add feature",
         )
         await store.execute(
-            "INSERT INTO tasks (id, project, status, kind, summary) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (task.id, task.project, "queued", "feature", task.summary),
+            "INSERT INTO tasks (id, project, status, summary) "
+            "VALUES (?, ?, ?, ?)",
+            (task.id, task.project, "queued", task.summary),
         )
 
         # Pre-answer the inbox so _gather_input doesn't block
@@ -920,12 +922,12 @@ async def test_planner_cancellation_sets_cancelled_status(tmp_path):
 
         task = Task(
             id="t-cancel", project="master", status=TaskStatus.QUEUED,
-            kind=TaskKind.FEATURE, summary="cancel me",
+            summary="cancel me",
         )
         await store.execute(
-            "INSERT INTO tasks (id, project, status, kind, summary) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (task.id, task.project, "queued", "feature", task.summary),
+            "INSERT INTO tasks (id, project, status, summary) "
+            "VALUES (?, ?, ?, ?)",
+            (task.id, task.project, "queued", task.summary),
         )
 
         planner = Planner(store, bus, worktrees=mock_worktrees, inbox=inbox, project=project, pool=pool, workers=workers)

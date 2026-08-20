@@ -6,7 +6,7 @@ import re
 
 from master.config import ProjectConfig
 from master.core.entities import RouteResult
-from master.core.enums import Role, RouteAction, TaskKind
+from master.core.enums import Role, RouteAction
 from master.db.store import Store
 from master.events.bus import EventBus
 from master.events.types import EventType
@@ -67,12 +67,6 @@ class MasterRouter:
                     task_id=item.task_id,
                     data={"message": item.feedback_message, "method": "llm"},
                 )
-            elif item.action == RouteAction.BRAINSTORM:
-                await self._bus.emit(
-                    EventType.INPUT_ROUTED,
-                    project=item.project,
-                    data={"summary": item.summary, "topic": item.topic, "method": "llm"},
-                )
             else:
                 await self._bus.emit(
                     EventType.INPUT_ROUTED, project=item.project,
@@ -102,7 +96,15 @@ class MasterRouter:
         return None
 
     def _parse_item(self, data: dict, original_text: str) -> RouteResult:
-        action = RouteAction(data.get("action", "task"))
+        raw_action = data.get("action", "task")
+        # LLM may still return "brainstorm" — treat as task with explore scope
+        if raw_action == "brainstorm":
+            raw_action = "task"
+            data.setdefault("scope", ["explore", "design"])
+        try:
+            action = RouteAction(raw_action)
+        except ValueError:
+            action = RouteAction.TASK
         if action == RouteAction.ANSWER:
             return RouteResult(
                 project="",
@@ -125,22 +127,6 @@ class MasterRouter:
                 feedback_message=data.get("message", ""),
                 summary=original_text,
             )
-        if action == RouteAction.BRAINSTORM:
-            raw_project = data.get("project", "")
-            canonical = self._resolve_project(raw_project)
-            if not canonical:
-                return RouteResult(
-                    project="",
-                    action=RouteAction.CLARIFY,
-                    question=f"Which project for brainstorming: {data.get('topic', original_text)}",
-                    summary=original_text,
-                )
-            return RouteResult(
-                project=canonical,
-                action=RouteAction.BRAINSTORM,
-                topic=data.get("topic", data.get("summary", original_text)),
-                summary=data.get("summary", original_text),
-            )
         raw_project = data.get("project", "")
         canonical = self._resolve_project(raw_project)
         if not canonical:
@@ -150,10 +136,16 @@ class MasterRouter:
                 question=f"Which project does this belong to: {data.get('summary', original_text)}",
                 summary=original_text,
             )
+        # Map scope from the response
+        scope = data.get("scope")
+        if isinstance(scope, list):
+            scope = tuple(scope)
+        elif not scope:
+            scope = ("plan", "implement", "review")
         return RouteResult(
             project=canonical,
             action=RouteAction.TASK,
-            kind=TaskKind(data.get("kind", "feature")),
+            scope=scope,
             target_ref=data.get("target_ref"),
             summary=data.get("summary", original_text),
         )

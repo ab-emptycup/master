@@ -21,12 +21,12 @@ async def wired(tmp_path):
     inbox = InboxManager(store, bus)
     # Create task rows that inbox FK references
     await store.execute(
-        "INSERT INTO tasks (id, project, status, kind, summary) VALUES (?, ?, ?, ?, ?)",
-        ("task-auth", "myapp", "queued", "feature", "add auth"),
+        "INSERT INTO tasks (id, project, status, summary) VALUES (?, ?, ?, ?)",
+        ("task-auth", "myapp", "queued", "add auth")
     )
     await store.execute(
-        "INSERT INTO tasks (id, project, status, kind, summary) VALUES (?, ?, ?, ?, ?)",
-        ("task-1", "myapp", "queued", "feature", "test task"),
+        "INSERT INTO tasks (id, project, status, summary) VALUES (?, ?, ?, ?)",
+        ("task-1", "myapp", "queued", "test task")
     )
     yield store, bus, inbox
     await store.close()

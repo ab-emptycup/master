@@ -8,7 +8,7 @@ import pytest
 
 from master.config import ProjectConfig
 from master.core.entities import Session
-from master.core.enums import Role, RouteAction, TaskKind
+from master.core.enums import Role, RouteAction
 from master.db.schema import initialize
 from master.db.store import Store
 from master.events.bus import EventBus
@@ -240,7 +240,6 @@ async def test_route_task_with_action_field(
     assert len(items) == 1
     assert items[0].action == RouteAction.TASK
     assert items[0].project == "backend"
-    assert items[0].kind == TaskKind.BUG
     assert items[0].summary == "fix crash"
 
 
@@ -359,7 +358,6 @@ async def test_route_items_format_with_single_task(
     items = await router.route("fix the crash")
     assert len(items) == 1
     assert items[0].project == "backend"
-    assert items[0].kind == TaskKind.BUG
 
 
 @pytest.mark.asyncio
@@ -467,9 +465,8 @@ async def test_route_brainstorm_action(
     ]}))
     items = await router.route("let's think about how caching should work")
     assert len(items) == 1
-    assert items[0].action == RouteAction.BRAINSTORM
+    assert items[0].action == RouteAction.TASK
     assert items[0].project == "myapp"
-    assert items[0].topic == "caching strategy"
 
 
 @pytest.mark.asyncio
@@ -507,7 +504,7 @@ async def test_route_brainstorm_mixed_with_task(
     ]}))
     items = await router.route("think about caching and fix the crash")
     assert len(items) == 2
-    assert items[0].action == RouteAction.BRAINSTORM
+    assert items[0].action == RouteAction.TASK
     assert items[1].action == RouteAction.TASK
 
 

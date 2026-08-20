@@ -45,8 +45,8 @@ async def test_queue_rows_are_colored_by_status_without_status_words(tmp_path: P
             }
             for status, (_, summary) in statuses.items():
                 await app._store.execute(
-                    "INSERT INTO tasks (id, project, status, kind, summary) "
-                    "VALUES (?, 'myapp', ?, 'feature', ?)",
+                    "INSERT INTO tasks (id, project, status, summary) "
+                    "VALUES (?, 'myapp', ?, ?)",
                     (f"{status}-task", status, summary),
                 )
 
@@ -98,8 +98,8 @@ async def test_completed_queue_rows_are_colored_by_status(tmp_path: Path) -> Non
             }
             for status, (_, summary) in statuses.items():
                 await app._store.execute(
-                    "INSERT INTO tasks (id, project, status, kind, summary) "
-                    "VALUES (?, 'myapp', ?, 'feature', ?)",
+                    "INSERT INTO tasks (id, project, status, summary) "
+                    "VALUES (?, 'myapp', ?, ?)",
                     (f"{status}-task", status, summary),
                 )
 
@@ -144,8 +144,8 @@ async def test_queue_token_counts_are_dark_grey(tmp_path: Path) -> None:
         try:
             await app._store.execute(
                 "INSERT INTO tasks "
-                "(id, project, status, kind, summary, output_tokens) "
-                "VALUES ('done-task', 'myapp', 'done', 'feature', 'finished task', 23300)"
+                "(id, project, status, summary, output_tokens) "
+                "VALUES ('done-task', 'myapp', 'done', 'finished task', 23300)"
             )
 
             await app._refresh_task_queue()
@@ -197,8 +197,8 @@ async def test_completed_queue_rows_are_grouped_by_project(tmp_path: Path) -> No
             ):
                 await app._store.execute(
                     "INSERT INTO tasks "
-                    "(id, project, status, kind, summary, updated_at) "
-                    "VALUES (?, ?, 'done', 'feature', ?, ?)",
+                    "(id, project, status, summary, updated_at) "
+                    "VALUES (?, ?, 'done', ?, ?)",
                     (task_id, project, summary, updated_at),
                 )
 
@@ -259,8 +259,8 @@ async def test_queue_shows_active_and_terminal_tasks_in_project_order(tmp_path: 
             ):
                 await app._store.execute(
                     "INSERT INTO tasks "
-                    "(id, project, status, kind, summary, created_at, updated_at) "
-                    "VALUES (?, ?, ?, 'feature', ?, ?, ?)",
+                    "(id, project, status, summary, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
                     row,
                 )
 
@@ -312,16 +312,16 @@ async def test_queue_global_limit_prioritizes_active_tasks_across_projects(
         try:
             for project in ("alpha", "beta"):
                 await app._store.execute(
-                    "INSERT INTO tasks (id, project, status, kind, summary) "
-                    "VALUES (?, ?, 'running', 'feature', ?)",
+                    "INSERT INTO tasks (id, project, status, summary) "
+                    "VALUES (?, ?, 'running', ?)",
                     (f"{project}-active", project, f"{project} active"),
                 )
             for index in range(32):
                 project = "alpha" if index % 2 == 0 else "beta"
                 await app._store.execute(
                     "INSERT INTO tasks "
-                    "(id, project, status, kind, summary, updated_at) "
-                    "VALUES (?, ?, 'done', 'feature', ?, ?)",
+                    "(id, project, status, summary, updated_at) "
+                    "VALUES (?, ?, 'done', ?, ?)",
                     (
                         f"terminal-{index:02d}",
                         project,
@@ -388,8 +388,8 @@ async def test_queue_project_filter_survives_refresh_and_can_return_to_all(
         try:
             for project in ("alpha", "beta"):
                 await app._store.execute(
-                    "INSERT INTO tasks (id, project, status, kind, summary) "
-                    "VALUES (?, ?, 'queued', 'feature', ?)",
+                    "INSERT INTO tasks (id, project, status, summary) "
+                    "VALUES (?, ?, 'queued', ?)",
                     (f"{project}-task", project, f"{project} task"),
                 )
 
@@ -442,8 +442,8 @@ async def test_queue_project_filter_shows_empty_state(tmp_path: Path) -> None:
 
         try:
             await app._store.execute(
-                "INSERT INTO tasks (id, project, status, kind, summary) "
-                "VALUES ('alpha-task', 'alpha', 'queued', 'feature', 'alpha task')",
+                "INSERT INTO tasks (id, project, status, summary) "
+                "VALUES ('alpha-task', 'alpha', 'queued', 'alpha task')",
             )
 
             await app._set_queue_project("beta")
@@ -485,13 +485,13 @@ async def test_queue_project_filter_is_applied_before_row_limit(tmp_path: Path) 
         try:
             for index in range(30):
                 await app._store.execute(
-                    "INSERT INTO tasks (id, project, status, kind, summary, created_at) "
-                    "VALUES (?, 'alpha', 'queued', 'feature', ?, ?)",
+                    "INSERT INTO tasks (id, project, status, summary, created_at) "
+                    "VALUES (?, 'alpha', 'queued', ?, ?)",
                     (f"alpha-{index:02d}", f"alpha {index:02d}", f"2026-01-01T00:{index:02d}:00"),
                 )
             await app._store.execute(
-                "INSERT INTO tasks (id, project, status, kind, summary, created_at) "
-                "VALUES ('beta-task', 'beta', 'queued', 'feature', 'beta visible', "
+                "INSERT INTO tasks (id, project, status, summary, created_at) "
+                "VALUES ('beta-task', 'beta', 'queued', 'beta visible', "
                 "'2026-01-02T00:00:00')",
             )
 
@@ -532,8 +532,8 @@ async def test_queue_selection_does_not_delete_tasks_and_survives_restart(
             for index in range(35):
                 await first_app._store.execute(
                     "INSERT INTO tasks "
-                    "(id, project, status, kind, summary, updated_at) "
-                    "VALUES (?, 'myapp', 'done', 'feature', ?, ?)",
+                    "(id, project, status, summary, updated_at) "
+                    "VALUES (?, 'myapp', 'done', ?, ?)",
                     (
                         f"task-{index:02d}",
                         f"persisted {index:02d}",
@@ -592,8 +592,8 @@ async def test_clearq_is_global_while_queue_is_project_filtered(tmp_path: Path) 
                 ("done-task", "beta", "done"),
             ):
                 await app._store.execute(
-                    "INSERT INTO tasks (id, project, status, kind, summary) "
-                    "VALUES (?, ?, ?, 'feature', ?)",
+                    "INSERT INTO tasks (id, project, status, summary) "
+                    "VALUES (?, ?, ?, ?)",
                     (task_id, project, status, task_id),
                 )
 
@@ -647,8 +647,8 @@ async def test_clearq_clears_queue_panel(tmp_path: Path) -> None:
 
         try:
             await app._store.execute(
-                "INSERT INTO tasks (id, project, status, kind, summary) "
-                "VALUES ('old-task', 'myapp', 'done', 'feature', 'old task')",
+                "INSERT INTO tasks (id, project, status, summary) "
+                "VALUES ('old-task', 'myapp', 'done', 'old task')",
             )
 
             await app._handle_input("/clearq")
@@ -695,8 +695,8 @@ async def test_clearq_suppression_resets_on_new_task(tmp_path: Path) -> None:
 
             # Simulate new task creation via _handle_input's task path
             await app._store.execute(
-                "INSERT INTO tasks (id, project, status, kind, summary) "
-                "VALUES ('new-task', 'myapp', 'done', 'feature', 'new task')",
+                "INSERT INTO tasks (id, project, status, summary) "
+                "VALUES ('new-task', 'myapp', 'done', 'new task')",
             )
             app._queue_cleared = False
 

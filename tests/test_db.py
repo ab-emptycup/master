@@ -40,8 +40,8 @@ async def test_store_execute_and_fetch(store: Store) -> None:
     async with store:
         await initialize(store)
         await store.execute(
-            "INSERT INTO tasks (id, project, status, kind, summary) VALUES (?, ?, ?, ?, ?)",
-            ("t1", "myapp", "queued", "feature", "add login"),
+            "INSERT INTO tasks (id, project, status, summary) VALUES (?, ?, ?, ?)",
+            ("t1", "myapp", "queued", "add login")
         )
         row = await store.fetch_one("SELECT * FROM tasks WHERE id = ?", ("t1",))
         assert row is not None
@@ -63,8 +63,8 @@ async def test_transaction_commits_on_success(store: Store) -> None:
         await initialize(store)
         async with store.transaction():
             await store.execute(
-                "INSERT INTO tasks (id, project, status, kind, summary) VALUES (?, ?, ?, ?, ?)",
-                ("t1", "myapp", "queued", "feature", "test"),
+                "INSERT INTO tasks (id, project, status, summary) VALUES (?, ?, ?, ?)",
+                ("t1", "myapp", "queued", "test")
             )
         count = await store.fetch_val("SELECT COUNT(*) FROM tasks")
         assert count == 1
@@ -77,8 +77,8 @@ async def test_transaction_rolls_back_on_error(store: Store) -> None:
         with pytest.raises(ValueError):
             async with store.transaction():
                 await store.execute(
-                    "INSERT INTO tasks (id, project, status, kind, summary) VALUES (?, ?, ?, ?, ?)",
-                    ("t1", "myapp", "queued", "feature", "test"),
+                    "INSERT INTO tasks (id, project, status, summary) VALUES (?, ?, ?, ?)",
+                    ("t1", "myapp", "queued", "test")
                 )
                 raise ValueError("boom")
         count = await store.fetch_val("SELECT COUNT(*) FROM tasks")

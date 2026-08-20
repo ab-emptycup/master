@@ -32,7 +32,7 @@ async def test_explore_returns_explore_result():
         patch.object(adapter, "_query", new_callable=AsyncMock, return_value="found relevant code"),
         patch.object(adapter, "_ensure_client", new_callable=AsyncMock),
     ):
-        result = await adapter.explore("fix bug", "bug", cwd=Path("/tmp"))
+        result = await adapter.explore("fix bug", cwd=Path("/tmp"))
 
     assert isinstance(result, ExploreResult)
     assert "found relevant code" in result.summary
@@ -47,7 +47,7 @@ async def test_design_returns_design_result():
         patch.object(adapter, "_query", new_callable=AsyncMock, return_value="proposed approach"),
         patch.object(adapter, "_ensure_client", new_callable=AsyncMock),
     ):
-        result = await adapter.design("add auth", "feature", cwd=Path("/tmp"))
+        result = await adapter.design("add auth", cwd=Path("/tmp"))
 
     assert isinstance(result, DesignResult)
     assert "proposed approach" in result.summary
@@ -62,7 +62,7 @@ async def test_plan_returns_plan_result():
         patch.object(adapter, "_query", new_callable=AsyncMock, return_value="step 1, step 2"),
         patch.object(adapter, "_ensure_client", new_callable=AsyncMock),
     ):
-        result = await adapter.plan("add feature", "feature", cwd=Path("/tmp"))
+        result = await adapter.plan("add feature", cwd=Path("/tmp"))
 
     assert isinstance(result, PlanResult)
     assert not result.already_done
@@ -77,7 +77,7 @@ async def test_plan_detects_already_done():
         adapter, "_query", new_callable=AsyncMock,
         return_value="This is already implemented in auth.py",
     ), patch.object(adapter, "_ensure_client", new_callable=AsyncMock):
-        result = await adapter.plan("add auth", "feature", cwd=Path("/tmp"))
+        result = await adapter.plan("add auth", cwd=Path("/tmp"))
 
     assert result.already_done
 
@@ -189,7 +189,7 @@ async def test_run_full_scope():
         ),
     ):
         result = await adapter.run(
-            "fix bug", "bug",
+            "fix bug",
             scope=("plan", "implement", "review"),
             cwd=Path("/tmp"),
         )
@@ -211,7 +211,7 @@ async def test_run_brainstorm_scope():
         patch.object(adapter, "_ensure_client", new_callable=AsyncMock),
     ):
         result = await adapter.run(
-            "think about auth", "brainstorm",
+            "think about auth",
             scope=("explore", "design"),
             cwd=Path("/tmp"),
         )

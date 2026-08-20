@@ -176,7 +176,7 @@ async def test_app_handle_input_routes(app: MasterApp) -> None:
         await app.start()
         from master.core.entities import RouteResult
         app._router.route = AsyncMock(return_value=[RouteResult(
-            project="myapp", kind="feature", summary="add login"
+            project="myapp", summary="add login"
         )])
 
         await app._handle_input("add login to myapp")
@@ -291,7 +291,7 @@ async def test_app_tracks_planner_tasks(app: MasterApp) -> None:
         await app.start()
         from master.core.entities import RouteResult
         app._router.route = AsyncMock(return_value=[RouteResult(
-            project="myapp", kind="feature", summary="test task"
+            project="myapp", summary="test task"
         )])
 
         await app._handle_input("test task")
@@ -349,7 +349,7 @@ async def test_planner_crash_emits_task_failed(config: MasterConfig) -> None:
     app._router = MasterRouter(app._store, app._bus, None, config.projects)
     from master.core.entities import RouteResult
     app._router.route = AsyncMock(return_value=[RouteResult(
-        project="myapp", kind="feature", summary="tell me a joke",
+        project="myapp", summary="tell me a joke",
     )])
 
     with patch("master.app.Planner") as mock_planner_cls:
@@ -455,7 +455,7 @@ async def test_app_planner_crash_logged(app: MasterApp, caplog) -> None:
         await app.start()
         from master.core.entities import RouteResult
         app._router.route = AsyncMock(return_value=[RouteResult(
-            project="myapp", kind="feature", summary="crash task"
+            project="myapp", summary="crash task"
         )])
 
         with caplog.at_level(logging.ERROR, logger="master.app"):

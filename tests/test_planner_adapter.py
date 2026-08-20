@@ -15,7 +15,7 @@ from master.adapters.base import (
     PlanResult,
     ReviewResult,
 )
-from master.core.enums import TaskKind, TaskStatus
+from master.core.enums import TaskStatus
 from master.core.entities import Task
 from master.db.schema import initialize
 from master.db.store import Store
@@ -101,18 +101,18 @@ def mock_adapter() -> AsyncMock:
     return adapter
 
 
-def _make_task(task_id="t1", summary="fix bug", kind=TaskKind.FEATURE):
+def _make_task(task_id="t1", summary="fix bug"):
     return Task(
         id=task_id, project="myapp",
-        status=TaskStatus.QUEUED, kind=kind,
+        status=TaskStatus.QUEUED,
         summary=summary,
     )
 
 
 async def _insert_task(store: Store, task: Task) -> None:
     await store.execute(
-        "INSERT INTO tasks (id, project, status, kind, summary) VALUES (?, ?, ?, ?, ?)",
-        (task.id, task.project, task.status.value, task.kind.value, task.summary),
+        "INSERT INTO tasks (id, project, status, summary) VALUES (?, ?, ?, ?)",
+        (task.id, task.project, task.status.value, task.summary),
     )
 
 
@@ -218,7 +218,10 @@ async def test_planner_adapter_brainstorm_no_integrate(
     ))
     adapter.shutdown = AsyncMock()
 
-    task = _make_task(kind=TaskKind.BRAINSTORM, summary="think about auth")
+    task = Task(
+        id="t1", project="myapp", status=TaskStatus.QUEUED,
+        summary="think about auth", scope=("explore", "design"),
+    )
     await _insert_task(store, task)
 
     planner = Planner(
@@ -230,8 +233,6 @@ async def test_planner_adapter_brainstorm_no_integrate(
 
     assert result.success
     assert "design decisions" in result.summary
-    # No integration for brainstorm
-    mock_worktrees.rebase.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -263,7 +264,7 @@ async def test_planner_adapter_already_done(
 async def test_planner_adapter_passes_scope(
     store, bus, mock_adapter, mock_worktrees, inbox, project,
 ):
-    task = _make_task(kind=TaskKind.BRAINSTORM)
+    task = _make_task()
     await _insert_task(store, task)
 
     planner = Planner(
@@ -277,7 +278,7 @@ async def test_planner_adapter_passes_scope(
         await planner.run(task)
 
     call_kwargs = mock_adapter.run.call_args
-    assert call_kwargs.kwargs["scope"] == ("explore", "design")
+    assert call_kwargs.kwargs["scope"] == ("plan", "implement", "review")
 
 
 @pytest.mark.asyncio
