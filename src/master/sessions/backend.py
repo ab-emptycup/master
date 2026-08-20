@@ -45,6 +45,10 @@ class AgentBackend(ABC):
     async def get_output_tokens(self, session_id: str) -> int:
         """Return cumulative output tokens for a session."""
 
+    async def get_input_tokens(self, session_id: str) -> int:
+        """Return cumulative input tokens for a session. Optional — defaults to 0."""
+        return 0
+
     @abstractmethod
     async def shutdown(self) -> None:
         """Release all backend resources."""

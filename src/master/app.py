@@ -581,7 +581,8 @@ class MasterApp:
         project_filter = "WHERE t.project = ? " if self._queue_project else ""
         params = (self._queue_project,) if self._queue_project else ()
         query = (
-            "SELECT t.id, t.project, t.status, t.kind, t.summary, t.output_tokens, "
+            "SELECT t.id, t.project, t.status, t.kind, t.summary, "
+            "t.output_tokens, t.input_tokens, "
             "t.target_ref, "
             "(SELECT COUNT(*) FROM workers w WHERE w.task_id = t.id "
             " AND w.status IN ('starting', 'running')) as active_workers "
@@ -669,7 +670,12 @@ class MasterApp:
 
     def _render_task_line(self, row: Any, indent: str = "  ") -> Text:
         status = row["status"]
-        tokens = _format_tokens(row.get("output_tokens", 0))
+        is_terminal = status in ("done", "failed", "cancelled")
+        token_count = (
+            row.get("output_tokens", 0) if is_terminal
+            else row.get("input_tokens", 0)
+        )
+        tokens = _format_tokens(token_count)
         summary = row["summary"]
         if status in ("done", "failed", "cancelled"):
             icon = "✓" if status == "done" else "✗"

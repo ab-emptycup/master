@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from master.db.store import Store
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 _TABLES = """
 CREATE TABLE IF NOT EXISTS events (
@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     kind TEXT NOT NULL DEFAULT 'feature',
     summary TEXT NOT NULL DEFAULT '',
     output_tokens INTEGER NOT NULL DEFAULT 0,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
     planner_session TEXT,
     worktree_path TEXT,
     target_ref TEXT,
@@ -162,6 +163,7 @@ _MIGRATIONS = {
         "ALTER TABLE tasks ADD COLUMN target_ref TEXT",
         "UPDATE tasks SET kind = 'research' WHERE kind = 'investigation'",
     ],
+    4: ["ALTER TABLE tasks ADD COLUMN input_tokens INTEGER NOT NULL DEFAULT 0"],
 }
 
 

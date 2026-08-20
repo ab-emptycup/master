@@ -46,7 +46,7 @@ def pool(store: Store, bus: EventBus, mock_backend: AgentBackend) -> SessionPool
 
 
 def test_default_llm_timeout_is_120_seconds() -> None:
-    assert DEFAULT_LLM_TIMEOUT == 120.0
+    assert DEFAULT_LLM_TIMEOUT == 600.0
 
 
 @pytest.mark.asyncio

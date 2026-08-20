@@ -14,7 +14,7 @@ from master.sessions.backend import AgentBackend
 logger = logging.getLogger(__name__)
 
 DEFAULT_IDLE_TIMEOUT = 900.0
-DEFAULT_LLM_TIMEOUT = 120.0
+DEFAULT_LLM_TIMEOUT = 600.0
 
 ROLE_PERMISSIONS: dict[Role, str] = {
     Role.WORKER: "allow",
@@ -116,7 +116,8 @@ class SessionPool:
         if not row:
             raise ValueError(f"session {session_id} not found")
         task_id = row.get("task_id")
-        tokens_before = await self._backend.get_output_tokens(session_id)
+        out_before = await self._backend.get_output_tokens(session_id)
+        in_before = await self._backend.get_input_tokens(session_id)
         for attempt in range(max_retries + 1):
             try:
                 result = await asyncio.wait_for(
@@ -124,12 +125,19 @@ class SessionPool:
                     timeout=timeout,
                 )
                 if task_id:
-                    tokens_after = await self._backend.get_output_tokens(session_id)
-                    delta = max(0, tokens_after - tokens_before)
-                    if delta > 0:
+                    out_after = await self._backend.get_output_tokens(session_id)
+                    in_after = await self._backend.get_input_tokens(session_id)
+                    out_delta = max(0, out_after - out_before)
+                    in_delta = max(0, in_after - in_before)
+                    if out_delta > 0:
                         await self._store.execute(
                             "UPDATE tasks SET output_tokens = output_tokens + ? "
-                            "WHERE id = ?", (delta, task_id),
+                            "WHERE id = ?", (out_delta, task_id),
+                        )
+                    if in_delta > 0:
+                        await self._store.execute(
+                            "UPDATE tasks SET input_tokens = input_tokens + ? "
+                            "WHERE id = ?", (in_delta, task_id),
                         )
                 return result
             except (TimeoutError, asyncio.TimeoutError):

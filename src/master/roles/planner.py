@@ -172,13 +172,14 @@ class Planner:
                     pass
                 raise  # re-raise so asyncio cancellation propagates
             await self._set_status(task.id, TaskStatus.FAILED)
+            error_msg = str(exc) or f"{type(exc).__name__}: session timed out"
             await self._bus.emit(
                 EventType.TASK_FAILED, task_id=task.id,
-                data={"error": str(exc)},
+                data={"error": error_msg},
             )
             return TaskResult(
                 task_id=task.id, success=False,
-                summary="", error=str(exc),
+                summary="", error=error_msg,
             )
         finally:
             for wid in self._worker_session_ids:
