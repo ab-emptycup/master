@@ -1,0 +1,233 @@
+"""AgentAdapter — Claude Agent SDK with ClaudeSDKClient.
+
+One client per adapter instance. Context carries across
+explore → design → plan → execute → review.
+Plan mode for thinking phases, bypassPermissions for execution.
+canUseTool bridges AskUserQuestion to inbox via ask_user().
+git diff for ground-truth files_changed.
+"""
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+
+from master.adapters.base import (
+    DesignResult,
+    ExecutionResult,
+    ExploreResult,
+    ModelAdapter,
+    PlanResult,
+    ReviewResult,
+)
+from master.core.entities import Question
+from master.inbox.manager import InboxManager
+
+logger = logging.getLogger(__name__)
+
+FULL_TOOLS = ["Read", "Write", "Edit", "Bash", "Grep", "Glob"]
+
+
+class AgentAdapter(ModelAdapter):
+    """ModelAdapter backed by the Claude Agent SDK.
+
+    One ClaudeSDKClient per adapter instance. Context carries across
+    phases. Plan mode for explore/design/plan, bypassPermissions for
+    execute/review.
+    """
+
+    def __init__(
+        self,
+        model: str = "claude-sonnet-5",
+        *,
+        inbox: InboxManager | None,
+        task_id: str,
+    ) -> None:
+        super().__init__(inbox=inbox, task_id=task_id)
+        self._model = model
+        self._client = None
+        self._input_tokens = 0
+        self._output_tokens = 0
+
+    async def _ensure_client(self, cwd: Path, permission_mode: str = "plan"):
+        """Lazily create the SDK client on first use."""
+        if self._client is not None:
+            return
+        try:
+            from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient
+        except ImportError as exc:
+            raise RuntimeError(
+                "claude-agent-sdk not installed. pip install claude-agent-sdk"
+            ) from exc
+
+        options = ClaudeAgentOptions(
+            model=self._model,
+            cwd=str(cwd),
+            permission_mode=permission_mode,
+            allowed_tools=FULL_TOOLS,
+            can_use_tool=self._handle_tool_permission,
+        )
+        self._client = ClaudeSDKClient(options=options)
+        await self._client.__aenter__()
+
+    async def _query(self, prompt: str) -> str:
+        """Send a prompt to the SDK client, collect text response."""
+        await self._client.query(prompt)
+        text_parts: list[str] = []
+        async for message in self._client.receive_response():
+            cls_name = type(message).__name__
+            if cls_name == "AssistantMessage":
+                for block in message.content:
+                    if type(block).__name__ == "TextBlock":
+                        text_parts.append(block.text)
+            elif cls_name == "ResultMessage" and hasattr(message, "usage") and message.usage:
+                usage = message.usage
+                if isinstance(usage, dict):
+                    self._input_tokens += usage.get("input_tokens", 0)
+                    self._input_tokens += usage.get(
+                        "cache_read_input_tokens", 0,
+                    )
+                    self._output_tokens += usage.get("output_tokens", 0)
+        return "\n".join(text_parts)
+
+    async def _handle_tool_permission(self, tool_name, input_data, context):
+        """canUseTool callback — bridges AskUserQuestion to inbox."""
+        if tool_name == "AskUserQuestion":
+            questions_data = input_data.get("questions", [])
+            questions = [
+                Question(
+                    text=q["question"],
+                    options=tuple(
+                        o["label"] for o in q.get("options", [])
+                    ),
+                    recommended=0,
+                )
+                for q in questions_data
+            ]
+            answers = await self.ask_user(questions)
+
+            answer_map: dict[str, str] = {}
+            for i, ans in enumerate(answers):
+                if i < len(questions_data):
+                    q_text = questions_data[i]["question"]
+                    opts = questions_data[i].get("options", [])
+                    if (
+                        ans.selected_option is not None
+                        and ans.selected_option < len(opts)
+                    ):
+                        answer_map[q_text] = opts[ans.selected_option]["label"]
+                    elif ans.clarification:
+                        answer_map[q_text] = ans.clarification
+
+            try:
+                from claude_agent_sdk.types import PermissionResultAllow
+            except ImportError:
+                from claude_agent_sdk import PermissionResultAllow
+            return PermissionResultAllow(
+                updated_input={
+                    "questions": questions_data,
+                    "answers": answer_map,
+                },
+            )
+
+        # Auto-approve everything else
+        try:
+            from claude_agent_sdk.types import PermissionResultAllow
+        except ImportError:
+            from claude_agent_sdk import PermissionResultAllow
+        return PermissionResultAllow(updated_input=input_data)
+
+    async def explore(self, task_summary, task_kind, *, cwd):
+        await self._ensure_client(cwd, permission_mode="plan")
+        response = await self._query(
+            f"Explore and understand this task:\n{task_summary}\n\n"
+            f"Read the relevant code. Summarize what you find — "
+            f"the current state, relevant files, and any concerns."
+        )
+        return ExploreResult(summary=response, raw=response)
+
+    async def design(self, task_summary, task_kind, *, cwd):
+        await self._ensure_client(cwd, permission_mode="plan")
+        response = await self._query(
+            f"Based on your exploration, propose a design for: "
+            f"{task_summary}\n\n"
+            f"If you need to clarify requirements with the user, ask now. "
+            f"Describe the approach, key decisions, and tradeoffs."
+        )
+        return DesignResult(summary=response, raw=response)
+
+    async def plan(self, task_summary, task_kind, *, cwd):
+        await self._ensure_client(cwd, permission_mode="plan")
+        response = await self._query(
+            f"Create a concrete implementation plan for: "
+            f"{task_summary}\n\n"
+            f"List the specific files to create/modify, the changes "
+            f"needed, and the testing approach. If this is already "
+            f"implemented, say so."
+        )
+        already_done = "already implemented" in response.lower()
+        return PlanResult(
+            summary=response,
+            already_done=already_done,
+            reason=response if already_done else "",
+            raw=response,
+        )
+
+    async def execute(self, plan_result, *, cwd):
+        if self._client:
+            await self._client.set_permission_mode("bypassPermissions")
+        else:
+            await self._ensure_client(cwd, permission_mode="bypassPermissions")
+
+        response = await self._query(
+            f"Execute the plan. Edit files, run tests, and commit "
+            f"your changes.\n\nPlan:\n{plan_result.summary}"
+        )
+
+        files_changed = await self._git_diff_files(cwd)
+        success = len(files_changed) > 0
+        return ExecutionResult(
+            success=success,
+            summary=response,
+            files_changed=files_changed,
+            error=None if success else "no files changed",
+        )
+
+    async def review(self, result, *, cwd):
+        await self._ensure_client(cwd, permission_mode="bypassPermissions")
+        response = await self._query(
+            f"Review the changes. Run tests and lint. "
+            f"Report any issues found.\n\n"
+            f"Files changed: {result.files_changed}"
+        )
+        has_issues = any(
+            word in response.lower()
+            for word in ("fail", "error", "issue", "broken")
+        )
+        return ReviewResult(approved=not has_issues)
+
+    async def shutdown(self):
+        if self._client:
+            await self._client.__aexit__(None, None, None)
+            self._client = None
+
+    @staticmethod
+    async def _git_diff_files(cwd: Path) -> list[str]:
+        """Get changed files from git diff against the branch point."""
+        try:
+            from master.worktree.manager import run_git
+
+            status = await run_git("status", "--porcelain", cwd=cwd)
+            if status.strip():
+                await run_git("add", "-A", cwd=cwd)
+                await run_git(
+                    "commit", "-m", "wip: agent changes", cwd=cwd,
+                )
+            merge_base = await run_git(
+                "merge-base", "HEAD", "HEAD~1", cwd=cwd,
+            )
+            diff = await run_git(
+                "diff", "--name-only", merge_base.strip(), "HEAD", cwd=cwd,
+            )
+            return [f for f in diff.strip().split("\n") if f]
+        except Exception:
+            return []
