@@ -108,10 +108,12 @@ class MasterApp:
         )
 
         self._router = MasterRouter(
-            self._store, self._bus, self._pool, self._config.projects,
+            self._store, self._bus,
+            projects=self._config.projects,
             batch_window=self._config.batch_window,
             model=self._config.models.router,
             worktrees=self._worktrees,
+            backend=self._config.backends.for_role("master"),
         )
 
         recovery = StartupRecovery(

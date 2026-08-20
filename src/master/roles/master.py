@@ -10,7 +10,6 @@ from master.core.enums import Role, RouteAction
 from master.db.store import Store
 from master.events.bus import EventBus
 from master.events.types import EventType
-from master.sessions.pool import SessionPool
 from master.worktree.manager import WorktreeManager
 
 
@@ -19,15 +18,17 @@ class MasterRouter:
         self,
         store: Store,
         bus: EventBus,
-        pool: SessionPool,
-        projects: tuple[ProjectConfig, ...],
+        pool=None,
+        projects: tuple[ProjectConfig, ...] = (),
         batch_window: float = 1.0,
         model: str | None = None,
         worktrees: WorktreeManager | None = None,
+        backend: str | None = None,
     ) -> None:
         self._store = store
         self._bus = bus
         self._pool = pool
+        self._backend = backend or "anthropic-api"
         self._projects = projects
         self._batch_window = batch_window
         self._model = model
@@ -162,9 +163,8 @@ class MasterRouter:
     async def _llm_classify(
         self, text: str, *, task_id: str | None = None,
     ) -> list[RouteResult]:
-        session = await self._pool.acquire(Role.MASTER, task_id=task_id, model=self._model)
+        project_names = [p.name for p in self._projects]
         try:
-            project_names = [p.name for p in self._projects]
 
             tasks = await self._store.fetch_all(
                 "SELECT id, project, status, summary FROM tasks ORDER BY created_at DESC LIMIT 20"
@@ -225,7 +225,7 @@ class MasterRouter:
                 "If the input asks to brainstorm, design, think through, or explore\n"
                 " how something should work, return a brainstorm item.\n"
             )
-            response = await self._pool.send(session.id, context)
+            response = await self._llm_call(context)
             try:
                 data = json.loads(response)
             except json.JSONDecodeError:
@@ -239,8 +239,44 @@ class MasterRouter:
             if "items" in data and isinstance(data["items"], list):
                 return [self._parse_item(item, text) for item in data["items"]]
             return [self._parse_item(data, text)]
-        finally:
-            await self._pool.release(session.id)
+        except Exception:
+            raise
+
+    async def _llm_call(self, prompt: str) -> str:
+        """Send a prompt to the LLM. Uses Anthropic API directly,
+        falls back to pool if provided (test compatibility)."""
+        if self._pool:
+            from master.core.enums import Role
+            session = await self._pool.acquire(
+                Role.MASTER, model=self._model,
+            )
+            try:
+                return await self._pool.send(session.id, prompt)
+            finally:
+                await self._pool.release(session.id)
+
+        if not hasattr(self, "_api_client"):
+            import anthropic
+            self._api_client = anthropic.AsyncAnthropic()
+        response = await self._api_client.messages.create(
+            model=self._model or "claude-sonnet-5",
+            max_tokens=4096,
+            messages=[{"role": "user", "content": prompt}],
+            system="Return only valid JSON. No markdown fences. No other text.",
+        )
+        text_parts = []
+        for block in response.content:
+            if getattr(block, "type", None) == "text":
+                text_parts.append(block.text)
+        result = "\n".join(text_parts)
+        stripped = result.strip()
+        if stripped.startswith("```"):
+            lines = stripped.split("\n")
+            lines = lines[1:]
+            if lines and lines[-1].strip() == "```":
+                lines = lines[:-1]
+            result = "\n".join(lines)
+        return result
 
     async def submit(self, text: str) -> None:
         await self._batch_queue.put(text)

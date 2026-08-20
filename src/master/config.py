@@ -78,10 +78,10 @@ VALID_BACKENDS = frozenset({"acp", "openai-agents", "claude", "anthropic-api"})
 
 @dataclass(frozen=True, slots=True)
 class BackendConfig:
-    router: str = "acp"
-    planner: str = "acp"
-    worker: str = "acp"
-    researcher: str = "acp"
+    router: str = "claude"
+    planner: str = "claude"
+    worker: str = "claude"
+    researcher: str = "claude"
 
     _ROLE_TO_FIELD = {"master": "router"}
 

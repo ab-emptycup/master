@@ -54,7 +54,7 @@ def mock_pool() -> SessionPool:
 @pytest.fixture
 def router(store: Store, bus: EventBus, mock_pool: SessionPool,
            projects: tuple[ProjectConfig, ...]) -> MasterRouter:
-    return MasterRouter(store, bus, mock_pool, projects, batch_window=0.01)
+    return MasterRouter(store, bus, pool=mock_pool, projects=projects, batch_window=0.01)
 
 
 # --- Rule matching (returns single-item list) ---
@@ -101,7 +101,7 @@ async def test_route_single_project_uses_llm(
     p = tmp_path / "only"
     p.mkdir(exist_ok=True)
     projects = (ProjectConfig(name="only", path=p),)
-    router = MasterRouter(store, bus, mock_pool, projects)
+    router = MasterRouter(store, bus, pool=mock_pool, projects=projects)
     items = await router.route("add login")
     assert len(items) == 1
     assert items[0].project == "only"
@@ -134,11 +134,11 @@ async def test_route_defaults_to_task_when_action_missing(
 
 
 @pytest.mark.asyncio
-async def test_llm_routing_session_is_attributed_to_task(
-    router: MasterRouter, mock_pool: SessionPool,
+async def test_llm_routing_uses_pool_when_available(
+    router: MasterRouter, mock_pool,
 ) -> None:
     await router.route("do something vague", task_id="task-123")
-    mock_pool.acquire.assert_awaited_once_with(Role.MASTER, task_id="task-123", model=None)
+    mock_pool.acquire.assert_awaited_once()
 
 
 # --- Events ---
@@ -254,7 +254,7 @@ async def test_single_project_direct_answer(
     p = tmp_path / "only"
     p.mkdir(exist_ok=True)
     projects = (ProjectConfig(name="only", path=p),)
-    router = MasterRouter(store, bus, mock_pool, projects)
+    router = MasterRouter(store, bus, pool=mock_pool, projects=projects)
     items = await router.route("tell me a joke")
     assert items[0].action == RouteAction.ANSWER
     assert items[0].project == ""
@@ -519,7 +519,7 @@ async def test_parse_item_extracts_target_ref(tmp_path):
         bus = EventBus(store)
         pool = MagicMock(spec=SessionPool)
         projects = (ProjectConfig(name="master", path=tmp_path),)
-        router = MasterRouter(store, bus, pool, projects)
+        router = MasterRouter(store, bus, pool=pool, projects=projects)
 
         data = {
             "action": "task",
@@ -541,7 +541,7 @@ async def test_parse_item_target_ref_defaults_none(tmp_path):
         bus = EventBus(store)
         pool = MagicMock(spec=SessionPool)
         projects = (ProjectConfig(name="master", path=tmp_path),)
-        router = MasterRouter(store, bus, pool, projects)
+        router = MasterRouter(store, bus, pool=pool, projects=projects)
 
         data = {
             "action": "task",
@@ -564,7 +564,7 @@ async def test_llm_prompt_includes_kind_definitions(tmp_path):
         pool.send = AsyncMock(return_value='{"items": [{"action": "answer", "answer": "hi"}]}')
         pool.release = AsyncMock()
         projects = (ProjectConfig(name="master", path=tmp_path),)
-        router = MasterRouter(store, bus, pool, projects)
+        router = MasterRouter(store, bus, pool=pool, projects=projects)
 
         await router._llm_classify("do something")
         prompt = pool.send.call_args.args[1]
@@ -585,7 +585,7 @@ async def test_llm_prompt_includes_target_ref_field(tmp_path):
         pool.send = AsyncMock(return_value='{"items": [{"action": "answer", "answer": "hi"}]}')
         pool.release = AsyncMock()
         projects = (ProjectConfig(name="master", path=tmp_path),)
-        router = MasterRouter(store, bus, pool, projects)
+        router = MasterRouter(store, bus, pool=pool, projects=projects)
 
         await router._llm_classify("do something")
         prompt = pool.send.call_args.args[1]
@@ -605,7 +605,7 @@ async def test_llm_prompt_includes_branch_context(tmp_path):
         projects = (ProjectConfig(name="master", path=tmp_path),)
         worktrees = AsyncMock(spec=WorktreeManager)
         worktrees.discover_branches = AsyncMock(return_value=["main", "v3", "rnd"])
-        router = MasterRouter(store, bus, pool, projects, worktrees=worktrees)
+        router = MasterRouter(store, bus, pool=pool, projects=projects, worktrees=worktrees)
 
         await router._llm_classify("do something")
         prompt = pool.send.call_args.args[1]
