@@ -56,6 +56,7 @@ class TaskKind(StrEnum):
     BUG = "bug"
     RESEARCH = "research"
     CHORE = "chore"
+    BRAINSTORM = "brainstorm"
 
 
 class EscalationType(StrEnum):

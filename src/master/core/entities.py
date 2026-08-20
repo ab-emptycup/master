@@ -31,6 +31,15 @@ def make_worker_id(task_id: str, index: int) -> str:
     return f"{short}-w{index}"
 
 
+DEFAULT_SCOPE: dict[str, tuple[str, ...]] = {
+    "feature": ("plan", "execute", "review"),
+    "bug": ("plan", "execute", "review"),
+    "chore": ("plan", "execute", "review"),
+    "research": ("explore",),
+    "brainstorm": ("explore", "design"),
+}
+
+
 @dataclass(frozen=True, slots=True)
 class Task:
     id: str
@@ -38,6 +47,7 @@ class Task:
     status: TaskStatus
     kind: TaskKind
     summary: str
+    scope: tuple[str, ...] = ()
     planner_session: str | None = None
     worktree_path: str | None = None
     target_ref: str | None = None
@@ -46,6 +56,9 @@ class Task:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "summary", self.summary.strip())
+        if not self.scope:
+            default = DEFAULT_SCOPE.get(self.kind.value, ("plan", "execute", "review"))
+            object.__setattr__(self, "scope", default)
 
 
 @dataclass(frozen=True, slots=True)
