@@ -23,6 +23,29 @@ from master.roles.worker import WorkerPool, WorkerResult
 from master.sessions.pool import SessionPool
 from master.worktree.manager import WorktreeManager
 
+logger = __import__("logging").getLogger(__name__)
+
+PHASE_ORDER = ("explore", "design", "plan", "implement", "review")
+
+
+def _next_phase_options(completed_phase: str) -> list[tuple[str, str]]:
+    """Return (label, phase) options available after completing a phase."""
+    idx = PHASE_ORDER.index(completed_phase) if completed_phase in PHASE_ORDER else -1
+    options = []
+    remaining = PHASE_ORDER[idx + 1:]
+    labels = {
+        "design": "Design a solution",
+        "plan": "Plan implementation",
+        "implement": "Implement a fix",
+        "review": "Review changes",
+    }
+    for phase in remaining:
+        if phase in labels:
+            options.append((labels[phase], phase))
+    options.append(("Explore further", "explore"))
+    options.append(("Done", "done"))
+    return options
+
 
 @dataclass(frozen=True, slots=True)
 class TaskResult:
@@ -116,12 +139,46 @@ class Planner:
                 )
 
             if isinstance(result, (ExploreResult, DesignResult)):
-                await self._set_status(task.id, TaskStatus.REVIEWING)
-                await self._set_status(task.id, TaskStatus.DONE)
-                await self._bus.emit(EventType.TASK_COMPLETED, task_id=task.id)
-                return TaskResult(
-                    task_id=task.id, success=True, summary=result.summary,
+                # Scope exhausted — ask user what's next
+                last_phase = task.scope[-1] if task.scope else "explore"
+                next_action = await self._ask_scope_expansion(
+                    task, last_phase, result.summary,
                 )
+                if next_action and next_action != "done":
+                    # Expand scope and continue
+                    idx = PHASE_ORDER.index(next_action) if next_action in PHASE_ORDER else -1
+                    if next_action == "explore":
+                        new_phases = ("explore",)
+                    elif idx >= 0:
+                        new_phases = PHASE_ORDER[idx:]
+                    else:
+                        new_phases = ()
+                    if new_phases:
+                        expanded_scope = task.scope + new_phases
+                        await self._store.execute(
+                            "UPDATE tasks SET scope = ? WHERE id = ?",
+                            (",".join(expanded_scope), task.id),
+                        )
+                        continued = await adapter.run(
+                            task.summary, scope=new_phases, cwd=wt_path,
+                        )
+                        # Re-check the continued result
+                        if isinstance(continued, ImplementResult):
+                            result = continued
+                        elif isinstance(continued, (ExploreResult, DesignResult)):
+                            # Still no implementation — mark done
+                            pass
+                        else:
+                            result = continued
+
+                # If we didn't expand to implement, mark done
+                if not isinstance(result, ImplementResult):
+                    await self._set_status(task.id, TaskStatus.REVIEWING)
+                    await self._set_status(task.id, TaskStatus.DONE)
+                    await self._bus.emit(EventType.TASK_COMPLETED, task_id=task.id)
+                    return TaskResult(
+                        task_id=task.id, success=True, summary=result.summary,
+                    )
 
             if isinstance(result, ImplementResult) and not result.success:
                 error_msg = result.error or "execution failed"
@@ -625,6 +682,31 @@ class Planner:
             await self._worktrees.cleanup(
                 task.id, project_path=self._project.path, worktree_path=wt_path,
             )
+
+    async def _ask_scope_expansion(
+        self, task: Task, last_phase: str, summary: str,
+    ) -> str | None:
+        """Ask the user what to do next after scope is exhausted."""
+        options = _next_phase_options(last_phase)
+        questions = [
+            Question(
+                text=f"Task completed the '{last_phase}' phase. What next?",
+                options=tuple(label for label, _ in options),
+                recommended=len(options) - 1,  # "Done" is last
+            ),
+        ]
+        try:
+            await self._set_status(task.id, TaskStatus.WAITING)
+            card_id = await self._inbox.create_card(task.id, questions)
+            answers = await self._inbox.wait_for_answer(card_id)
+            await self._set_status(task.id, TaskStatus.RUNNING)
+            if answers and answers[0].selected_option is not None:
+                selected = answers[0].selected_option
+                if selected < len(options):
+                    return options[selected][1]
+            return "done"
+        except Exception:
+            return "done"
 
     async def _set_status(self, task_id: str, status: TaskStatus) -> None:
         row = await self._store.fetch_one(

@@ -228,7 +228,13 @@ async def test_planner_adapter_brainstorm_no_integrate(
         store, bus, worktrees=mock_worktrees, inbox=inbox, project=project,
         backend="claude", model="claude-sonnet-5",
     )
-    with patch("master.roles.planner.create_adapter", return_value=adapter):
+    with (
+        patch("master.roles.planner.create_adapter", return_value=adapter),
+        patch.object(
+            planner, "_ask_scope_expansion",
+            new_callable=AsyncMock, return_value="done",
+        ),
+    ):
         result = await planner.run(task)
 
     assert result.success
