@@ -934,3 +934,35 @@ async def test_planner_cancellation_sets_cancelled_status(tmp_path):
 
         row = await store.fetch_one("SELECT status FROM tasks WHERE id = ?", (task.id,))
         assert row["status"] == "cancelled"
+
+
+async def test_planner_fails_when_workers_change_zero_files(
+    store, bus, mock_pool, mock_worktrees, mock_worker_mgr, inbox, project,
+):
+    """A code task whose workers change zero files should fail, not succeed."""
+    task = _make_task(summary="fix indentation bug")
+    await _insert_task(store, task)
+
+    plan_response = json.dumps({
+        "self_execute": False,
+        "briefs": [{"summary": "fix indentation", "files": ["renderer.py"]}],
+        "choices": [],
+    })
+    worker_response = json.dumps({
+        "status": "done", "summary": "explored the code", "files": [],
+        "deviations": [],
+    })
+    review_response = json.dumps({"approved": True, "issues": []})
+
+    mock_pool.send = AsyncMock(side_effect=[
+        plan_response, worker_response, review_response,
+    ])
+
+    planner = Planner(store, bus, mock_pool, mock_worktrees, mock_worker_mgr, inbox, project)
+    result = await planner.run(task)
+
+    assert not result.success
+    assert "no files" in result.error.lower() or "empty" in result.error.lower()
+
+    row = await store.fetch_one("SELECT status FROM tasks WHERE id = ?", ("t1",))
+    assert row["status"] == TaskStatus.FAILED.value

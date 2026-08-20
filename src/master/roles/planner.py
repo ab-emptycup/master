@@ -146,11 +146,24 @@ class Planner:
 
                 await self._bus.emit(EventType.REVIEW_PASSED, task_id=task.id)
 
+                all_files = [f for r in results for f in r.files_changed]
+                if not all_files and results and task.kind in (TaskKind.FEATURE, TaskKind.BUG):
+                    error_msg = "workers changed no files — task incomplete"
+                    await self._set_status(task.id, TaskStatus.FAILED)
+                    await self._bus.emit(
+                        EventType.TASK_FAILED, task_id=task.id,
+                        data={"error": error_msg},
+                    )
+                    return TaskResult(
+                        task_id=task.id, success=False,
+                        summary="", error=error_msg,
+                    )
+
                 result = TaskResult(
                     task_id=task.id,
                     success=True,
                     summary=f"completed {len(results)} subtasks",
-                    files_changed=[f for r in results for f in r.files_changed],
+                    files_changed=all_files,
                 )
 
             # Phase 6: Integrate
