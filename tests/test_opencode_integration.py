@@ -263,7 +263,7 @@ class TestPlannerSessionTracking:
         inbox.wait_for_answer = AsyncMock(return_value=[])
 
         config = PC(name="myapp", path=Path("/tmp/myapp"), aliases=(), max_workers=2)
-        planner = Planner(store, bus, pool, worktrees, workers, inbox, config)
+        planner = Planner(store, bus, worktrees=worktrees, inbox=inbox, project=config, pool=pool, workers=workers)
 
         from master.core.entities import Task, make_task_id
         from master.core.enums import TaskKind, TaskStatus

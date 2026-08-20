@@ -38,7 +38,7 @@ def _make_planner(h: TestHarness, project_path, name="myapp") -> Planner:
     workers = WorkerPool(h.store, h.bus, h.pool)
     worktrees = WorktreeManager(h.store, h.bus)
     config = ProjectConfig(name=name, path=project_path, max_workers=4)
-    return Planner(h.store, h.bus, h.pool, worktrees, workers, h.inbox, config)
+    return Planner(h.store, h.bus, worktrees=worktrees, inbox=h.inbox, project=config, pool=h.pool, workers=workers)
 
 
 # --- Scenario 12: Concurrent tasks ---

@@ -182,10 +182,12 @@ class MasterApp:
                 max_workers=project_cfg.max_workers,
             )
             planner = Planner(
-                self._store, self._bus, self._pool,
-                self._worktrees, self._workers,
-                self._inbox, planner_cfg,
+                self._store, self._bus,
+                worktrees=self._worktrees, inbox=self._inbox,
+                project=planner_cfg,
+                backend=self._config.backends.for_role('planner'),
                 model=self._config.models.planner,
+                pool=self._pool, workers=self._workers,
             )
             task = Task(
                 id=row["id"],
@@ -293,10 +295,12 @@ class MasterApp:
                 max_workers=project_cfg.max_workers,
             )
             planner = Planner(
-                self._store, self._bus, self._pool,
-                self._worktrees, self._workers,
-                self._inbox, planner_cfg,
+                self._store, self._bus,
+                worktrees=self._worktrees, inbox=self._inbox,
+                project=planner_cfg,
+                backend=self._config.backends.for_role('planner'),
                 model=self._config.models.planner,
+                pool=self._pool, workers=self._workers,
             )
             task = Task(
                 id=make_task_id(route.summary),
@@ -357,10 +361,12 @@ class MasterApp:
             max_workers=project_cfg.max_workers,
         )
         planner = Planner(
-            self._store, self._bus, self._pool,
-            self._worktrees, self._workers,
-            self._inbox, planner_cfg,
+            self._store, self._bus,
+            worktrees=self._worktrees, inbox=self._inbox,
+            project=planner_cfg,
+            backend=self._config.backends.for_role("planner"),
             model=self._config.models.planner,
+            pool=self._pool, workers=self._workers,
         )
         summary = f"{original_summary} ({feedback})" if feedback else original_summary
         task = Task(

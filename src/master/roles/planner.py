@@ -5,6 +5,14 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from master.adapters.base import (
+    DesignResult,
+    ExecutionResult,
+    ExploreResult,
+    PlanResult,
+    ReviewResult,
+)
+from master.adapters.factory import create_adapter
 from master.core.enums import EscalationType, Role, TaskKind, TaskStatus, VALID_TASK_TRANSITIONS, WorkerStatus
 from master.core.entities import Answer, Question, Task, WorkerBrief, make_worker_id
 from master.db.store import Store
@@ -38,26 +46,153 @@ class Planner:
         self,
         store: Store,
         bus: EventBus,
-        pool: SessionPool,
         worktrees: WorktreeManager,
-        workers: WorkerPool,
         inbox: InboxManager,
         project: ProjectConfig,
+        *,
+        backend: str | None = None,
         model: str | None = None,
+        pool: SessionPool | None = None,
+        workers: WorkerPool | None = None,
     ) -> None:
         self._store = store
         self._bus = bus
-        self._pool = pool
         self._worktrees = worktrees
-        self._workers = workers
         self._inbox = inbox
         self._project = project
+        self._backend = backend
         self._model = model
+        self._pool = pool
+        self._workers = workers
         self._session_id: str | None = None
         self._worktree_path: Path | None = None
         self._worker_session_ids: list[str] = []
 
     async def run(self, task: Task) -> TaskResult:
+        if self._backend:
+            return await self._run_with_adapter(task)
+        return await self._run_legacy(task)
+
+    async def _run_with_adapter(self, task: Task) -> TaskResult:
+        """New path: use ModelAdapter for all phases."""
+        adapter = create_adapter(
+            self._backend,
+            model=self._model,
+            inbox=self._inbox,
+            task_id=task.id,
+            pool=self._pool,
+            workers=self._workers,
+        )
+        try:
+            await self._set_status(task.id, TaskStatus.PLANNING)
+
+            # Create worktree before any LLM calls
+            base_ref = task.target_ref or "HEAD"
+            wt_path = await self._worktrees.create(
+                self._project.path, task.id, base_ref=base_ref,
+            )
+            self._worktree_path = wt_path
+            await self._store.execute(
+                "UPDATE tasks SET worktree_path = ? WHERE id = ?",
+                (str(wt_path), task.id),
+            )
+
+            await self._set_status(task.id, TaskStatus.RUNNING)
+
+            result = await adapter.run(
+                task.summary, task.kind.value, scope=task.scope, cwd=wt_path,
+            )
+
+            # Handle result based on type
+            if isinstance(result, PlanResult) and result.already_done:
+                await self._set_status(task.id, TaskStatus.REVIEWING)
+                await self._set_status(task.id, TaskStatus.DONE)
+                await self._bus.emit(
+                    EventType.TASK_COMPLETED, task_id=task.id,
+                    data={"already_done": True, "reason": result.reason},
+                )
+                return TaskResult(
+                    task_id=task.id, success=True, summary=result.reason,
+                )
+
+            if isinstance(result, (ExploreResult, DesignResult)):
+                await self._set_status(task.id, TaskStatus.REVIEWING)
+                await self._set_status(task.id, TaskStatus.DONE)
+                await self._bus.emit(EventType.TASK_COMPLETED, task_id=task.id)
+                return TaskResult(
+                    task_id=task.id, success=True, summary=result.summary,
+                )
+
+            if isinstance(result, ExecutionResult) and not result.success:
+                error_msg = result.error or "execution failed"
+                await self._set_status(task.id, TaskStatus.FAILED)
+                await self._bus.emit(
+                    EventType.TASK_FAILED, task_id=task.id,
+                    data={"error": error_msg},
+                )
+                return TaskResult(
+                    task_id=task.id, success=False, summary="", error=error_msg,
+                )
+
+            # Success with file changes — integrate
+            files = (
+                result.files_changed
+                if isinstance(result, ExecutionResult)
+                else []
+            )
+            if files:
+                await self._set_status(task.id, TaskStatus.REVIEWING)
+                await self._bus.emit(EventType.REVIEW_PASSED, task_id=task.id)
+                await self._set_status(task.id, TaskStatus.INTEGRATING)
+                await self._integrate(task)
+
+            if not files:
+                # No integration needed — go through reviewing to done
+                await self._set_status(task.id, TaskStatus.REVIEWING)
+            await self._set_status(task.id, TaskStatus.DONE)
+            await self._bus.emit(EventType.TASK_COMPLETED, task_id=task.id)
+
+            summary = result.summary if hasattr(result, "summary") else "done"
+            return TaskResult(
+                task_id=task.id, success=True,
+                summary=summary, files_changed=files,
+            )
+
+        except asyncio.CancelledError:
+            try:
+                await self._set_status(task.id, TaskStatus.CANCELLED)
+                await self._bus.emit(EventType.TASK_CANCELLED, task_id=task.id)
+            except Exception:
+                pass
+            raise
+        except BaseException as exc:
+            error_msg = str(exc) or f"{type(exc).__name__}: session timed out"
+            await self._set_status(task.id, TaskStatus.FAILED)
+            await self._bus.emit(
+                EventType.TASK_FAILED, task_id=task.id,
+                data={"error": error_msg},
+            )
+            return TaskResult(
+                task_id=task.id, success=False, summary="", error=error_msg,
+            )
+        finally:
+            await adapter.shutdown()
+            if self._worktree_path and self._worktree_path.exists():
+                row = await self._store.fetch_one(
+                    "SELECT status FROM tasks WHERE id = ?", (task.id,),
+                )
+                if row and row["status"] == TaskStatus.FAILED.value:
+                    try:
+                        await self._worktrees.cleanup(
+                            task.id,
+                            project_path=self._project.path,
+                            worktree_path=self._worktree_path,
+                        )
+                    except Exception:
+                        pass
+
+    async def _run_legacy(self, task: Task) -> TaskResult:
+        """Legacy path: direct pool calls (ACP compatibility)."""
         try:
             await self._set_status(task.id, TaskStatus.PLANNING)
 

@@ -37,7 +37,7 @@ def _make_planner(h: TestHarness, project_path) -> Planner:
     workers = WorkerPool(h.store, h.bus, h.pool)
     worktrees = WorktreeManager(h.store, h.bus)
     config = ProjectConfig(name="myapp", path=project_path, max_workers=4)
-    return Planner(h.store, h.bus, h.pool, worktrees, workers, h.inbox, config)
+    return Planner(h.store, h.bus, worktrees=worktrees, inbox=h.inbox, project=config, pool=h.pool, workers=workers)
 
 
 # --- Scenario 6: Worker needs clarification ---

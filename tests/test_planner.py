@@ -138,7 +138,7 @@ async def test_planner_full_lifecycle(
         plan_response, worker_response, review_response,
     ])
 
-    planner = Planner(store, bus, mock_pool, mock_worktrees, mock_worker_mgr, inbox, project)
+    planner = Planner(store, bus, worktrees=mock_worktrees, inbox=inbox, project=project, pool=mock_pool, workers=mock_worker_mgr)
     result = await planner.run(task)
 
     assert result.success
@@ -182,7 +182,7 @@ async def test_planner_self_execute(
         plan_response, self_exec_response,
     ])
 
-    planner = Planner(store, bus, mock_pool, mock_worktrees, mock_worker_mgr, inbox, project)
+    planner = Planner(store, bus, worktrees=mock_worktrees, inbox=inbox, project=project, pool=mock_pool, workers=mock_worker_mgr)
     result = await planner.run(task)
 
     assert result.success
@@ -219,7 +219,7 @@ async def test_planner_multi_worker_parallel(
         plan_response, w1_response, w2_response, review_response,
     ])
 
-    planner = Planner(store, bus, mock_pool, mock_worktrees, mock_worker_mgr, inbox, project)
+    planner = Planner(store, bus, worktrees=mock_worktrees, inbox=inbox, project=project, pool=mock_pool, workers=mock_worker_mgr)
     result = await planner.run(task)
 
     assert result.success
@@ -256,7 +256,7 @@ async def test_planner_serializes_conflicting_workers(
 
     mock_pool.send = AsyncMock(side_effect=tracking_send)
 
-    planner = Planner(store, bus, mock_pool, mock_worktrees, mock_worker_mgr, inbox, project)
+    planner = Planner(store, bus, worktrees=mock_worktrees, inbox=inbox, project=project, pool=mock_pool, workers=mock_worker_mgr)
     result = await planner.run(task)
 
     assert result.success
@@ -285,7 +285,7 @@ async def test_planner_review_rejection_triggers_rework(
         plan_response, w1_response, review_fail, fix_response, review_pass,
     ])
 
-    planner = Planner(store, bus, mock_pool, mock_worktrees, mock_worker_mgr, inbox, project)
+    planner = Planner(store, bus, worktrees=mock_worktrees, inbox=inbox, project=project, pool=mock_pool, workers=mock_worker_mgr)
     result = await planner.run(task)
 
     assert result.success
@@ -305,7 +305,7 @@ async def test_planner_review_includes_failed_worker_results(
     store, bus, mock_pool, mock_worktrees, mock_worker_mgr, inbox, project,
 ):
     task = _make_task()
-    planner = Planner(store, bus, mock_pool, mock_worktrees, mock_worker_mgr, inbox, project)
+    planner = Planner(store, bus, worktrees=mock_worktrees, inbox=inbox, project=project, pool=mock_pool, workers=mock_worker_mgr)
     planner._session_id = "sess-1"
     results = [
         WorkerResult(
@@ -347,7 +347,7 @@ async def test_planner_with_questions(
         plan_response, answer_ack, w1_response, review_response,
     ])
 
-    planner = Planner(store, bus, mock_pool, mock_worktrees, mock_worker_mgr, inbox, project)
+    planner = Planner(store, bus, worktrees=mock_worktrees, inbox=inbox, project=project, pool=mock_pool, workers=mock_worker_mgr)
 
     # Answer the question asynchronously after a small delay
     async def answer_after_delay():
@@ -377,7 +377,7 @@ async def test_planner_failure_sets_failed_status(
 
     mock_pool.send = AsyncMock(side_effect=RuntimeError("LLM unavailable"))
 
-    planner = Planner(store, bus, mock_pool, mock_worktrees, mock_worker_mgr, inbox, project)
+    planner = Planner(store, bus, worktrees=mock_worktrees, inbox=inbox, project=project, pool=mock_pool, workers=mock_worker_mgr)
     result = await planner.run(task)
 
     assert not result.success
@@ -408,7 +408,7 @@ async def test_planner_emits_phase_events(
 
     mock_pool.send = AsyncMock(side_effect=[plan_response, w_response, review_response])
 
-    planner = Planner(store, bus, mock_pool, mock_worktrees, mock_worker_mgr, inbox, project)
+    planner = Planner(store, bus, worktrees=mock_worktrees, inbox=inbox, project=project, pool=mock_pool, workers=mock_worker_mgr)
     await planner.run(task)
 
     events = await bus.query(task_id="t1")
@@ -438,7 +438,7 @@ async def test_planner_releases_session(
 
     mock_pool.send = AsyncMock(side_effect=[plan_response, exec_response])
 
-    planner = Planner(store, bus, mock_pool, mock_worktrees, mock_worker_mgr, inbox, project)
+    planner = Planner(store, bus, worktrees=mock_worktrees, inbox=inbox, project=project, pool=mock_pool, workers=mock_worker_mgr)
     await planner.run(task)
 
     # Planner session + self-execute session
@@ -454,7 +454,7 @@ async def test_planner_releases_session_on_failure(
 
     mock_pool.send = AsyncMock(side_effect=RuntimeError("boom"))
 
-    planner = Planner(store, bus, mock_pool, mock_worktrees, mock_worker_mgr, inbox, project)
+    planner = Planner(store, bus, worktrees=mock_worktrees, inbox=inbox, project=project, pool=mock_pool, workers=mock_worker_mgr)
     await planner.run(task)
 
     mock_pool.release.assert_called_once_with("sess-1")
@@ -468,7 +468,7 @@ async def test_planner_rejects_invalid_state_transition(
     task = _make_task()
     await _insert_task(store, task)
 
-    planner = Planner(store, bus, mock_pool, mock_worktrees, mock_worker_mgr, inbox, project)
+    planner = Planner(store, bus, worktrees=mock_worktrees, inbox=inbox, project=project, pool=mock_pool, workers=mock_worker_mgr)
 
     await store.execute(
         "UPDATE tasks SET status = ? WHERE id = ?",
@@ -487,7 +487,7 @@ async def test_planner_allows_valid_state_transitions(
     task = _make_task()
     await _insert_task(store, task)
 
-    planner = Planner(store, bus, mock_pool, mock_worktrees, mock_worker_mgr, inbox, project)
+    planner = Planner(store, bus, worktrees=mock_worktrees, inbox=inbox, project=project, pool=mock_pool, workers=mock_worker_mgr)
 
     await planner._set_status(task.id, TaskStatus.PLANNING)
     row = await store.fetch_one("SELECT status FROM tasks WHERE id = ?", (task.id,))
@@ -513,7 +513,7 @@ async def test_planner_cleans_worktree_on_failure(
     wt_dir.mkdir(parents=True)
     mock_worktrees.create = AsyncMock(return_value=wt_dir)
 
-    planner = Planner(store, bus, mock_pool, mock_worktrees, mock_worker_mgr, inbox, project)
+    planner = Planner(store, bus, worktrees=mock_worktrees, inbox=inbox, project=project, pool=mock_pool, workers=mock_worker_mgr)
     result = await planner.run(task)
 
     assert not result.success
@@ -567,7 +567,7 @@ async def test_self_execute_uses_worktree(tmp_path: Path) -> None:
         (task.id, task.project, task.status.value, task.kind.value, task.summary),
     )
 
-    planner = Planner(s, bus, mock_pool, wt_mgr, worker_mgr, inbox, project)
+    planner = Planner(s, bus, worktrees=wt_mgr, inbox=inbox, project=project, pool=mock_pool, workers=worker_mgr)
     result = await planner.run(task)
 
     assert result.success
@@ -634,7 +634,7 @@ async def test_integrate_auto_commits_dirty_worktree(tmp_path: Path) -> None:
     inbox = InboxManager(s, bus)
     project = ProjectConfig(name="myapp", path=repo)
 
-    planner = Planner(s, bus, mock_pool, wt_mgr, worker_mgr, inbox, project)
+    planner = Planner(s, bus, worktrees=wt_mgr, inbox=inbox, project=project, pool=mock_pool, workers=worker_mgr)
     await planner._integrate(Task(
         id="t-dirty", project="myapp", status=TaskStatus.INTEGRATING,
         kind=TaskKind.FEATURE, summary="dirty test",
@@ -687,7 +687,7 @@ async def test_planner_uses_target_ref_as_base(tmp_path):
             (task.id, task.project, "queued", "feature", task.summary, "v3"),
         )
 
-        planner = Planner(store, bus, pool, mock_worktrees, workers, inbox, project)
+        planner = Planner(store, bus, worktrees=mock_worktrees, inbox=inbox, project=project, pool=pool, workers=workers)
         await planner.run(task)
 
         mock_worktrees.create.assert_called_once_with(tmp_path, "t1", base_ref="v3")
@@ -733,7 +733,7 @@ async def test_planner_merges_into_target_worktree(tmp_path):
             (task.id, task.project, "queued", "feature", task.summary, "v3"),
         )
 
-        planner = Planner(store, bus, pool, mock_worktrees, workers, inbox, project)
+        planner = Planner(store, bus, worktrees=mock_worktrees, inbox=inbox, project=project, pool=pool, workers=workers)
         await planner.run(task)
 
         # Rebase onto target_ref, not detected parent
@@ -783,7 +783,7 @@ async def test_research_task_skips_worktree(tmp_path):
             (task.id, task.project, "queued", "research", task.summary),
         )
 
-        planner = Planner(store, bus, pool, mock_worktrees, workers, inbox, project)
+        planner = Planner(store, bus, worktrees=mock_worktrees, inbox=inbox, project=project, pool=pool, workers=workers)
         result = await planner.run(task)
 
         mock_worktrees.create.assert_not_called()
@@ -820,7 +820,7 @@ async def test_research_task_skips_integrating(tmp_path):
             (task.id, task.project, "queued", "research", task.summary),
         )
 
-        planner = Planner(store, bus, pool, mock_worktrees, workers, inbox, project)
+        planner = Planner(store, bus, worktrees=mock_worktrees, inbox=inbox, project=project, pool=pool, workers=workers)
         await planner.run(task)
 
         row = await store.fetch_one(
@@ -879,7 +879,7 @@ async def test_planner_enters_waiting_on_questions(tmp_path):
         # Pre-answer the inbox so _gather_input doesn't block
         status_log: list[str] = []
 
-        planner = Planner(store, bus, pool, mock_worktrees, workers, inbox, project)
+        planner = Planner(store, bus, worktrees=mock_worktrees, inbox=inbox, project=project, pool=pool, workers=workers)
         original_set = planner._set_status
 
         async def tracking_set_status(task_id, status):
@@ -928,7 +928,7 @@ async def test_planner_cancellation_sets_cancelled_status(tmp_path):
             (task.id, task.project, "queued", "feature", task.summary),
         )
 
-        planner = Planner(store, bus, pool, mock_worktrees, workers, inbox, project)
+        planner = Planner(store, bus, worktrees=mock_worktrees, inbox=inbox, project=project, pool=pool, workers=workers)
         with pytest.raises(asyncio.CancelledError):
             await planner.run(task)
 
@@ -958,7 +958,7 @@ async def test_planner_fails_when_workers_change_zero_files(
         plan_response, worker_response, review_response,
     ])
 
-    planner = Planner(store, bus, mock_pool, mock_worktrees, mock_worker_mgr, inbox, project)
+    planner = Planner(store, bus, worktrees=mock_worktrees, inbox=inbox, project=project, pool=mock_pool, workers=mock_worker_mgr)
     result = await planner.run(task)
 
     assert not result.success
