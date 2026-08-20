@@ -30,24 +30,9 @@ def create_routing_backend(
     *,
     opencode_command: str = "opencode",
 ) -> AgentBackend:
-    """Create backend(s) from config. Returns a single backend when all
-    roles share one, or a RoutingBackend for mixed deployments."""
-    role_map = {
-        "master": config.for_role("master"),
-        "planner": config.planner,
-        "worker": config.worker,
-        "researcher": config.researcher,
-    }
-    unique = set(role_map.values())
-
-    if len(unique) == 1:
-        return create_backend(unique.pop(), opencode_command=opencode_command)
-
-    backends = {
-        name: create_backend(name, opencode_command=opencode_command)
-        for name in unique
-    }
-    return RoutingBackend(backends=backends, role_map=role_map)
+    """Create an ACP backend for the pool. Non-ACP backends are handled
+    by the adapter layer and don't need the pool."""
+    return create_backend("acp", opencode_command=opencode_command)
 
 
 class RoutingBackend(AgentBackend):
