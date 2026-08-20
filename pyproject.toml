@@ -13,7 +13,7 @@ authors = [{ name = "Master contributors" }]
 dependencies = ["textual>=1.0"]
 
 [project.optional-dependencies]
-claude = ["claude-agent-sdk>=0.2"]
+claude = ["claude-agent-sdk>=0.2", "anthropic>=0.125"]
 openai = ["openai-agents>=0.1"]
 dev = [
   "pytest>=8",

@@ -20,7 +20,7 @@ vad_threshold = 0.6
 explicit_send = true
 
 [backends]
-router = "claude"
+router = "anthropic-api"
 planner = "claude"
 worker = "claude"
 

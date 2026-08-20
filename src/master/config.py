@@ -66,7 +66,7 @@ class VoiceConfig:
     explicit_send: bool = False
 
 
-VALID_BACKENDS = frozenset({"acp", "openai-agents", "claude"})
+VALID_BACKENDS = frozenset({"acp", "openai-agents", "claude", "anthropic-api"})
 
 
 @dataclass(frozen=True, slots=True)
