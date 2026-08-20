@@ -51,7 +51,8 @@ def test_task_completed_green() -> None:
     assert line is not None
     assert "✓" in line
     assert "auth" in line
-    assert "done" in line.lower() or "completed" in line.lower() or "auth" in line
+    plain = line.plain.lower() if hasattr(line, "plain") else str(line).lower()
+    assert "done" in plain or "completed" in plain or "auth" in plain
 
 
 def test_task_failed_red() -> None:
@@ -61,7 +62,8 @@ def test_task_failed_red() -> None:
     assert line is not None
     assert "✗" in line
     assert "auth" in line
-    assert "security" in line.lower()
+    plain = line.plain.lower() if hasattr(line, "plain") else str(line).lower()
+    assert "security" in plain
 
 
 def test_merge_complete_few_files() -> None:
@@ -91,7 +93,7 @@ def test_master_answer_cyan() -> None:
     e = _event(EventType.MASTER_ANSWER, data={"answer": "The queue is empty."})
     line = r.render(e)
     assert line is not None
-    assert line.startswith("\033[36m")
+    assert line.style == "cyan" if hasattr(line, "style") else line.startswith("\033[36m")
 
 
 def test_worker_started() -> None:
@@ -186,13 +188,13 @@ def test_color_codes_present() -> None:
     e = _event(EventType.TASK_COMPLETED)
     line = r.render(e)
     assert line is not None
-    assert "\033[" in line  # ANSI escape present
+    assert line.style == "green"
 
     # Red for failure
     e = _event(EventType.TASK_FAILED, data={"reason": "boom"})
     line = r.render(e)
     assert line is not None
-    assert "\033[" in line
+    assert line.style == "red"
 
 
 def test_no_line_wrapping() -> None:
@@ -217,9 +219,11 @@ def test_worker_progress_hidden_file_paths() -> None:
     assert result is None
 
 
-def _strip_ansi(s: str) -> str:
+def _strip_ansi(s) -> str:
+    if hasattr(s, "plain"):
+        return s.plain
     import re
-    return re.sub(r"\033\[[0-9;]*m", "", s)
+    return re.sub(r"\033\[[0-9;]*m", "", str(s))
 
 
 # --- Hygiene event tests ---
@@ -269,7 +273,7 @@ def test_task_feedback_color() -> None:
     )
     line = r.render(e)
     assert line is not None
-    assert "\033[36m" in line  # cyan
+    assert line.style == "cyan"
 
 
 def test_hygiene_uses_hygiene_label_hidden() -> None:

@@ -183,7 +183,7 @@ async def test_route_failed_shows_reason_in_stream():
     )
     rendered = renderer.render(record)
     assert rendered is not None
-    plain = rendered
+    plain = rendered.plain if hasattr(rendered, "plain") else str(rendered)
     assert ":" in plain
     after_colon = plain.split(":", 1)[1].strip()
     assert len(after_colon) > 0, f"route_failed should never render with empty reason, got: {plain!r}"

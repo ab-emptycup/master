@@ -113,26 +113,30 @@ class TestColonAlignment:
     def test_short_task_id_aligned(self, renderer):
         """Task IDs shorter than the column width get padded to the same colon position."""
         line = renderer.render(_event(EventType.TASK_COMPLETED, task_id="auth"))
-        assert ": " in line
-        colon_pos = line.index(": ")
+        plain = line.plain if hasattr(line, "plain") else str(line)
+        assert ": " in plain
+        colon_pos = plain.index(": ")
         line2 = renderer.render(_event(EventType.TASK_COMPLETED, task_id="api-v2"))
-        colon_pos2 = line2.index(": ")
+        plain2 = line2.plain if hasattr(line2, "plain") else str(line2)
+        colon_pos2 = plain2.index(": ")
         assert colon_pos == colon_pos2
 
 
 class TestColorCodes:
     def test_green_completions(self, renderer):
-        assert "\033[32m" in renderer.render(_event(EventType.TASK_COMPLETED))
+        line = renderer.render(_event(EventType.TASK_COMPLETED))
+        assert line.style == "green"
 
     def test_red_failures(self, renderer):
-        assert "\033[31m" in renderer.render(_event(EventType.TASK_FAILED, data={"reason": "err"}))
+        line = renderer.render(_event(EventType.TASK_FAILED, data={"reason": "err"}))
+        assert line.style == "red"
 
-    def test_reset_at_end(self, renderer):
+    def test_style_applied(self, renderer):
         line = renderer.render(_event(EventType.TASK_COMPLETED))
-        assert line.endswith("\033[0m")
+        assert line.style != ""
 
 
 class TestNoLineWrapping:
     def test_single_line(self, renderer):
         line = renderer.render(_event(EventType.TASK_COMPLETED))
-        assert "\n" not in line
+        assert "\n" not in line.plain

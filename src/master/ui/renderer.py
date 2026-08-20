@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from rich.text import Text
+
 from master.events.types import EventType, EventRecord
 
 # ANSI color codes
@@ -72,8 +74,18 @@ _HIDDEN = frozenset({
 })
 
 
+_ANSI_TO_RICH: dict[str, str] = {
+    _GREEN: "green",
+    _RED: "red",
+    _CYAN: "cyan",
+    _YELLOW: "yellow",
+    _WHITE: "white",
+    _DIM: "dim",
+}
+
+
 class StreamRenderer:
-    def render(self, event: EventRecord) -> str | None:
+    def render(self, event: EventRecord) -> Text | None:
         if event.type in _HIDDEN:
             return None
 
@@ -88,7 +100,9 @@ class StreamRenderer:
         icon, label, message = result
         color = self.color_for(event)
         title = event.data.get("task_title") or label or event.project or "system"
-        return f"{color}{icon} {title}: {message}{_RESET}"
+        line = f"{icon} {title}: {message}"
+        rich_style = _ANSI_TO_RICH.get(color, "")
+        return Text(line, style=rich_style)
 
     def color_for(self, event: EventRecord) -> str:
         if event.type == EventType.TASK_COMPLETED and event.data.get("already_done"):
