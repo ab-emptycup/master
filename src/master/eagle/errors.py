@@ -41,6 +41,16 @@ class WrongInstance(EagleError):
         super().__init__("wrong_instance", message, retryable=True)
 
 
+class MappingNotFound(EagleError):
+    def __init__(self, message: str) -> None:
+        super().__init__("mapping_not_found", message)
+
+
+class DuplicateMapping(EagleError):
+    def __init__(self, message: str) -> None:
+        super().__init__("duplicate_mapping", message)
+
+
 class InvalidCapture(EagleError):
     def __init__(self, message: str) -> None:
         super().__init__("invalid_capture", message)
