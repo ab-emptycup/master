@@ -63,7 +63,7 @@ No prompt between phases that are already in scope.
 **Files:**
 - Modify: `src/master/core/enums.py` — remove TaskKind enum
 - Modify: `src/master/core/entities.py` — remove kind from Task, remove DEFAULT_SCOPE
-- Modify: `src/master/db/schema.py` — kind column becomes nullable/optional (migration)
+- Modify: `src/master/db/schema.py` — drop kind column (migration: recreate table without it)
 - Modify: `src/master/app.py` — remove kind from task creation, queue display
 - Modify: `src/master/roles/planner.py` — remove kind references
 - Remove: `RouteAction.BRAINSTORM` from enum
