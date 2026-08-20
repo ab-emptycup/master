@@ -220,6 +220,7 @@ async def test_app_creates_task_per_route_item(
 
     app._store = AsyncMock()
     app._router = MagicMock()
+    app._supervisor = AsyncMock()
 
     async def route(text: str) -> list[RouteResult]:
         return [
@@ -228,16 +229,12 @@ async def test_app_creates_task_per_route_item(
         ]
 
     app._router.route = route
-    app._worktrees = MagicMock()
-    app._workers = MagicMock()
-    app._inbox = MagicMock()
 
-    with patch("master.app.Planner") as planner_cls:
-        planner_cls.return_value.run = AsyncMock()
-        await app._handle_input("add login and fix tests")
-        await asyncio.sleep(0)
+    await app._handle_input("add login and fix tests")
+    await asyncio.sleep(0)
 
     assert app._store.execute.await_count == 2
+    assert app._supervisor.submit_task.await_count == 2
 
 
 @pytest.mark.asyncio
@@ -267,7 +264,7 @@ async def test_app_subsystems_wired(app: MasterApp) -> None:
 
 
 @pytest.mark.asyncio
-async def test_app_tracks_planner_tasks(app: MasterApp) -> None:
+async def test_supervisor_tracks_planner_tasks(app: MasterApp) -> None:
     with patch("master.app.MasterTUI") as mock_tui_cls, \
          patch("master.app.SessionPool") as mock_pool_cls, \
          patch("master.app.create_routing_backend") as mock_create_backend, \
@@ -295,11 +292,11 @@ async def test_app_tracks_planner_tasks(app: MasterApp) -> None:
         )])
 
         await app._handle_input("test task")
-        assert len(app._planner_tasks) == 1
+        assert app._supervisor.active_count == 1
 
         await asyncio.wait_for(planner_done.wait(), timeout=2.0)
         await asyncio.sleep(0.05)
-        assert len(app._planner_tasks) == 0
+        assert app._supervisor.active_count == 0
 
         await app.stop()
 
@@ -339,6 +336,7 @@ async def test_planner_crash_emits_task_failed(config: MasterConfig) -> None:
     from master.events.bus import EventBus
     from master.events.types import EventType
     from master.roles.master import MasterRouter
+    from master.tasks.supervisor import TaskSupervisor
 
     app = MasterApp(config)
     config.data_dir.mkdir(parents=True, exist_ok=True)
@@ -357,6 +355,11 @@ async def test_planner_crash_emits_task_failed(config: MasterConfig) -> None:
             raise RuntimeError("session unavailable")
 
         mock_planner_cls.return_value.run = crashing_run
+
+        app._supervisor = TaskSupervisor(
+            app._store, app._bus, lambda name: mock_planner_cls(),
+        )
+        app._supervisor._accepting = True
 
         await app._handle_input("tell me a joke")
         await asyncio.sleep(0.3)
@@ -458,11 +461,112 @@ async def test_app_planner_crash_logged(app: MasterApp, caplog) -> None:
             project="myapp", summary="crash task"
         )])
 
-        with caplog.at_level(logging.ERROR, logger="master.app"):
+        with caplog.at_level(logging.ERROR, logger="master.tasks.supervisor"):
             await app._handle_input("crash task")
             await asyncio.sleep(0.1)
 
-        assert len(app._planner_tasks) == 0
+        assert app._supervisor.active_count == 0
         assert any("planner exploded" in r.message for r in caplog.records)
 
+        await app.stop()
+
+
+@pytest.mark.asyncio
+async def test_eagle_adapter_starts_when_enabled(tmp_path: Path) -> None:
+    """Eagle adapter starts when config.eagle.enabled is True."""
+    from master.eagle.config import EagleConfig
+
+    project_path = tmp_path / "myapp"
+    project_path.mkdir()
+    config = MasterConfig(
+        root=tmp_path,
+        data_dir=tmp_path / "data",
+        projects=(ProjectConfig(name="myapp", path=project_path),),
+        eagle=EagleConfig(enabled=True, port=0),
+    )
+    app = MasterApp(config)
+
+    with patch("master.app.MasterTUI") as mock_tui_cls, \
+         patch("master.app.SessionPool") as mock_pool_cls, \
+         patch("master.app.create_routing_backend") as mock_create_backend, \
+         patch("master.app.LiveServer") as mock_live_cls, \
+         patch("master.eagle.http.EagleHTTPAdapter") as mock_adapter_cls:
+        mock_pool_cls.return_value = AsyncMock()
+        mock_create_backend.return_value = MagicMock()
+        mock_tui_cls.return_value = MagicMock()
+        mock_live_cls.return_value = AsyncMock()
+        mock_adapter = AsyncMock()
+        mock_adapter_cls.return_value = mock_adapter
+
+        await app.start()
+        mock_adapter.start.assert_awaited_once()
+        assert app._eagle_adapter is mock_adapter
+        await app.stop()
+
+
+@pytest.mark.asyncio
+async def test_eagle_adapter_not_started_when_disabled(app: MasterApp) -> None:
+    """Eagle adapter is not created when disabled (default)."""
+    with patch("master.app.MasterTUI") as mock_tui_cls, \
+         patch("master.app.SessionPool") as mock_pool_cls, \
+         patch("master.app.create_routing_backend") as mock_create_backend, \
+         patch("master.app.LiveServer") as mock_live_cls:
+        mock_pool_cls.return_value = AsyncMock()
+        mock_create_backend.return_value = MagicMock()
+        mock_tui_cls.return_value = MagicMock()
+        mock_live_cls.return_value = AsyncMock()
+
+        await app.start()
+        assert app._eagle_adapter is None
+        await app.stop()
+
+
+@pytest.mark.asyncio
+async def test_eagle_adapter_bind_failure_continues(tmp_path: Path) -> None:
+    """OSError during Eagle bind doesn't crash the app."""
+    from master.eagle.config import EagleConfig
+
+    project_path = tmp_path / "myapp"
+    project_path.mkdir()
+    config = MasterConfig(
+        root=tmp_path,
+        data_dir=tmp_path / "data",
+        projects=(ProjectConfig(name="myapp", path=project_path),),
+        eagle=EagleConfig(enabled=True, port=0),
+    )
+    app = MasterApp(config)
+
+    with patch("master.app.MasterTUI") as mock_tui_cls, \
+         patch("master.app.SessionPool") as mock_pool_cls, \
+         patch("master.app.create_routing_backend") as mock_create_backend, \
+         patch("master.app.LiveServer") as mock_live_cls, \
+         patch("master.eagle.http.EagleHTTPAdapter") as mock_adapter_cls:
+        mock_pool_cls.return_value = AsyncMock()
+        mock_create_backend.return_value = MagicMock()
+        mock_tui_cls.return_value = MagicMock()
+        mock_live_cls.return_value = AsyncMock()
+        mock_adapter = AsyncMock()
+        mock_adapter.start = AsyncMock(side_effect=OSError("port in use"))
+        mock_adapter_cls.return_value = mock_adapter
+
+        await app.start()
+        assert app._eagle_adapter is None
+        await app.stop()
+
+
+@pytest.mark.asyncio
+async def test_supervisor_created_during_start(app: MasterApp) -> None:
+    """Supervisor is wired up during app.start()."""
+    with patch("master.app.MasterTUI") as mock_tui_cls, \
+         patch("master.app.SessionPool") as mock_pool_cls, \
+         patch("master.app.create_routing_backend") as mock_create_backend, \
+         patch("master.app.LiveServer") as mock_live_cls:
+        mock_pool_cls.return_value = AsyncMock()
+        mock_create_backend.return_value = MagicMock()
+        mock_tui_cls.return_value = MagicMock()
+        mock_live_cls.return_value = AsyncMock()
+
+        await app.start()
+        assert app._supervisor is not None
+        assert app._supervisor._accepting is True
         await app.stop()

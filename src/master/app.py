@@ -27,6 +27,7 @@ from master.roles.planner import ProjectConfig as PlannerProjectConfig
 from master.roles.worker import WorkerPool
 from master.sessions.factory import create_routing_backend
 from master.sessions.pool import SessionPool
+from master.tasks.supervisor import TaskSupervisor
 from master.ui.app import MasterTUI
 from master.ui.renderer import StreamRenderer
 from master.worktree.manager import WorktreeManager
@@ -70,9 +71,10 @@ class MasterApp:
         self._experiences: ExperienceRecorder | None = None
         self._learnings: LearningExtractor | None = None
         self._hygiene: HygieneService | None = None
+        self._supervisor: TaskSupervisor | None = None
+        self._eagle_adapter: Any | None = None
         self._tui: MasterTUI | None = None
         self._live_server: LiveServer | None = None
-        self._planner_tasks: set[asyncio.Task] = set()
         self._background_tasks: list[asyncio.Task] = []
         self._queue_cleared = False
         self._queue_project: str | None = None
@@ -118,7 +120,42 @@ class MasterApp:
         actions = await recovery.scan()
         if actions:
             await recovery.apply(actions)
-            await self._resume_recovered_tasks()
+
+        self._supervisor = TaskSupervisor(
+            self._store, self._bus, self._make_planner,
+        )
+        await self._supervisor.start()
+
+        if self._config.eagle.enabled:
+            from master.eagle.http import EagleHTTPAdapter, ensure_credentials
+            from master.eagle.reconciliation import reconcile_artifacts
+            from master.eagle.service import EagleIngressService
+            from master.eagle.storage import ArtifactStorage
+
+            storage = ArtifactStorage(self._config.data_dir)
+            await storage.ensure_dirs()
+            await reconcile_artifacts(self._store, storage)
+
+            token, instance_id = await ensure_credentials(self._config.data_dir)
+            service = EagleIngressService(
+                store=self._store,
+                bus=self._bus,
+                storage=storage,
+                projects=self._config.projects,
+            )
+            adapter = EagleHTTPAdapter(
+                service=service,
+                config=self._config.eagle,
+                token=token,
+                instance_id=instance_id,
+                master_version="0.1.0",
+                project_names=tuple(p.name for p in self._config.projects),
+            )
+            try:
+                await adapter.start()
+                self._eagle_adapter = adapter
+            except OSError:
+                logger.error("Eagle adapter failed to bind — continuing without Eagle")
 
         renderer = StreamRenderer()
         self._tui = MasterTUI(
@@ -154,43 +191,6 @@ class MasterApp:
         self._live_server = LiveServer(socket_path, self)
         await self._live_server.start()
 
-    async def _resume_recovered_tasks(self) -> None:
-        """Spawn planners for tasks that StartupRecovery reset to queued."""
-        from master.core.enums import TaskStatus
-
-        rows = await self._store.fetch_all(
-            "SELECT id, project, status, summary, target_ref "
-            "FROM tasks WHERE status = 'queued'"
-        )
-        for row in rows:
-            project_cfg = self._find_project(row["project"])
-            if not project_cfg:
-                continue
-            planner_cfg = PlannerProjectConfig(
-                name=project_cfg.name,
-                path=project_cfg.path,
-                aliases=project_cfg.aliases,
-                max_workers=project_cfg.max_workers,
-            )
-            planner = Planner(
-                self._store, self._bus,
-                worktrees=self._worktrees, inbox=self._inbox,
-                project=planner_cfg,
-                backend=self._config.backends.for_role('planner'),
-                model=self._config.models.planner,
-                pool=self._pool, workers=self._workers,
-            )
-            task = Task(
-                id=row["id"],
-                project=row["project"],
-                status=TaskStatus.QUEUED,
-                summary=row["summary"],
-                target_ref=row.get("target_ref"),
-            )
-            t = asyncio.create_task(planner.run(task), name=f"planner:{task.id}")
-            self._planner_tasks.add(t)
-            t.add_done_callback(self._on_planner_done)
-
     async def _start_background(self) -> None:
         self._background_tasks.append(asyncio.create_task(self._reaper_loop()))
         self._background_tasks.append(asyncio.create_task(self._inbox_watcher_loop()))
@@ -206,15 +206,14 @@ class MasterApp:
         self._background_tasks.clear()
         if self._hygiene:
             await self._hygiene.stop()
+        if self._eagle_adapter:
+            await self._eagle_adapter.stop()
         if self._live_server:
             await self._live_server.stop()
         if self._router:
             await self._router.stop_batching()
-        for task in self._planner_tasks:
-            task.cancel()
-        for task in list(self._planner_tasks):
-            with suppress(asyncio.CancelledError):
-                await task
+        if self._supervisor:
+            await self._supervisor.stop()
         if self._pool:
             await asyncio.shield(self._pool.shutdown())
         if self._store:
@@ -265,24 +264,9 @@ class MasterApp:
                 continue
 
 
-            project_cfg = self._find_project(route.project)
-            if not project_cfg:
+            if not self._find_project(route.project):
                 continue
 
-            planner_cfg = PlannerProjectConfig(
-                name=project_cfg.name,
-                path=project_cfg.path,
-                aliases=project_cfg.aliases,
-                max_workers=project_cfg.max_workers,
-            )
-            planner = Planner(
-                self._store, self._bus,
-                worktrees=self._worktrees, inbox=self._inbox,
-                project=planner_cfg,
-                backend=self._config.backends.for_role('planner'),
-                model=self._config.models.planner,
-                pool=self._pool, workers=self._workers,
-            )
             task = Task(
                 id=make_task_id(route.summary),
                 project=route.project,
@@ -298,9 +282,7 @@ class MasterApp:
                 (task.id, task.project, task.status.value,
                  task.summary, task.target_ref),
             )
-            t = asyncio.create_task(planner.run(task), name=f"planner:{task.id}")
-            self._planner_tasks.add(t)
-            t.add_done_callback(self._on_planner_done)
+            await self._supervisor.submit_task(task.id)
 
     async def _deliver_feedback(self, route) -> None:
         if not route.task_id or not self._store:
@@ -331,24 +313,9 @@ class MasterApp:
     async def _retry_task(self, project: str, original_summary: str, feedback: str) -> None:
         from master.core.enums import TaskStatus
 
-        project_cfg = self._find_project(project)
-        if not project_cfg:
+        if not self._find_project(project):
             return
 
-        planner_cfg = PlannerProjectConfig(
-            name=project_cfg.name,
-            path=project_cfg.path,
-            aliases=project_cfg.aliases,
-            max_workers=project_cfg.max_workers,
-        )
-        planner = Planner(
-            self._store, self._bus,
-            worktrees=self._worktrees, inbox=self._inbox,
-            project=planner_cfg,
-            backend=self._config.backends.for_role("planner"),
-            model=self._config.models.planner,
-            pool=self._pool, workers=self._workers,
-        )
         summary = f"{original_summary} ({feedback})" if feedback else original_summary
         task = Task(
             id=make_task_id(summary),
@@ -361,42 +328,36 @@ class MasterApp:
             "INSERT INTO tasks (id, project, status, summary) VALUES (?, ?, ?, ?)",
             (task.id, task.project, task.status.value, task.summary),
         )
-        t = asyncio.create_task(planner.run(task), name=f"planner:{task.id}")
-        self._planner_tasks.add(t)
-        t.add_done_callback(self._on_planner_done)
+        await self._supervisor.submit_task(task.id)
 
     async def _handle_answer(self, card_id: str, answers: list) -> None:
         if self._inbox:
             await self._inbox.answer(card_id, answers)
-
-    def _on_planner_done(self, task: asyncio.Task) -> None:
-        self._planner_tasks.discard(task)
-        if task.cancelled():
-            return
-        exc = task.exception()
-        if exc:
-            logger.error("planner %s crashed: %s", task.get_name(), exc, exc_info=exc)
-            task_name = task.get_name()
-            task_id = task_name.split(":", 1)[1] if ":" in task_name else task_name
-            if self._bus and self._store:
-                asyncio.create_task(self._emit_task_failed(task_id, str(exc)))
-
-    async def _emit_task_failed(self, task_id: str, reason: str) -> None:
-        await self._bus.emit(
-            EventType.TASK_FAILED, task_id=task_id,
-            data={"reason": reason},
-        )
-        await self._store.execute(
-            "UPDATE tasks SET status = 'failed', "
-            "updated_at = strftime('%Y-%m-%dT%H:%M:%f', 'now') WHERE id = ?",
-            (task_id,),
-        )
 
     def _find_project(self, name: str) -> Any:
         for p in self._config.projects:
             if p.name == name:
                 return p
         return None
+
+    def _make_planner(self, project_name: str) -> Planner:
+        project_cfg = self._find_project(project_name)
+        if not project_cfg:
+            raise ValueError(f"unknown project: {project_name!r}")
+        planner_cfg = PlannerProjectConfig(
+            name=project_cfg.name,
+            path=project_cfg.path,
+            aliases=project_cfg.aliases,
+            max_workers=project_cfg.max_workers,
+        )
+        return Planner(
+            self._store, self._bus,
+            worktrees=self._worktrees, inbox=self._inbox,
+            project=planner_cfg,
+            backend=self._config.backends.for_role("planner"),
+            model=self._config.models.planner,
+            pool=self._pool, workers=self._workers,
+        )
 
     async def _handle_command(self, command: str) -> None:
         cmd = command.split()[0].lower()
@@ -488,12 +449,8 @@ class MasterApp:
             "WHERE status NOT IN ('done', 'failed', 'cancelled')",
         )
 
-        planners = list(self._planner_tasks)
-        for planner in planners:
-            planner.cancel()
-        if planners:
-            await asyncio.gather(*planners, return_exceptions=True)
-            self._planner_tasks.difference_update(planners)
+        if self._supervisor:
+            await self._supervisor.cancel_all()
 
         if task_ids:
             placeholders = ", ".join("?" for _ in task_ids)

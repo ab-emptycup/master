@@ -17,5 +17,8 @@ data/preferences/
 data/meta/
 data/.opencode/
 projects/
+data/eagle/
+eagle/dist/
+eagle/node_modules/
 .lavish/
 .claude/

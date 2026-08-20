@@ -7,7 +7,7 @@ managers, which plan tasks, spawn isolated workers in git worktrees, and integra
 
 ```bash
 . .venv/bin/activate
-pytest                    # 293 tests, all unit (no network/LLM)
+pytest                    # 864 tests, all unit (no network/LLM)
 ruff check .              # lint
 master run                # start TUI
 master doctor             # validate config + deps
@@ -45,6 +45,8 @@ User input → InputQueue → MasterLLMRouter (LLM, tool-disabled)
 - `src/master/tracking/tasks.py` — `Task`, state machine, feedback
 - `src/master/tracking/backlog.py` — Markdown backlog persistence
 - `src/master/config.py` — TOML config loading
+- `src/master/tasks/supervisor.py` — `TaskSupervisor`, centralized planner claiming
+- `src/master/eagle/` — Eagle browser-extension ingress (HTTP adapter, service, storage)
 
 ## Config
 
@@ -67,7 +69,7 @@ User input → InputQueue → MasterLLMRouter (LLM, tool-disabled)
 
 ## Testing
 
-All 293 tests are fast unit tests using mocked OpenCode sessions. No network or LLM calls.
+All 864 tests are fast unit tests using mocked OpenCode sessions. No network or LLM calls.
 One real e2e test exists (`test_real_opencode_e2e.py`) gated behind `RUN_OPENCODE_E2E=1`.
 
 Tests mock the OpenCode boundary (`SessionRegistry`, `OpenCodeClient`) and verify:

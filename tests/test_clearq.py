@@ -578,11 +578,21 @@ async def test_clearq_is_global_while_queue_is_project_filtered(tmp_path: Path) 
     with patch("master.app.MasterTUI") as mock_tui_cls, \
          patch("master.app.SessionPool") as mock_pool_cls, \
          patch("master.app.create_routing_backend") as mock_create_backend, \
-         patch("master.app.LiveServer") as mock_live_cls:
+         patch("master.app.LiveServer") as mock_live_cls, \
+         patch("master.app.Planner") as mock_planner_cls:
         mock_pool_cls.return_value = AsyncMock()
         mock_create_backend.return_value = MagicMock()
         mock_tui_cls.return_value = MagicMock()
         mock_live_cls.return_value = AsyncMock()
+
+        planner_started = asyncio.Event()
+
+        async def hanging_run(task):
+            planner_started.set()
+            await asyncio.sleep(9999)
+
+        mock_planner_cls.return_value.run = hanging_run
+
         await app.start()
 
         try:
@@ -597,11 +607,10 @@ async def test_clearq_is_global_while_queue_is_project_filtered(tmp_path: Path) 
                     (task_id, project, status, task_id),
                 )
 
-            planner = asyncio.create_task(
-                asyncio.sleep(30), name="planner:running-task",
-            )
-            app._planner_tasks.add(planner)
-            planner.add_done_callback(app._on_planner_done)
+            # Submit the queued task through the supervisor
+            await app._supervisor.submit_task("queued-task")
+            await asyncio.wait_for(planner_started.wait(), timeout=2.0)
+            assert app._supervisor.active_count == 1
 
             await app._set_queue_project("alpha")
             await app._handle_input("/clearq")
@@ -614,8 +623,7 @@ async def test_clearq_is_global_while_queue_is_project_filtered(tmp_path: Path) 
                 "queued-task": "cancelled",
                 "running-task": "cancelled",
             }
-            assert planner.cancelled()
-            assert not app._planner_tasks
+            assert app._supervisor.active_count == 0
         finally:
             await app.stop()
 
