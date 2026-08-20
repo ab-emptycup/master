@@ -164,5 +164,16 @@
     "input": "https://EXAMPLE.com/Path",
     "expected_origin": "https://example.com",
     "expected_path_prefix": "/Path"
+  },
+  {
+    "note": "invalid percent triplet rejected",
+    "input": "http://example.com/%GG/path",
+    "error": "invalid_percent_encoding"
+  },
+  {
+    "note": "repeated slashes preserved",
+    "input": "http://example.com/a//b///c",
+    "expected_origin": "http://example.com",
+    "expected_path_prefix": "/a//b///c"
   }
 ]
