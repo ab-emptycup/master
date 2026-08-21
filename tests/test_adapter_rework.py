@@ -41,7 +41,7 @@ async def test_agent_adapter_rework_queries_sdk():
     from master.adapters.agent import AgentAdapter
     adapter = AgentAdapter(model="claude-haiku-4-5", inbox=None, task_id="t1")
     adapter._query = AsyncMock(return_value="Fixed the issues")
-    adapter._git_diff_files = MagicMock(return_value=["a.py"])
+    adapter._git_diff_files = AsyncMock(return_value=["a.py"])
     with patch.object(adapter, "_ensure_client", new_callable=AsyncMock):
         result = await adapter.rework(["missing error handling"], cwd=Path("/tmp"))
     assert result.success

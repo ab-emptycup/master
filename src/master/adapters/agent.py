@@ -210,7 +210,7 @@ class AgentAdapter(ModelAdapter):
         prompt += "\nFix them. Run tests. Commit."
         await self._ensure_client(cwd, permission_mode="bypassPermissions")
         text = await self._query(prompt)
-        files = self._git_diff_files(cwd)
+        files = await self._git_diff_files(cwd)
         return ImplementResult(
             success=len(files) > 0,
             summary=text[:200],
