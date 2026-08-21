@@ -16,6 +16,7 @@ from master.adapters.base import (
 from master.adapters.factory import create_adapter
 from master.core.enums import EscalationType, Role, TaskStatus, VALID_TASK_TRANSITIONS, WorkerStatus
 from master.core.entities import Answer, Question, Task, WorkerBrief, make_worker_id
+from master.core.utils import partition_by_conflict
 from master.db.store import Store
 from master.events.bus import EventBus
 from master.events.types import EventType
@@ -548,7 +549,7 @@ class Planner:
             ))
 
         # Detect file conflicts
-        parallel, serial = self._partition_by_conflict(independent)
+        parallel, serial = partition_by_conflict(independent)
 
         results: list[WorkerResult] = []
 
@@ -567,23 +568,6 @@ class Planner:
             results.append(result)
 
         return results
-
-    def _partition_by_conflict(
-        self, briefs: list[WorkerBrief],
-    ) -> tuple[list[WorkerBrief], list[WorkerBrief]]:
-        seen_files: set[str] = set()
-        parallel: list[WorkerBrief] = []
-        serial: list[WorkerBrief] = []
-
-        for brief in briefs:
-            files = set(brief.files)
-            if files & seen_files:
-                serial.append(brief)
-            else:
-                parallel.append(brief)
-                seen_files |= files
-
-        return parallel, serial
 
     async def _review(self, task: Task, results: list[WorkerResult]) -> dict:
         await self._bus.emit(EventType.REVIEW_STARTED, task_id=task.id)
