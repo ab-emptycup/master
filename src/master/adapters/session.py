@@ -6,14 +6,15 @@ Execute decomposes into worker briefs and runs them via WorkerPool.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from pathlib import Path
 
 from master.adapters.base import (
     DesignResult,
-    ImplementResult,
     ExploreResult,
+    ImplementResult,
     ModelAdapter,
     PlanResult,
     ReviewResult,
@@ -98,13 +99,38 @@ class SessionAdapter(ModelAdapter):
         )
 
     async def implement(self, plan_result, *, cwd):
-        # For ACP, execution means spawning workers
-        # For now, return a basic result — full worker integration
-        # will be wired in the planner refactor (Task 7)
+        if not plan_result.briefs:
+            return ImplementResult(success=True, summary="no work needed", files_changed=[])
+
+        from master.core.entities import WorkerBrief, make_worker_id
+        from master.core.utils import partition_by_conflict
+
+        briefs = [WorkerBrief(
+            worker_id=make_worker_id(self._task_id, i),
+            task_id=self._task_id,
+            summary=b.get("summary", ""),
+            files=tuple(b.get("files", ())),
+        ) for i, b in enumerate(plan_result.briefs)]
+
+        parallel, serial = partition_by_conflict(briefs)
+
+        results = []
+        if parallel:
+            spawned = [self._workers.spawn(b, cwd) for b in parallel]
+            results.extend(await asyncio.gather(
+                *(self._workers.run(w, cwd) for w in spawned)))
+        for brief in serial:
+            w = self._workers.spawn(brief, cwd)
+            results.append(await self._workers.run(w, cwd))
+
+        all_files = [f for r in results for f in r.files_changed]
+        any_failed = any(not r.success for r in results)
+
         return ImplementResult(
-            success=True,
-            summary="executed via workers",
-            files_changed=[],
+            success=not any_failed,
+            summary="; ".join(r.summary for r in results),
+            files_changed=all_files,
+            error="worker(s) failed" if any_failed else None,
         )
 
     async def review(self, result, *, cwd):
