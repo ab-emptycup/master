@@ -1,4 +1,4 @@
-"""Tests for the planner using ModelAdapter instead of direct pool calls."""
+"""Tests for the agent using ModelAdapter instead of direct pool calls."""
 from __future__ import annotations
 
 import subprocess
@@ -21,7 +21,7 @@ from master.db.store import Store
 from master.events.bus import EventBus
 from master.events.types import EventType
 from master.inbox.manager import InboxManager
-from master.roles.planner import Planner, ProjectConfig
+from master.roles.agent import Agent, ProjectConfig
 from master.worktree.manager import WorktreeManager
 
 
@@ -119,15 +119,15 @@ async def test_planner_with_adapter_calls_run(
     task = _make_task()
     await _insert_task(store, task)
 
-    planner = Planner(
+    agent = Agent(
         store, bus, worktrees=mock_worktrees, inbox=inbox, project=project,
         backend="claude", model="claude-sonnet-5",
     )
     with (
-        patch("master.roles.planner.create_adapter", return_value=mock_adapter),
-        patch.object(planner, "_integrate", new_callable=AsyncMock),
+        patch("master.roles.agent.create_adapter", return_value=mock_adapter),
+        patch.object(agent, "_integrate", new_callable=AsyncMock),
     ):
-        result = await planner.run(task)
+        result = await agent.run(task)
 
     assert result.success
     mock_adapter.plan.assert_awaited_once()
@@ -142,15 +142,15 @@ async def test_planner_adapter_creates_worktree_first(
     task = _make_task()
     await _insert_task(store, task)
 
-    planner = Planner(
+    agent = Agent(
         store, bus, worktrees=mock_worktrees, inbox=inbox, project=project,
         backend="claude", model="claude-sonnet-5",
     )
     with (
-        patch("master.roles.planner.create_adapter", return_value=mock_adapter),
-        patch.object(planner, "_integrate", new_callable=AsyncMock),
+        patch("master.roles.agent.create_adapter", return_value=mock_adapter),
+        patch.object(agent, "_integrate", new_callable=AsyncMock),
     ):
-        await planner.run(task)
+        await agent.run(task)
 
     mock_worktrees.create.assert_awaited_once()
 
@@ -162,15 +162,15 @@ async def test_planner_adapter_integrates_on_success(
     task = _make_task()
     await _insert_task(store, task)
 
-    planner = Planner(
+    agent = Agent(
         store, bus, worktrees=mock_worktrees, inbox=inbox, project=project,
         backend="claude", model="claude-sonnet-5",
     )
     with (
-        patch("master.roles.planner.create_adapter", return_value=mock_adapter),
-        patch.object(planner, "_integrate", new_callable=AsyncMock),
+        patch("master.roles.agent.create_adapter", return_value=mock_adapter),
+        patch.object(agent, "_integrate", new_callable=AsyncMock),
     ):
-        result = await planner.run(task)
+        result = await agent.run(task)
 
     assert result.success
     row = await store.fetch_one("SELECT status FROM tasks WHERE id = ?", ("t1",))
@@ -192,12 +192,12 @@ async def test_planner_adapter_fails_on_execution_failure(
     task = _make_task()
     await _insert_task(store, task)
 
-    planner = Planner(
+    agent = Agent(
         store, bus, worktrees=mock_worktrees, inbox=inbox, project=project,
         backend="claude", model="claude-sonnet-5",
     )
-    with patch("master.roles.planner.create_adapter", return_value=adapter):
-        result = await planner.run(task)
+    with patch("master.roles.agent.create_adapter", return_value=adapter):
+        result = await agent.run(task)
 
     assert not result.success
     assert "tests failed" in result.error
@@ -223,18 +223,18 @@ async def test_planner_adapter_brainstorm_no_integrate(
     )
     await _insert_task(store, task)
 
-    planner = Planner(
+    agent = Agent(
         store, bus, worktrees=mock_worktrees, inbox=inbox, project=project,
         backend="claude", model="claude-sonnet-5",
     )
     with (
-        patch("master.roles.planner.create_adapter", return_value=adapter),
+        patch("master.roles.agent.create_adapter", return_value=adapter),
         patch.object(
-            planner, "_ask_scope_expansion",
+            agent, "_ask_scope_expansion",
             new_callable=AsyncMock, return_value="done",
         ),
     ):
-        result = await planner.run(task)
+        result = await agent.run(task)
 
     assert result.success
     assert "design decisions" in result.summary
@@ -254,12 +254,12 @@ async def test_planner_adapter_already_done(
     task = _make_task()
     await _insert_task(store, task)
 
-    planner = Planner(
+    agent = Agent(
         store, bus, worktrees=mock_worktrees, inbox=inbox, project=project,
         backend="claude", model="claude-sonnet-5",
     )
-    with patch("master.roles.planner.create_adapter", return_value=adapter):
-        result = await planner.run(task)
+    with patch("master.roles.agent.create_adapter", return_value=adapter):
+        result = await agent.run(task)
 
     assert result.success
     assert "already fixed" in result.summary
@@ -272,15 +272,15 @@ async def test_planner_adapter_passes_scope(
     task = _make_task()
     await _insert_task(store, task)
 
-    planner = Planner(
+    agent = Agent(
         store, bus, worktrees=mock_worktrees, inbox=inbox, project=project,
         backend="claude", model="claude-sonnet-5",
     )
     with (
-        patch("master.roles.planner.create_adapter", return_value=mock_adapter),
-        patch.object(planner, "_integrate", new_callable=AsyncMock),
+        patch("master.roles.agent.create_adapter", return_value=mock_adapter),
+        patch.object(agent, "_integrate", new_callable=AsyncMock),
     ):
-        await planner.run(task)
+        await agent.run(task)
 
     # Default task scope is ("plan", "implement", "review") — verify those
     # phases (and only those) were walked directly.
@@ -298,15 +298,15 @@ async def test_planner_adapter_emits_events(
     task = _make_task()
     await _insert_task(store, task)
 
-    planner = Planner(
+    agent = Agent(
         store, bus, worktrees=mock_worktrees, inbox=inbox, project=project,
         backend="claude", model="claude-sonnet-5",
     )
     with (
-        patch("master.roles.planner.create_adapter", return_value=mock_adapter),
-        patch.object(planner, "_integrate", new_callable=AsyncMock),
+        patch("master.roles.agent.create_adapter", return_value=mock_adapter),
+        patch.object(agent, "_integrate", new_callable=AsyncMock),
     ):
-        await planner.run(task)
+        await agent.run(task)
 
     events = await bus.query(task_id="t1")
     event_types = [e.type for e in events]
@@ -319,8 +319,8 @@ async def test_no_backend_raises(store, bus, mock_worktrees, inbox, project):
     task = _make_task()
     await _insert_task(store, task)
 
-    planner = Planner(
+    agent = Agent(
         store, bus, worktrees=mock_worktrees, inbox=inbox, project=project,
     )
     with pytest.raises(ValueError, match="backend is required"):
-        await planner.run(task)
+        await agent.run(task)

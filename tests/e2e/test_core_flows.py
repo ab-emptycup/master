@@ -15,7 +15,7 @@ from tests.e2e.scenarios import RepoSpec, Scenario, ScriptedResponse
 from master.core.entities import Task, make_task_id
 from master.core.enums import TaskStatus
 from master.events.types import EventType
-from master.roles.planner import Planner, ProjectConfig
+from master.roles.agent import Agent, ProjectConfig
 
 
 async def _insert_task(h: TestHarness, project: str, summary: str) -> Task:
@@ -32,13 +32,13 @@ async def _insert_task(h: TestHarness, project: str, summary: str) -> Task:
     return task
 
 
-def _make_planner(h: TestHarness, project_path) -> Planner:
+def _make_agent(h: TestHarness, project_path) -> Agent:
     from master.roles.worker import WorkerPool
     from master.worktree.manager import WorktreeManager
     workers = WorkerPool(h.store, h.bus, h.pool)
     worktrees = WorktreeManager(h.store, h.bus)
     config = ProjectConfig(name="myapp", path=project_path, max_workers=4)
-    return Planner(
+    return Agent(
         h.store, h.bus, worktrees=worktrees, inbox=h.inbox, project=config,
         pool=h.pool, workers=workers, backend="acp",
     )
@@ -84,8 +84,8 @@ async def test_single_worker_task(tmp_path):
     await h.setup(scenario)
     try:
         task = await _insert_task(h, "myapp", "add greeting")
-        planner = _make_planner(h, h.repo_path("myapp"))
-        result = await planner.run(task)
+        agent = _make_agent(h, h.repo_path("myapp"))
+        result = await agent.run(task)
 
         assert result.success
         await h.assert_event(EventType.PLAN_CREATED)
@@ -144,8 +144,8 @@ async def test_multi_worker_parallel(tmp_path):
     await h.setup(scenario)
     try:
         task = await _insert_task(h, "myapp", "split modules")
-        planner = _make_planner(h, h.repo_path("myapp"))
-        result = await planner.run(task)
+        agent = _make_agent(h, h.repo_path("myapp"))
+        result = await agent.run(task)
 
         assert result.success
         # 3 workers should have started
@@ -199,8 +199,8 @@ async def test_multi_worker_serialized(tmp_path):
     await h.setup(scenario)
     try:
         task = await _insert_task(h, "myapp", "add shared funcs")
-        planner = _make_planner(h, h.repo_path("myapp"))
-        result = await planner.run(task)
+        agent = _make_agent(h, h.repo_path("myapp"))
+        result = await agent.run(task)
 
         assert result.success
         # Both workers started (one parallel slot, one serial)

@@ -579,7 +579,7 @@ async def test_clearq_is_global_while_queue_is_project_filtered(tmp_path: Path) 
          patch("master.app.SessionPool") as mock_pool_cls, \
          patch("master.app.create_routing_backend") as mock_create_backend, \
          patch("master.app.LiveServer") as mock_live_cls, \
-         patch("master.app.Planner") as mock_planner_cls:
+         patch("master.app.Agent") as mock_planner_cls:
         mock_pool_cls.return_value = AsyncMock()
         mock_create_backend.return_value = MagicMock()
         mock_tui_cls.return_value = MagicMock()

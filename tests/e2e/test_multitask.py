@@ -15,7 +15,7 @@ from tests.e2e.scenarios import RepoSpec, Scenario, ScriptedResponse
 from master.core.entities import Task, make_task_id
 from master.core.enums import TaskStatus
 from master.events.types import EventType
-from master.roles.planner import Planner, ProjectConfig
+from master.roles.agent import Agent, ProjectConfig
 from master.roles.worker import WorkerPool
 from master.worktree.manager import WorktreeManager
 
@@ -34,11 +34,11 @@ async def _insert_task(h: TestHarness, project: str, summary: str) -> Task:
     return task
 
 
-def _make_planner(h: TestHarness, project_path, name="myapp") -> Planner:
+def _make_agent(h: TestHarness, project_path, name="myapp") -> Agent:
     workers = WorkerPool(h.store, h.bus, h.pool)
     worktrees = WorktreeManager(h.store, h.bus)
     config = ProjectConfig(name=name, path=project_path, max_workers=4)
-    return Planner(
+    return Agent(
         h.store, h.bus, worktrees=worktrees, inbox=h.inbox, project=config,
         pool=h.pool, workers=workers, backend="acp",
     )
@@ -80,8 +80,8 @@ async def test_concurrent_tasks(tmp_path):
         task_a = await _insert_task(h, "alpha", "alpha task")
         task_b = await _insert_task(h, "beta", "beta task")
 
-        planner_a = _make_planner(h, h.repo_path("alpha"), "alpha")
-        planner_b = _make_planner(h, h.repo_path("beta"), "beta")
+        planner_a = _make_agent(h, h.repo_path("alpha"), "alpha")
+        planner_b = _make_agent(h, h.repo_path("beta"), "beta")
 
         result_a, result_b = await asyncio.gather(
             planner_a.run(task_a),

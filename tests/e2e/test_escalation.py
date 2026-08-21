@@ -14,7 +14,7 @@ from tests.e2e.scenarios import RepoSpec, Scenario, ScriptedResponse
 from master.core.entities import Task, make_task_id
 from master.core.enums import TaskStatus
 from master.events.types import EventType
-from master.roles.planner import Planner, ProjectConfig
+from master.roles.agent import Agent, ProjectConfig
 from master.roles.worker import WorkerPool
 from master.worktree.manager import WorktreeManager
 
@@ -33,11 +33,11 @@ async def _insert_task(h: TestHarness, project: str, summary: str) -> Task:
     return task
 
 
-def _make_planner(h: TestHarness, project_path) -> Planner:
+def _make_agent(h: TestHarness, project_path) -> Agent:
     workers = WorkerPool(h.store, h.bus, h.pool)
     worktrees = WorktreeManager(h.store, h.bus)
     config = ProjectConfig(name="myapp", path=project_path, max_workers=4)
-    return Planner(
+    return Agent(
         h.store, h.bus, worktrees=worktrees, inbox=h.inbox, project=config,
         pool=h.pool, workers=workers, backend="acp",
     )
@@ -82,8 +82,8 @@ async def test_worker_needs_clarification(tmp_path):
     await h.setup(scenario)
     try:
         task = await _insert_task(h, "myapp", "implement feature")
-        planner = _make_planner(h, h.repo_path("myapp"))
-        result = await planner.run(task)
+        agent = _make_agent(h, h.repo_path("myapp"))
+        result = await agent.run(task)
 
         # Worker escalated, so overall result reflects that
         await h.assert_event(EventType.WORKER_ESCALATION)
@@ -147,8 +147,8 @@ async def test_worker_tests_failing(tmp_path):
     await h.setup(scenario)
     try:
         task = await _insert_task(h, "myapp", "broken feature")
-        planner = _make_planner(h, h.repo_path("myapp"))
-        result = await planner.run(task)
+        agent = _make_agent(h, h.repo_path("myapp"))
+        result = await agent.run(task)
 
         # Review failed, rework happened, then passed
         await h.assert_event(EventType.REVIEW_FAILED)
@@ -202,8 +202,8 @@ async def test_review_rejects_work(tmp_path):
     await h.setup(scenario)
     try:
         task = await _insert_task(h, "myapp", "login feature")
-        planner = _make_planner(h, h.repo_path("myapp"))
-        result = await planner.run(task)
+        agent = _make_agent(h, h.repo_path("myapp"))
+        result = await agent.run(task)
 
         assert result.success
         await h.assert_event(EventType.REVIEW_FAILED)
@@ -265,8 +265,8 @@ async def test_review_reveals_gaps(tmp_path):
     await h.setup(scenario)
     try:
         task = await _insert_task(h, "myapp", "api endpoint")
-        planner = _make_planner(h, h.repo_path("myapp"))
-        result = await planner.run(task)
+        agent = _make_agent(h, h.repo_path("myapp"))
+        result = await agent.run(task)
 
         assert result.success
         # Original worker + 2 rework workers = 3

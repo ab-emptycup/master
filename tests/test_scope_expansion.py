@@ -1,4 +1,4 @@
-"""Tests for planner scope expansion at scope boundary."""
+"""Tests for agent scope expansion at scope boundary."""
 from __future__ import annotations
 
 import asyncio
@@ -20,7 +20,7 @@ from master.db.schema import initialize
 from master.db.store import Store
 from master.events.bus import EventBus
 from master.inbox.manager import InboxManager
-from master.roles.planner import Planner, ProjectConfig, TaskResult
+from master.roles.agent import Agent, ProjectConfig, TaskResult
 from master.worktree.manager import WorktreeManager
 
 VALID_PHASES = ("explore", "design", "plan", "implement", "review")
@@ -83,7 +83,7 @@ async def _insert_task(store, task):
 
 def test_next_phases_after_explore():
     """After explore, available next phases are design, plan, implement."""
-    from master.roles.planner import _next_phase_options
+    from master.roles.agent import _next_phase_options
     options = _next_phase_options("explore")
     assert "Design a solution" in [o[0] for o in options]
     assert "Implement a fix" in [o[0] for o in options]
@@ -91,14 +91,14 @@ def test_next_phases_after_explore():
 
 
 def test_next_phases_after_design():
-    from master.roles.planner import _next_phase_options
+    from master.roles.agent import _next_phase_options
     options = _next_phase_options("design")
     assert "Plan implementation" in [o[0] for o in options]
     assert "Implement a fix" in [o[0] for o in options]
 
 
 def test_next_phases_after_plan():
-    from master.roles.planner import _next_phase_options
+    from master.roles.agent import _next_phase_options
     options = _next_phase_options("plan")
     assert "Implement a fix" in [o[0] for o in options]
 
@@ -107,7 +107,7 @@ def test_next_phases_after_plan():
 async def test_scope_expansion_asked_when_exhausted(
     store, bus, inbox, mock_worktrees, project,
 ):
-    """When scope runs out, planner asks user what's next."""
+    """When scope runs out, agent asks user what's next."""
     from master.adapters.base import ModelAdapter
 
     adapter = AsyncMock(spec=ModelAdapter)
@@ -118,7 +118,7 @@ async def test_scope_expansion_asked_when_exhausted(
     task = _make_task(scope=("explore",))
     await _insert_task(store, task)
 
-    planner = Planner(
+    agent = Agent(
         store, bus, worktrees=mock_worktrees, inbox=inbox, project=project,
         backend="claude", model="claude-sonnet-5",
     )
@@ -133,8 +133,8 @@ async def test_scope_expansion_asked_when_exhausted(
                 [Answer(question_index=0, selected_option=0)],
             )
 
-    with patch("master.roles.planner.create_adapter", return_value=adapter):
+    with patch("master.roles.agent.create_adapter", return_value=adapter):
         asyncio.create_task(auto_answer())
-        result = await planner.run(task)
+        result = await agent.run(task)
 
     assert result.success

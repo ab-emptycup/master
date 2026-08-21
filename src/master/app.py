@@ -22,12 +22,12 @@ from master.intelligence.experiences import ExperienceRecorder
 from master.intelligence.learnings import LearningExtractor
 from master.recovery.startup import StartupRecovery
 from master.roles.master import MasterRouter
-from master.roles.planner import Planner
-from master.roles.planner import ProjectConfig as PlannerProjectConfig
+from master.roles.agent import Agent
+from master.roles.agent import ProjectConfig as AgentProjectConfig
 from master.roles.worker import WorkerPool
 from master.sessions.factory import create_routing_backend
 from master.sessions.pool import SessionPool
-from master.tasks.supervisor import TaskSupervisor
+from master.tasks.orchestrator import Orchestrator
 from master.ui.app import MasterTUI
 from master.ui.renderer import StreamRenderer
 from master.worktree.manager import WorktreeManager
@@ -71,7 +71,7 @@ class MasterApp:
         self._experiences: ExperienceRecorder | None = None
         self._learnings: LearningExtractor | None = None
         self._hygiene: HygieneService | None = None
-        self._supervisor: TaskSupervisor | None = None
+        self._supervisor: Orchestrator | None = None
         self._eagle_adapter: Any | None = None
         self._tui: MasterTUI | None = None
         self._live_server: LiveServer | None = None
@@ -123,7 +123,7 @@ class MasterApp:
         if actions:
             await recovery.apply(actions)
 
-        self._supervisor = TaskSupervisor(
+        self._supervisor = Orchestrator(
             self._store, self._bus, self._make_planner,
         )
         await self._supervisor.start()
@@ -346,13 +346,13 @@ class MasterApp:
         project_cfg = self._find_project(project_name)
         if not project_cfg:
             raise ValueError(f"unknown project: {project_name!r}")
-        planner_cfg = PlannerProjectConfig(
+        planner_cfg = AgentProjectConfig(
             name=project_cfg.name,
             path=project_cfg.path,
             aliases=project_cfg.aliases,
             max_workers=project_cfg.max_workers,
         )
-        return Planner(
+        return Agent(
             self._store, self._bus,
             worktrees=self._worktrees, inbox=self._inbox,
             project=planner_cfg,

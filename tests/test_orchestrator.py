@@ -1,4 +1,4 @@
-"""Tests for TaskSupervisor."""
+"""Tests for Orchestrator."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from master.db.schema import initialize
 from master.db.store import Store
 from master.events.bus import EventBus
 from master.events.types import EventType
-from master.tasks.supervisor import TaskSupervisor
+from master.tasks.orchestrator import Orchestrator
 
 
 @pytest.fixture
@@ -55,7 +55,7 @@ async def test_submit_claims_and_runs(store: Store, bus: EventBus) -> None:
     mock_planner.run = fake_run
     factory = MagicMock(return_value=mock_planner)
 
-    sv = TaskSupervisor(store, bus, factory)
+    sv = Orchestrator(store, bus, factory)
     sv._accepting = True
     await sv.submit_task("t1")
 
@@ -85,7 +85,7 @@ async def test_concurrent_claims_only_one_wins(store: Store, bus: EventBus) -> N
     mock_planner.run = fake_run
     factory = MagicMock(return_value=mock_planner)
 
-    sv = TaskSupervisor(store, bus, factory)
+    sv = Orchestrator(store, bus, factory)
     sv._accepting = True
 
     await sv.submit_task("t2")
@@ -111,7 +111,7 @@ async def test_start_scans_queued_tasks(store: Store, bus: EventBus) -> None:
     mock_planner.run = fake_run
     factory = MagicMock(return_value=mock_planner)
 
-    sv = TaskSupervisor(store, bus, factory)
+    sv = Orchestrator(store, bus, factory)
     await sv.start()
     await asyncio.sleep(0.1)
 
@@ -131,7 +131,7 @@ async def test_event_driven_wakeup(store: Store, bus: EventBus) -> None:
     mock_planner.run = fake_run
     factory = MagicMock(return_value=mock_planner)
 
-    sv = TaskSupervisor(store, bus, factory)
+    sv = Orchestrator(store, bus, factory)
     await sv.start()
 
     await _insert_task(store, "t5")
@@ -154,7 +154,7 @@ async def test_planner_failure_marks_task_failed(store: Store, bus: EventBus) ->
     mock_planner.run = crashing_run
     factory = MagicMock(return_value=mock_planner)
 
-    sv = TaskSupervisor(store, bus, factory)
+    sv = Orchestrator(store, bus, factory)
     sv._accepting = True
     await sv.submit_task("t6")
     await asyncio.sleep(0.3)
@@ -187,7 +187,7 @@ async def test_stop_cancels_active_planners(store: Store, bus: EventBus) -> None
     mock_planner.run = hanging_run
     factory = MagicMock(return_value=mock_planner)
 
-    sv = TaskSupervisor(store, bus, factory)
+    sv = Orchestrator(store, bus, factory)
     sv._accepting = True
     await sv.submit_task("t7")
     await asyncio.wait_for(started.wait(), timeout=2.0)
@@ -212,7 +212,7 @@ async def test_cancel_all_clears_active(store: Store, bus: EventBus) -> None:
     mock_planner.run = hanging_run
     factory = MagicMock(return_value=mock_planner)
 
-    sv = TaskSupervisor(store, bus, factory)
+    sv = Orchestrator(store, bus, factory)
     sv._accepting = True
     await sv.submit_task("t8")
     await asyncio.wait_for(started.wait(), timeout=2.0)
@@ -233,7 +233,7 @@ async def test_skip_non_queued_task(store: Store, bus: EventBus) -> None:
     )
 
     factory = MagicMock()
-    sv = TaskSupervisor(store, bus, factory)
+    sv = Orchestrator(store, bus, factory)
     sv._accepting = True
     await sv.submit_task("t9")
     await asyncio.sleep(0.05)
@@ -249,7 +249,7 @@ async def test_not_accepting_skips(store: Store, bus: EventBus) -> None:
     await _insert_task(store, "t10")
 
     factory = MagicMock()
-    sv = TaskSupervisor(store, bus, factory)
+    sv = Orchestrator(store, bus, factory)
 
     await sv.submit_task("t10")
     factory.assert_not_called()

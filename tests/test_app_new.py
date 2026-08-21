@@ -269,7 +269,7 @@ async def test_supervisor_tracks_planner_tasks(app: MasterApp) -> None:
          patch("master.app.SessionPool") as mock_pool_cls, \
          patch("master.app.create_routing_backend") as mock_create_backend, \
          patch("master.app.LiveServer") as mock_live_cls, \
-         patch("master.app.Planner") as mock_planner_cls:
+         patch("master.app.Agent") as mock_planner_cls:
         mock_pool = AsyncMock()
         mock_pool_cls.return_value = mock_pool
         mock_create_backend.return_value = MagicMock()
@@ -336,7 +336,7 @@ async def test_planner_crash_emits_task_failed(config: MasterConfig) -> None:
     from master.events.bus import EventBus
     from master.events.types import EventType
     from master.roles.master import MasterRouter
-    from master.tasks.supervisor import TaskSupervisor
+    from master.tasks.orchestrator import Orchestrator
 
     app = MasterApp(config)
     config.data_dir.mkdir(parents=True, exist_ok=True)
@@ -350,13 +350,13 @@ async def test_planner_crash_emits_task_failed(config: MasterConfig) -> None:
         project="myapp", summary="tell me a joke",
     )])
 
-    with patch("master.app.Planner") as mock_planner_cls:
+    with patch("master.app.Agent") as mock_planner_cls:
         async def crashing_run(task):
             raise RuntimeError("session unavailable")
 
         mock_planner_cls.return_value.run = crashing_run
 
-        app._supervisor = TaskSupervisor(
+        app._supervisor = Orchestrator(
             app._store, app._bus, lambda name: mock_planner_cls(),
         )
         app._supervisor._accepting = True
@@ -442,7 +442,7 @@ async def test_app_planner_crash_logged(app: MasterApp, caplog) -> None:
          patch("master.app.SessionPool") as mock_pool_cls, \
          patch("master.app.create_routing_backend") as mock_create_backend, \
          patch("master.app.LiveServer") as mock_live_cls, \
-         patch("master.app.Planner") as mock_planner_cls:
+         patch("master.app.Agent") as mock_planner_cls:
         mock_pool = AsyncMock()
         mock_pool_cls.return_value = mock_pool
         mock_create_backend.return_value = MagicMock()
@@ -461,7 +461,7 @@ async def test_app_planner_crash_logged(app: MasterApp, caplog) -> None:
             project="myapp", summary="crash task"
         )])
 
-        with caplog.at_level(logging.ERROR, logger="master.tasks.supervisor"):
+        with caplog.at_level(logging.ERROR, logger="master.tasks.orchestrator"):
             await app._handle_input("crash task")
             await asyncio.sleep(0.1)
 

@@ -19,14 +19,14 @@ from master.events.types import EventRecord, EventType
 logger = logging.getLogger(__name__)
 
 
-class PlannerLike(Protocol):
+class AgentLike(Protocol):
     async def run(self, task: Task) -> Any: ...
 
 
-PlannerFactory = Callable[[str], PlannerLike]
+AgentFactory = Callable[[str], AgentLike]
 
 
-class TaskSupervisor:
+class Orchestrator:
     """Claim queued tasks and run their planners.
 
     Replaces the inline planner spawning that was spread across
@@ -37,11 +37,11 @@ class TaskSupervisor:
         self,
         store: Store,
         bus: EventBus,
-        planner_factory: PlannerFactory,
+        agent_factory: AgentFactory,
     ) -> None:
         self._store = store
         self._bus = bus
-        self._planner_factory = planner_factory
+        self._agent_factory = agent_factory
         self._active: dict[str, asyncio.Task[Any]] = {}
         self._unsub: Callable[[], None] | None = None
         self._accepting = False
@@ -118,12 +118,12 @@ class TaskSupervisor:
             target_ref=row.get("target_ref"),
         )
 
-        planner = self._planner_factory(task.project)
-        t = asyncio.create_task(planner.run(task), name=f"planner:{task.id}")
+        agent = self._agent_factory(task.project)
+        t = asyncio.create_task(agent.run(task), name=f"agent:{task.id}")
         self._active[task_id] = t
-        t.add_done_callback(lambda fut: self._on_planner_done(task_id, fut))
+        t.add_done_callback(lambda fut: self._on_agent_done(task_id, fut))
 
-    def _on_planner_done(self, task_id: str, fut: asyncio.Task[Any]) -> None:
+    def _on_agent_done(self, task_id: str, fut: asyncio.Task[Any]) -> None:
         self._active.pop(task_id, None)
         if fut.cancelled():
             return

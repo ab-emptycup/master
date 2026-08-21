@@ -242,14 +242,14 @@ class TestPlannerSessionTracking:
 
     async def test_planner_requires_backend(self, store, bus):
         """Planner without backend raises ValueError."""
-        from master.roles.planner import Planner
-        from master.roles.planner import ProjectConfig as PC
+        from master.roles.agent import Agent
+        from master.roles.agent import ProjectConfig as PC
 
         worktrees = MagicMock()
         inbox = MagicMock()
 
         config = PC(name="myapp", path=Path("/tmp/myapp"), aliases=(), max_workers=2)
-        planner = Planner(store, bus, worktrees=worktrees, inbox=inbox, project=config)
+        agent = Agent(store, bus, worktrees=worktrees, inbox=inbox, project=config)
 
         from master.core.entities import Task, make_task_id
         from master.core.enums import TaskStatus
@@ -265,4 +265,4 @@ class TestPlannerSessionTracking:
         )
 
         with pytest.raises(ValueError, match="backend is required"):
-            await planner.run(task)
+            await agent.run(task)

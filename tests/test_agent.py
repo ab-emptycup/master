@@ -13,7 +13,7 @@ from master.db.schema import initialize
 from master.db.store import Store
 from master.events.bus import EventBus
 from master.inbox.manager import InboxManager
-from master.roles.planner import Planner, ProjectConfig
+from master.roles.agent import Agent, ProjectConfig
 from master.roles.worker import WorkerPool
 from master.sessions.pool import SessionPool
 from master.worktree.manager import WorktreeManager
@@ -121,7 +121,7 @@ async def test_planner_rejects_invalid_state_transition(
     task = _make_task()
     await _insert_task(store, task)
 
-    planner = Planner(
+    agent = Agent(
         store, bus, worktrees=mock_worktrees, inbox=inbox, project=project,
         pool=mock_pool, workers=mock_worker_mgr,
     )
@@ -132,7 +132,7 @@ async def test_planner_rejects_invalid_state_transition(
     )
 
     with pytest.raises(ValueError, match="invalid transition"):
-        await planner._set_status(task.id, TaskStatus.RUNNING)
+        await agent._set_status(task.id, TaskStatus.RUNNING)
 
 
 @pytest.mark.asyncio
@@ -143,12 +143,12 @@ async def test_planner_allows_valid_state_transitions(
     task = _make_task()
     await _insert_task(store, task)
 
-    planner = Planner(
+    agent = Agent(
         store, bus, worktrees=mock_worktrees, inbox=inbox, project=project,
         pool=mock_pool, workers=mock_worker_mgr,
     )
 
-    await planner._set_status(task.id, TaskStatus.PLANNING)
+    await agent._set_status(task.id, TaskStatus.PLANNING)
     row = await store.fetch_one("SELECT status FROM tasks WHERE id = ?", (task.id,))
     assert row["status"] == TaskStatus.PLANNING.value
 
@@ -213,11 +213,11 @@ async def test_integrate_auto_commits_dirty_worktree(tmp_path: Path) -> None:
     inbox = InboxManager(s, bus)
     project = ProjectConfig(name="myapp", path=repo)
 
-    planner = Planner(
+    agent = Agent(
         s, bus, worktrees=wt_mgr, inbox=inbox, project=project,
         pool=mock_pool, workers=worker_mgr,
     )
-    await planner._integrate(Task(
+    await agent._integrate(Task(
         id="t-dirty", project="myapp", status=TaskStatus.INTEGRATING,
         summary="dirty test",
     ))

@@ -91,7 +91,7 @@ async def test_task_route(tmp_path: Path):
     app = await _start_app(config)
 
     try:
-        with patch("master.roles.planner.create_adapter") as mock_factory:
+        with patch("master.roles.agent.create_adapter") as mock_factory:
             from master.adapters.base import ImplementResult, PlanResult, ReviewResult
             mock_adapter = AsyncMock()
             mock_adapter.plan = AsyncMock(return_value=PlanResult(summary="planned"))
@@ -125,7 +125,7 @@ async def test_explore_scope(tmp_path: Path):
     app = await _start_app(config)
 
     try:
-        with patch("master.roles.planner.create_adapter") as mock_factory:
+        with patch("master.roles.agent.create_adapter") as mock_factory:
             from master.adapters.base import ExploreResult
             mock_adapter = AsyncMock()
             mock_adapter.explore = AsyncMock(

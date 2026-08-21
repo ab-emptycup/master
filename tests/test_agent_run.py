@@ -19,7 +19,7 @@ from master.db.schema import initialize
 from master.db.store import Store
 from master.events.bus import EventBus
 from master.events.types import EventType
-from master.roles.planner import Planner, ProjectConfig
+from master.roles.agent import Agent, ProjectConfig
 
 
 @pytest.fixture
@@ -129,15 +129,15 @@ async def test_happy_path_emits_events(store, bus, tmp_path):
     adapter = _mock_adapter()
     wt = _make_worktrees(tmp_path)
 
-    planner = Planner(
+    agent = Agent(
         store, bus, wt, MagicMock(), ProjectConfig(name="calc", path=repo),
         backend="claude",
     )
     with (
-        patch("master.roles.planner.create_adapter", return_value=adapter),
-        patch.object(planner, "_integrate", new_callable=AsyncMock),
+        patch("master.roles.agent.create_adapter", return_value=adapter),
+        patch.object(agent, "_integrate", new_callable=AsyncMock),
     ):
-        result = await planner.run(
+        result = await agent.run(
             Task(
                 id="t1", project="calc", status=TaskStatus.QUEUED,
                 summary="add divide",
@@ -170,15 +170,15 @@ async def test_review_failure_triggers_rework(store, bus, tmp_path):
     )
     wt = _make_worktrees(tmp_path)
 
-    planner = Planner(
+    agent = Agent(
         store, bus, wt, MagicMock(), ProjectConfig(name="calc", path=repo),
         backend="claude",
     )
     with (
-        patch("master.roles.planner.create_adapter", return_value=adapter),
-        patch.object(planner, "_integrate", new_callable=AsyncMock),
+        patch("master.roles.agent.create_adapter", return_value=adapter),
+        patch.object(agent, "_integrate", new_callable=AsyncMock),
     ):
-        result = await planner.run(
+        result = await agent.run(
             Task(
                 id="t1", project="calc", status=TaskStatus.QUEUED,
                 summary="add divide",
@@ -205,12 +205,12 @@ async def test_already_done_skips_execution(store, bus, tmp_path):
     )
     wt = _make_worktrees(tmp_path)
 
-    planner = Planner(
+    agent = Agent(
         store, bus, wt, MagicMock(), ProjectConfig(name="calc", path=repo),
         backend="claude",
     )
-    with patch("master.roles.planner.create_adapter", return_value=adapter):
-        result = await planner.run(
+    with patch("master.roles.agent.create_adapter", return_value=adapter):
+        result = await agent.run(
             Task(
                 id="t1", project="calc", status=TaskStatus.QUEUED,
                 summary="add divide",
@@ -239,12 +239,12 @@ async def test_review_exhausted_fails_task(store, bus, tmp_path):
     )
     wt = _make_worktrees(tmp_path)
 
-    planner = Planner(
+    agent = Agent(
         store, bus, wt, MagicMock(), ProjectConfig(name="calc", path=repo),
         backend="claude",
     )
-    with patch("master.roles.planner.create_adapter", return_value=adapter):
-        result = await planner.run(
+    with patch("master.roles.agent.create_adapter", return_value=adapter):
+        result = await agent.run(
             Task(
                 id="t1", project="calc", status=TaskStatus.QUEUED,
                 summary="add divide",

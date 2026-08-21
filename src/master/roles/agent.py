@@ -60,7 +60,7 @@ class ProjectConfig:
     max_workers: int = 4
 
 
-class Planner:
+class Agent:
     def __init__(
         self,
         store: Store,
