@@ -92,11 +92,13 @@ async def test_task_route(tmp_path: Path):
 
     try:
         with patch("master.roles.planner.create_adapter") as mock_factory:
-            from master.adapters.base import ImplementResult
+            from master.adapters.base import ImplementResult, PlanResult, ReviewResult
             mock_adapter = AsyncMock()
-            mock_adapter.run = AsyncMock(return_value=ImplementResult(
+            mock_adapter.plan = AsyncMock(return_value=PlanResult(summary="planned"))
+            mock_adapter.implement = AsyncMock(return_value=ImplementResult(
                 success=True, summary="done", files_changed=[],
             ))
+            mock_adapter.review = AsyncMock(return_value=ReviewResult(approved=True))
             mock_adapter.shutdown = AsyncMock()
             mock_factory.return_value = mock_adapter
 
@@ -126,7 +128,7 @@ async def test_explore_scope(tmp_path: Path):
         with patch("master.roles.planner.create_adapter") as mock_factory:
             from master.adapters.base import ExploreResult
             mock_adapter = AsyncMock()
-            mock_adapter.run = AsyncMock(
+            mock_adapter.explore = AsyncMock(
                 return_value=ExploreResult(summary="explored"),
             )
             mock_adapter.shutdown = AsyncMock()

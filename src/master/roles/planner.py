@@ -98,6 +98,42 @@ class Planner:
             return await self._run_with_adapter(task)
         return await self._run_legacy(task)
 
+    async def _walk_scope(
+        self,
+        adapter,
+        task_summary: str,
+        scope: tuple[str, ...],
+        *,
+        cwd: Path,
+    ):
+        """Walk scope phases in order, calling each phase method directly.
+
+        Temporary bridge replacing the removed ModelAdapter.run() (Task 2).
+        Task 4 will rewrite _run_with_adapter entirely.
+        """
+        result = None
+        plan_result = None
+        for phase in scope:
+            if phase == "explore":
+                result = await adapter.explore(task_summary, cwd=cwd)
+            elif phase == "design":
+                result = await adapter.design(task_summary, cwd=cwd)
+            elif phase == "plan":
+                result = await adapter.plan(task_summary, cwd=cwd)
+                plan_result = result
+                if result.already_done:
+                    break
+            elif phase == "implement":
+                if plan_result is None:
+                    plan_result = PlanResult(summary=task_summary)
+                result = await adapter.implement(plan_result, cwd=cwd)
+                if not result.success:
+                    break
+            elif phase == "review":
+                if isinstance(result, ImplementResult):
+                    result = await adapter.review(result, cwd=cwd)
+        return result
+
     async def _run_with_adapter(self, task: Task) -> TaskResult:
         """New path: use ModelAdapter for all phases."""
         adapter = create_adapter(
@@ -124,8 +160,8 @@ class Planner:
 
             await self._set_status(task.id, TaskStatus.RUNNING)
 
-            result = await adapter.run(
-                task.summary, scope=task.scope, cwd=wt_path,
+            result = await self._walk_scope(
+                adapter, task.summary, task.scope, cwd=wt_path,
             )
 
             # Handle result based on type
@@ -161,8 +197,8 @@ class Planner:
                             "UPDATE tasks SET scope = ? WHERE id = ?",
                             (",".join(expanded_scope), task.id),
                         )
-                        continued = await adapter.run(
-                            task.summary, scope=new_phases, cwd=wt_path,
+                        continued = await self._walk_scope(
+                            adapter, task.summary, new_phases, cwd=wt_path,
                         )
                         # Re-check the continued result
                         if isinstance(continued, ImplementResult):

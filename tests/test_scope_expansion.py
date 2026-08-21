@@ -111,8 +111,8 @@ async def test_scope_expansion_asked_when_exhausted(
     from master.adapters.base import ModelAdapter
 
     adapter = AsyncMock(spec=ModelAdapter)
-    # First run returns explore result (scope exhausted)
-    adapter.run = AsyncMock(return_value=ExploreResult(summary="found the issue"))
+    # Explore phase returns an ExploreResult (scope exhausted)
+    adapter.explore = AsyncMock(return_value=ExploreResult(summary="found the issue"))
     adapter.shutdown = AsyncMock()
 
     task = _make_task(scope=("explore",))

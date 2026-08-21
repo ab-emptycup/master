@@ -41,7 +41,7 @@ def test_result_types_are_frozen():
     assert r.issues == []
 
 
-# ---- Stub adapter for testing run() ----
+# ---- Stub adapter for testing ask_user() ----
 
 def _make_stub():
     from master.adapters.base import (
@@ -78,142 +78,11 @@ def _make_stub():
             self.called.append("review")
             return ReviewResult(approved=True)
 
+        async def rework(self, issues, *, cwd):
+            self.called.append("rework")
+            return ImplementResult(success=True, summary="reworked", files_changed=["a.py"])
+
     return StubAdapter()
-
-
-@pytest.mark.asyncio
-async def test_run_walks_full_scope():
-    adapter = _make_stub()
-    await adapter.run(
-        "fix bug",
-        scope=("explore", "design", "plan", "implement", "review"),
-        cwd=Path("/tmp"),
-    )
-    assert adapter.called == ["explore", "design", "plan", "implement", "review"]
-
-
-@pytest.mark.asyncio
-async def test_run_brainstorm_scope_stops_at_design():
-    from master.adapters.base import DesignResult
-
-    adapter = _make_stub()
-    result = await adapter.run(
-        "think about auth",
-        scope=("explore", "design"), cwd=Path("/tmp"),
-    )
-    assert adapter.called == ["explore", "design"]
-    assert isinstance(result, DesignResult)
-
-
-@pytest.mark.asyncio
-async def test_run_research_scope_stops_at_explore():
-    from master.adapters.base import ExploreResult
-
-    adapter = _make_stub()
-    result = await adapter.run(
-        "how does X work",
-        scope=("explore",), cwd=Path("/tmp"),
-    )
-    assert adapter.called == ["explore"]
-    assert isinstance(result, ExploreResult)
-
-
-@pytest.mark.asyncio
-async def test_run_default_scope():
-    adapter = _make_stub()
-    await adapter.run(
-        "add feature",
-        scope=("plan", "implement", "review"), cwd=Path("/tmp"),
-    )
-    assert adapter.called == ["plan", "implement", "review"]
-
-
-@pytest.mark.asyncio
-async def test_run_stops_on_already_done():
-    from master.adapters.base import (
-        DesignResult,
-        ImplementResult,
-        ExploreResult,
-        ModelAdapter,
-        PlanResult,
-        ReviewResult,
-    )
-
-    class AlreadyDoneAdapter(ModelAdapter):
-        def __init__(self):
-            super().__init__(inbox=None, task_id="t1")
-            self.called: list[str] = []
-
-        async def explore(self, s, *, cwd):
-            self.called.append("explore")
-            return ExploreResult(summary="")
-
-        async def design(self, s, *, cwd):
-            self.called.append("design")
-            return DesignResult(summary="")
-
-        async def plan(self, s, *, cwd):
-            self.called.append("plan")
-            return PlanResult(summary="", already_done=True, reason="already there")
-
-        async def implement(self, p, *, cwd):
-            self.called.append("implement")
-            return ImplementResult(success=True, summary="")
-
-        async def review(self, r, *, cwd):
-            self.called.append("review")
-            return ReviewResult(approved=True)
-
-    adapter = AlreadyDoneAdapter()
-    result = await adapter.run(
-        "fix X", scope=("plan", "implement", "review"), cwd=Path("/tmp"),
-    )
-    assert adapter.called == ["plan"]
-    assert result.already_done
-
-
-@pytest.mark.asyncio
-async def test_run_stops_on_execute_failure():
-    from master.adapters.base import (
-        DesignResult,
-        ImplementResult,
-        ExploreResult,
-        ModelAdapter,
-        PlanResult,
-        ReviewResult,
-    )
-
-    class FailAdapter(ModelAdapter):
-        def __init__(self):
-            super().__init__(inbox=None, task_id="t1")
-            self.called: list[str] = []
-
-        async def explore(self, s, *, cwd):
-            self.called.append("explore")
-            return ExploreResult(summary="")
-
-        async def design(self, s, *, cwd):
-            self.called.append("design")
-            return DesignResult(summary="")
-
-        async def plan(self, s, *, cwd):
-            self.called.append("plan")
-            return PlanResult(summary="p")
-
-        async def implement(self, p, *, cwd):
-            self.called.append("implement")
-            return ImplementResult(success=False, summary="", error="tests failed")
-
-        async def review(self, r, *, cwd):
-            self.called.append("review")
-            return ReviewResult(approved=True)
-
-    adapter = FailAdapter()
-    result = await adapter.run(
-        "fix X", scope=("plan", "implement", "review"), cwd=Path("/tmp"),
-    )
-    assert adapter.called == ["plan", "implement"]
-    assert not result.success
 
 
 @pytest.mark.asyncio
@@ -259,6 +128,9 @@ async def test_ask_user_bridges_to_inbox(tmp_path: Path):
 
             async def review(self, r, *, cwd):
                 return ReviewResult(approved=True)
+
+            async def rework(self, issues, *, cwd):
+                return ImplementResult(success=True, summary="")
 
         adapter = TestAdapter(inbox=inbox, task_id="t1")
 

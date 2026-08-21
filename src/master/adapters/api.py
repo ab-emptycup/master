@@ -76,3 +76,6 @@ class APIAdapter(ModelAdapter):
 
     async def review(self, result, *, cwd):
         return ReviewResult(approved=True)
+
+    async def rework(self, issues: list[str], *, cwd):
+        raise NotImplementedError("APIAdapter cannot execute code changes")

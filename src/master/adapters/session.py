@@ -123,6 +123,13 @@ class SessionAdapter(ModelAdapter):
             issues=data.get("issues", []),
         )
 
+    async def rework(self, issues: list[str], *, cwd):
+        rework_plan = PlanResult(
+            summary="rework",
+            briefs=[{"summary": f"Fix: {issue}", "files": []} for issue in issues],
+        )
+        return await self.implement(rework_plan, cwd=cwd)
+
     async def shutdown(self):
         if self._session_id:
             from contextlib import suppress

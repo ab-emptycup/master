@@ -1,8 +1,8 @@
 """ModelAdapter ABC — adapts model backends for the planner's phase methods.
 
-Five phases: explore, design, plan, execute, review.
-run() walks a scope tuple, stopping on already_done or execution failure.
-ask_user() bridges to InboxManager for user interaction.
+Five phases: explore, design, plan, execute, review. rework() re-implements
+to address review findings. ask_user() bridges to InboxManager for
+user interaction. Scope-walking lives in the planner (see roles/planner.py).
 """
 from __future__ import annotations
 
@@ -100,37 +100,11 @@ class ModelAdapter(ABC):
     ) -> ReviewResult:
         """Verify results — tests, lint, diff."""
 
-    async def run(
-        self,
-        task_summary: str,
-        scope: tuple[str, ...],
-        *,
-        cwd: Path,
-    ):
-        """Walk scope phases in order, feeding output forward."""
-        result = None
-        plan_result = None
-
-        for phase in scope:
-            if phase == "explore":
-                result = await self.explore(task_summary, cwd=cwd)
-            elif phase == "design":
-                result = await self.design(task_summary, cwd=cwd)
-            elif phase == "plan":
-                plan_result = await self.plan(task_summary, cwd=cwd)
-                result = plan_result
-                if plan_result.already_done:
-                    return result
-            elif phase == "implement":
-                if plan_result is None:
-                    plan_result = PlanResult(summary=task_summary)
-                result = await self.implement(plan_result, cwd=cwd)
-                if not result.success:
-                    return result
-            elif phase == "review" and isinstance(result, ImplementResult):
-                result = await self.review(result, cwd=cwd)
-
-        return result
+    @abstractmethod
+    async def rework(
+        self, issues: list[str], *, cwd: Path,
+    ) -> ImplementResult:
+        """Re-implement to address review findings. Adapter-specific."""
 
     async def shutdown(self) -> None:  # noqa: B027
         """Release resources. Override in subclasses if needed."""

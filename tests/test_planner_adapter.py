@@ -87,9 +87,6 @@ def project(tmp_path: Path) -> ProjectConfig:
 def mock_adapter() -> AsyncMock:
     from master.adapters.base import ModelAdapter
     adapter = AsyncMock(spec=ModelAdapter)
-    adapter.run = AsyncMock(return_value=ImplementResult(
-        success=True, summary="done", files_changed=["a.py"],
-    ))
     adapter.explore = AsyncMock(return_value=ExploreResult(summary="explored"))
     adapter.design = AsyncMock(return_value=DesignResult(summary="designed"))
     adapter.plan = AsyncMock(return_value=PlanResult(summary="planned"))
@@ -134,7 +131,8 @@ async def test_planner_with_adapter_calls_run(
         result = await planner.run(task)
 
     assert result.success
-    mock_adapter.run.assert_awaited_once()
+    mock_adapter.plan.assert_awaited_once()
+    mock_adapter.implement.assert_awaited_once()
     mock_adapter.shutdown.assert_awaited_once()
 
 
@@ -186,7 +184,8 @@ async def test_planner_adapter_fails_on_execution_failure(
 ):
     from master.adapters.base import ModelAdapter
     adapter = AsyncMock(spec=ModelAdapter)
-    adapter.run = AsyncMock(return_value=ImplementResult(
+    adapter.plan = AsyncMock(return_value=PlanResult(summary="planned"))
+    adapter.implement = AsyncMock(return_value=ImplementResult(
         success=False, summary="", error="tests failed",
     ))
     adapter.shutdown = AsyncMock()
@@ -213,7 +212,8 @@ async def test_planner_adapter_brainstorm_no_integrate(
 ):
     from master.adapters.base import ModelAdapter
     adapter = AsyncMock(spec=ModelAdapter)
-    adapter.run = AsyncMock(return_value=DesignResult(
+    adapter.explore = AsyncMock(return_value=ExploreResult(summary="explored"))
+    adapter.design = AsyncMock(return_value=DesignResult(
         summary="design decisions made",
     ))
     adapter.shutdown = AsyncMock()
@@ -247,7 +247,7 @@ async def test_planner_adapter_already_done(
 ):
     from master.adapters.base import ModelAdapter
     adapter = AsyncMock(spec=ModelAdapter)
-    adapter.run = AsyncMock(return_value=PlanResult(
+    adapter.plan = AsyncMock(return_value=PlanResult(
         summary="", already_done=True, reason="already fixed",
     ))
     adapter.shutdown = AsyncMock()
@@ -283,8 +283,13 @@ async def test_planner_adapter_passes_scope(
     ):
         await planner.run(task)
 
-    call_kwargs = mock_adapter.run.call_args
-    assert call_kwargs.kwargs["scope"] == ("plan", "implement", "review")
+    # Default task scope is ("plan", "implement", "review") — verify those
+    # phases (and only those) were walked directly.
+    mock_adapter.plan.assert_awaited_once()
+    mock_adapter.implement.assert_awaited_once()
+    mock_adapter.review.assert_awaited_once()
+    mock_adapter.explore.assert_not_awaited()
+    mock_adapter.design.assert_not_awaited()
 
 
 @pytest.mark.asyncio

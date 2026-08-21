@@ -205,6 +205,18 @@ class AgentAdapter(ModelAdapter):
         )
         return ReviewResult(approved=not has_issues)
 
+    async def rework(self, issues: list[str], *, cwd):
+        prompt = "Review found these issues:\n" + "\n".join(f"- {i}" for i in issues)
+        prompt += "\nFix them. Run tests. Commit."
+        await self._ensure_client(cwd, permission_mode="bypassPermissions")
+        text = await self._query(prompt)
+        files = self._git_diff_files(cwd)
+        return ImplementResult(
+            success=len(files) > 0,
+            summary=text[:200],
+            files_changed=files,
+        )
+
     async def shutdown(self):
         if self._client:
             await self._client.__aexit__(None, None, None)

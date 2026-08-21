@@ -12,7 +12,6 @@ from master.adapters.base import (
     ExploreResult,
     ModelAdapter,
     PlanResult,
-    ReviewResult,
 )
 
 
@@ -161,62 +160,6 @@ async def test_review_approves_clean():
         )
 
     assert result.approved
-
-
-@pytest.mark.asyncio
-async def test_run_full_scope():
-    from master.adapters.agent import AgentAdapter
-
-    adapter = AgentAdapter(model="claude-sonnet-5", inbox=None, task_id="t1")
-
-    call_count = 0
-
-    async def fake_query(prompt):
-        nonlocal call_count
-        call_count += 1
-        if call_count <= 3:
-            return f"phase {call_count} done"
-        if call_count == 4:
-            return "All tests pass. Clean."
-        return "ok"
-
-    with (
-        patch.object(adapter, "_query", side_effect=fake_query),
-        patch.object(adapter, "_ensure_client", new_callable=AsyncMock),
-        patch.object(
-            adapter, "_git_diff_files",
-            new_callable=AsyncMock, return_value=["a.py"],
-        ),
-    ):
-        result = await adapter.run(
-            "fix bug",
-            scope=("plan", "implement", "review"),
-            cwd=Path("/tmp"),
-        )
-
-    assert isinstance(result, ReviewResult)
-    assert result.approved
-
-
-@pytest.mark.asyncio
-async def test_run_brainstorm_scope():
-    from master.adapters.agent import AgentAdapter
-
-    adapter = AgentAdapter(model="claude-sonnet-5", inbox=None, task_id="t1")
-
-    with (
-        patch.object(
-            adapter, "_query", new_callable=AsyncMock, return_value="design ideas",
-        ),
-        patch.object(adapter, "_ensure_client", new_callable=AsyncMock),
-    ):
-        result = await adapter.run(
-            "think about auth",
-            scope=("explore", "design"),
-            cwd=Path("/tmp"),
-        )
-
-    assert isinstance(result, DesignResult)
 
 
 @pytest.mark.asyncio
