@@ -9,13 +9,11 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from master.config import MasterConfig, ProjectConfig, VoiceConfig, ModelConfig
 from master.core.enums import Role
 from master.db.schema import initialize
 from master.db.store import Store
@@ -23,7 +21,6 @@ from master.events.bus import EventBus
 from master.sessions.acp import ACPBackend
 from master.sessions.client import OpenCodeClient
 from master.sessions.pool import SessionPool
-
 
 # -- Fixtures --
 
@@ -241,29 +238,18 @@ class TestSystemPrompts:
 # -- 5. Planner writes session ID --
 
 class TestPlannerSessionTracking:
-    """Verify planner writes its session ID for crash detection."""
+    """Verify planner requires a backend."""
 
-    async def test_planner_writes_session_to_db(self, store, bus):
-        """After acquiring a session, planner should write session ID to tasks table."""
-        from master.roles.planner import Planner, ProjectConfig as PC
+    async def test_planner_requires_backend(self, store, bus):
+        """Planner without backend raises ValueError."""
+        from master.roles.planner import Planner
+        from master.roles.planner import ProjectConfig as PC
 
-        client = MagicMock(spec=OpenCodeClient)
-        client.start_server = AsyncMock(return_value=(12345, 8080))
-        client.create_session = AsyncMock(return_value="ses_planner_001")
-        client.send = AsyncMock(return_value='{"workers": []}')
-        client.health = AsyncMock(return_value=True)
-        client.stop_server = AsyncMock()
-        client.get_output_tokens = AsyncMock(return_value=0)
-
-        backend = ACPBackend(client)
-        pool = SessionPool(store, bus, backend, warmup_count=0)
         worktrees = MagicMock()
-        workers = MagicMock()
         inbox = MagicMock()
-        inbox.wait_for_answer = AsyncMock(return_value=[])
 
         config = PC(name="myapp", path=Path("/tmp/myapp"), aliases=(), max_workers=2)
-        planner = Planner(store, bus, worktrees=worktrees, inbox=inbox, project=config, pool=pool, workers=workers)
+        planner = Planner(store, bus, worktrees=worktrees, inbox=inbox, project=config)
 
         from master.core.entities import Task, make_task_id
         from master.core.enums import TaskStatus
@@ -278,13 +264,5 @@ class TestPlannerSessionTracking:
             (task.id, task.project, task.status.value, task.summary),
         )
 
-        try:
-            await asyncio.wait_for(planner.run(task), timeout=5)
-        except Exception:
-            pass
-
-        row = await store.fetch_one("SELECT planner_session FROM tasks WHERE id = ?", (task.id,))
-        assert row is not None
-        session_id = row["planner_session"]
-        assert session_id is not None, \
-            "planner should write its session ID to tasks.planner_session"
+        with pytest.raises(ValueError, match="backend is required"):
+            await planner.run(task)

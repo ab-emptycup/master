@@ -1,4 +1,4 @@
-"""E2E core flow scenarios 1-5.
+"""E2E core flow scenarios.
 
 Tests exercise the real architecture with fake OpenCode server:
 real SQLite, real events, real git, scripted LLM responses.
@@ -9,18 +9,11 @@ import json
 
 import pytest
 
-from tests.e2e.builders import (
-    commit_file,
-    plan_self_execute,
-    plan_with,
-    plan_with_questions,
-    review_approve,
-)
 from tests.e2e.harness import TestHarness
 from tests.e2e.scenarios import RepoSpec, Scenario, ScriptedResponse
 
-from master.core.entities import Answer, Question, Task, make_task_id
-from master.core.enums import Role, TaskStatus
+from master.core.entities import Task, make_task_id
+from master.core.enums import TaskStatus
 from master.events.types import EventType
 from master.roles.planner import Planner, ProjectConfig
 
@@ -45,7 +38,10 @@ def _make_planner(h: TestHarness, project_path) -> Planner:
     workers = WorkerPool(h.store, h.bus, h.pool)
     worktrees = WorktreeManager(h.store, h.bus)
     config = ProjectConfig(name="myapp", path=project_path, max_workers=4)
-    return Planner(h.store, h.bus, worktrees=worktrees, inbox=h.inbox, project=config, pool=h.pool, workers=workers)
+    return Planner(
+        h.store, h.bus, worktrees=worktrees, inbox=h.inbox, project=config,
+        pool=h.pool, workers=workers, backend="acp",
+    )
 
 
 # --- Scenario 1: Single worker task ---
@@ -214,49 +210,5 @@ async def test_multi_worker_serialized(tmp_path):
         await h.teardown()
 
 
-# --- Scenario 4: Planner self-executes ---
-
-@pytest.mark.asyncio
-async def test_planner_self_executes(tmp_path):
-    """Trivial change — planner edits directly, no workers spawned."""
-    plan_resp = {
-        "self_execute": True,
-        "briefs": [],
-        "questions": [],
-        "file": "main.py",
-        "content": "print('hello')\n",
-    }
-    self_exec_resp = {"summary": "added print", "files": ["main.py"]}
-
-    scenario = Scenario(
-        name="planner_self_executes",
-        repos={"myapp": RepoSpec(files={"main.py": "# empty\n"})},
-        config={},
-        inputs=[],
-        responses={
-            "planner": [
-                ScriptedResponse(pattern=None, response={"parts": [{"type": "text", "text": json.dumps(plan_resp)}]}),
-                ScriptedResponse(pattern=None, response={"parts": [{"type": "text", "text": json.dumps(self_exec_resp)}]}),
-            ],
-        },
-        assertions=[],
-    )
-
-    h = TestHarness(tmp_path)
-    await h.setup(scenario)
-    try:
-        task = await _insert_task(h, "myapp", "trivial fix")
-        planner = _make_planner(h, h.repo_path("myapp"))
-        result = await planner.run(task)
-
-        assert result.success
-        await h.assert_event(EventType.PLANNER_SELF_EXECUTED)
-
-        # No workers should have been spawned
-        worker_events = await h.bus.query(types=[EventType.WORKER_STARTED])
-        assert len(worker_events) == 0
-
-        row = await h.store.fetch_one("SELECT status FROM tasks WHERE id = ?", (task.id,))
-        assert row["status"] == "done"
-    finally:
-        await h.teardown()
+# Scenario 4 (planner self-execute) removed — concept no longer exists;
+# trivial tasks now go through the standard implement phase.

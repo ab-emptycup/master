@@ -41,6 +41,7 @@ class SessionAdapter(ModelAdapter):
         self._workers = workers
         self._model = model
         self._session_id: str | None = None
+        self._worker_counter: int = 0
 
     async def _ensure_session(self, cwd: Path | None = None):
         if self._session_id is None:
@@ -105,23 +106,26 @@ class SessionAdapter(ModelAdapter):
         from master.core.entities import WorkerBrief, make_worker_id
         from master.core.utils import partition_by_conflict
 
-        briefs = [WorkerBrief(
-            worker_id=make_worker_id(self._task_id, i),
-            task_id=self._task_id,
-            summary=b.get("summary", ""),
-            files=tuple(b.get("files", ())),
-        ) for i, b in enumerate(plan_result.briefs)]
+        briefs = []
+        for b in plan_result.briefs:
+            briefs.append(WorkerBrief(
+                worker_id=make_worker_id(self._task_id, self._worker_counter),
+                task_id=self._task_id,
+                summary=b.get("summary", ""),
+                files=tuple(b.get("files", ())),
+            ))
+            self._worker_counter += 1
 
         parallel, serial = partition_by_conflict(briefs)
 
         results = []
         if parallel:
-            spawned = [self._workers.spawn(b, cwd) for b in parallel]
+            spawned = [await self._workers.spawn(b, cwd) for b in parallel]
             results.extend(await asyncio.gather(
-                *(self._workers.run(w, cwd) for w in spawned)))
+                *(self._workers.run(w, worktree_path=cwd) for w in spawned)))
         for brief in serial:
-            w = self._workers.spawn(brief, cwd)
-            results.append(await self._workers.run(w, cwd))
+            w = await self._workers.spawn(brief, cwd)
+            results.append(await self._workers.run(w, worktree_path=cwd))
 
         all_files = [f for r in results for f in r.files_changed]
         any_failed = any(not r.success for r in results)

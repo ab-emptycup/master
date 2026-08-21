@@ -22,14 +22,14 @@ def _make_adapter(worker_results: list[WorkerResult]) -> SessionAdapter:
     workers = MagicMock()
     call_count = 0
 
-    def spawn_side_effect(brief, cwd):
+    async def spawn_side_effect(brief, cwd):
         return Worker(
             id=brief.worker_id, task_id=brief.task_id,
             status=WorkerStatus.STARTING, brief_summary=brief.summary,
         )
-    workers.spawn = MagicMock(side_effect=spawn_side_effect)
+    workers.spawn = AsyncMock(side_effect=spawn_side_effect)
 
-    async def run_side_effect(worker, cwd=None):
+    async def run_side_effect(worker, worktree_path=None):
         nonlocal call_count
         result = worker_results[call_count] if call_count < len(worker_results) else WorkerResult(
             worker_id=worker.id, success=True, summary="done",

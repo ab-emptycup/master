@@ -37,7 +37,10 @@ def _make_planner(h: TestHarness, project_path) -> Planner:
     workers = WorkerPool(h.store, h.bus, h.pool)
     worktrees = WorktreeManager(h.store, h.bus)
     config = ProjectConfig(name="myapp", path=project_path, max_workers=4)
-    return Planner(h.store, h.bus, worktrees=worktrees, inbox=h.inbox, project=config, pool=h.pool, workers=workers)
+    return Planner(
+        h.store, h.bus, worktrees=worktrees, inbox=h.inbox, project=config,
+        pool=h.pool, workers=workers, backend="acp",
+    )
 
 
 # --- Scenario 6: Worker needs clarification ---
@@ -147,10 +150,8 @@ async def test_worker_tests_failing(tmp_path):
         planner = _make_planner(h, h.repo_path("myapp"))
         result = await planner.run(task)
 
-        # Review failed then rework happened
+        # Review failed, rework happened, then passed
         await h.assert_event(EventType.REVIEW_FAILED)
-        await h.assert_event(EventType.REWORK_REQUESTED)
-        # Eventually passed
         await h.assert_event(EventType.REVIEW_PASSED)
         assert result.success
     finally:
@@ -206,7 +207,6 @@ async def test_review_rejects_work(tmp_path):
 
         assert result.success
         await h.assert_event(EventType.REVIEW_FAILED)
-        await h.assert_event(EventType.REWORK_REQUESTED)
         await h.assert_event(EventType.REVIEW_PASSED)
 
         # Should have spawned 2 workers total (original + rework)

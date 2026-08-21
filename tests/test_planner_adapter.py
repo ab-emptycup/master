@@ -1,7 +1,6 @@
 """Tests for the planner using ModelAdapter instead of direct pool calls."""
 from __future__ import annotations
 
-import asyncio
 import subprocess
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -10,19 +9,19 @@ import pytest
 
 from master.adapters.base import (
     DesignResult,
-    ImplementResult,
     ExploreResult,
+    ImplementResult,
     PlanResult,
     ReviewResult,
 )
-from master.core.enums import TaskStatus
 from master.core.entities import Task
+from master.core.enums import TaskStatus
 from master.db.schema import initialize
 from master.db.store import Store
 from master.events.bus import EventBus
 from master.events.types import EventType
 from master.inbox.manager import InboxManager
-from master.roles.planner import Planner, ProjectConfig, TaskResult
+from master.roles.planner import Planner, ProjectConfig
 from master.worktree.manager import WorktreeManager
 
 
@@ -315,30 +314,13 @@ async def test_planner_adapter_emits_events(
 
 
 @pytest.mark.asyncio
-async def test_old_pool_path_still_works(store, bus, mock_worktrees, inbox, project):
-    """Legacy planner without adapter still works (backwards compatibility)."""
-    from master.sessions.pool import SessionPool
-
-    mock_pool = AsyncMock(spec=SessionPool)
-    mock_pool.acquire = AsyncMock(return_value=MagicMock(id="sess-1"))
-    mock_pool.send = AsyncMock(side_effect=[
-        '{"self_execute": true, "briefs": []}',
-        '{"summary": "done", "files": ["a.py"]}',
-    ])
-    mock_pool.release = AsyncMock()
-
-    from master.roles.worker import WorkerPool
-    mock_workers = AsyncMock(spec=WorkerPool)
-
+async def test_no_backend_raises(store, bus, mock_worktrees, inbox, project):
+    """Planner without backend raises ValueError (legacy path removed)."""
     task = _make_task()
     await _insert_task(store, task)
 
     planner = Planner(
-        store, bus, pool=mock_pool, worktrees=mock_worktrees,
-        workers=mock_workers, inbox=inbox, project=project,
-        model="claude-sonnet-5",
+        store, bus, worktrees=mock_worktrees, inbox=inbox, project=project,
     )
-    with patch.object(planner, "_integrate", new_callable=AsyncMock):
-        result = await planner.run(task)
-
-    assert result.success
+    with pytest.raises(ValueError, match="backend is required"):
+        await planner.run(task)
