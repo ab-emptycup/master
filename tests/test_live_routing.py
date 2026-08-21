@@ -1,13 +1,14 @@
-"""Live routing e2e tests — start the app, send messages, verify outcomes.
+"""Live routing e2e tests — real API calls through the full pipeline.
 
-These tests run the actual MasterApp with mocked LLM backends to verify
-the full pipeline: input → router → task/answer → events.
-No real LLM calls — the Anthropic API client is mocked.
+These tests start MasterApp, send real input, hit the actual Anthropic API,
+and verify the router produces correct events. Requires ant auth login.
+
+Marked as integration — skipped unless RUN_INTEGRATION=1.
 """
 from __future__ import annotations
 
 import asyncio
-import json
+import os
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -21,11 +22,12 @@ from master.config import (
     ProjectConfig,
     VoiceConfig,
 )
-from master.core.entities import Task
-from master.core.enums import TaskStatus
 from master.events.types import EventType
-from master.db.schema import initialize
-from master.db.store import Store
+
+pytestmark = pytest.mark.skipif(
+    not os.environ.get("RUN_INTEGRATION"),
+    reason="set RUN_INTEGRATION=1 to run live API tests",
+)
 
 
 def _make_config(tmp_path: Path) -> MasterConfig:
@@ -38,7 +40,7 @@ def _make_config(tmp_path: Path) -> MasterConfig:
             ProjectConfig(name="myproject", path=project_dir),
         ),
         voice=VoiceConfig(),
-        models=ModelConfig(router="claude-sonnet-5"),
+        models=ModelConfig(router="claude-haiku-4-5"),
         backends=BackendConfig(
             router="claude", planner="claude", worker="claude",
         ),
@@ -46,123 +48,101 @@ def _make_config(tmp_path: Path) -> MasterConfig:
     )
 
 
-def _mock_anthropic_response(text: str):
-    """Create a mock Anthropic API response."""
-    resp = MagicMock()
-    block = MagicMock()
-    block.type = "text"
-    block.text = text
-    resp.content = [block]
-    resp.usage = MagicMock(input_tokens=100, output_tokens=50)
-    resp.stop_reason = "end_turn"
-    return resp
-
-
-def _enqueue_input(config: MasterConfig, text: str) -> Path:
-    """Simulate `master send` — write input to inbox directory."""
-    from uuid import uuid4
-    inbox = config.data_dir / "state" / "inbox"
-    inbox.mkdir(parents=True, exist_ok=True)
-    identifier = uuid4().hex
-    destination = inbox / f"{identifier}.json"
-    destination.write_text(json.dumps({"text": text}) + "\n", encoding="utf-8")
-    return destination
-
-
-@pytest.mark.asyncio
-async def test_answer_route_produces_stream_event(tmp_path: Path):
-    """Send a question, router returns answer, verify MASTER_ANSWER event."""
-    config = _make_config(tmp_path)
-
-    answer_json = json.dumps({
-        "items": [{"action": "answer", "answer": "The queue is empty right now."}],
-    })
-
-    mock_client = MagicMock()
-    mock_client.messages = MagicMock()
-    mock_client.messages.create = AsyncMock(
-        return_value=_mock_anthropic_response(answer_json),
-    )
-
+async def _start_app(config):
+    """Start MasterApp with mocked TUI/LiveServer but real router."""
     app = MasterApp(config)
+    tui = MagicMock()
+    tui.is_running = True
 
     with (
-        patch("master.app.MasterTUI") as mock_tui_cls,
-        patch("master.app.LiveServer") as mock_live_cls,
-        patch("master.app.create_routing_backend") as mock_create_backend,
+        patch("master.app.MasterTUI", return_value=tui),
+        patch("master.app.LiveServer", return_value=AsyncMock()),
+        patch("master.app.create_routing_backend", return_value=MagicMock()),
     ):
-        mock_create_backend.return_value = MagicMock()
-        tui = MagicMock()
-        tui.is_running = True
-        mock_tui_cls.return_value = tui
-        mock_live_cls.return_value = AsyncMock()
-
         await app.start()
-        try:
-            # Inject the mock API client into the router
-            app._router._api_client = mock_client
-            app._router._pool = None  # force API path
+        app._router._pool = None
 
-            # Send input
-            await app._handle_input("what's in the queue?")
-
-            # Verify answer event was emitted
-            events = await app._bus.query(types=[EventType.MASTER_ANSWER])
-            assert len(events) >= 1
-            assert "queue is empty" in events[0].data.get("answer", "")
-        finally:
-            await app.stop()
-
+    return app
 
 
 @pytest.mark.asyncio
-async def test_clarify_route_emits_clarify_event(tmp_path: Path):
-    """Send ambiguous input, router asks for clarification."""
+@pytest.mark.timeout(30)
+async def test_answer_route(tmp_path: Path):
+    """Send a simple question, verify the router answers it."""
     config = _make_config(tmp_path)
+    app = await _start_app(config)
 
-    clarify_json = json.dumps({
-        "items": [{"action": "clarify", "question": "Which project?"}],
-    })
+    try:
+        await app._handle_input("what is 2 + 2?")
 
-    mock_client = MagicMock()
-    mock_client.messages = MagicMock()
-    mock_client.messages.create = AsyncMock(
-        return_value=_mock_anthropic_response(clarify_json),
-    )
-
-    app = MasterApp(config)
-
-    with (
-        patch("master.app.MasterTUI") as mock_tui_cls,
-        patch("master.app.LiveServer") as mock_live_cls,
-        patch("master.app.create_routing_backend") as mock_create_backend,
-    ):
-        mock_create_backend.return_value = MagicMock()
-        tui = MagicMock()
-        tui.is_running = True
-        mock_tui_cls.return_value = tui
-        mock_live_cls.return_value = AsyncMock()
-
-        await app.start()
-        try:
-            app._router._api_client = mock_client
-            app._router._pool = None
-
-            await app._handle_input("do something")
-
-            events = await app._bus.query(types=[EventType.MASTER_CLARIFY])
-            assert len(events) >= 1
-            assert "Which project" in events[0].data.get("question", "")
-        finally:
-            await app.stop()
+        events = await app._bus.query(types=[EventType.MASTER_ANSWER])
+        assert len(events) >= 1, "expected a MASTER_ANSWER event"
+        answer = events[0].data.get("answer", "")
+        assert "4" in answer, f"expected '4' in answer, got: {answer}"
+    finally:
+        await app.stop()
 
 
 @pytest.mark.asyncio
-async def test_master_send_queues_input(tmp_path: Path):
-    """Verify _enqueue_input writes to the inbox directory."""
+@pytest.mark.timeout(30)
+async def test_task_route(tmp_path: Path):
+    """Send a task request, verify a task is created in the DB."""
     config = _make_config(tmp_path)
-    path = _enqueue_input(config, "hello from master send")
+    app = await _start_app(config)
 
-    assert path.exists()
-    data = json.loads(path.read_text())
-    assert data["text"] == "hello from master send"
+    try:
+        with patch("master.roles.planner.create_adapter") as mock_factory:
+            from master.adapters.base import ImplementResult
+            mock_adapter = AsyncMock()
+            mock_adapter.run = AsyncMock(return_value=ImplementResult(
+                success=True, summary="done", files_changed=[],
+            ))
+            mock_adapter.shutdown = AsyncMock()
+            mock_factory.return_value = mock_adapter
+
+            await app._handle_input("myproject: add a hello world function")
+            await asyncio.sleep(0.5)
+
+        rows = await app._store.fetch_all("SELECT * FROM tasks")
+        assert len(rows) >= 1, "expected at least one task"
+        assert any(
+            "hello" in r["summary"].lower() for r in rows
+        ), f"got: {[r['summary'] for r in rows]}"
+    finally:
+        for t in list(app._planner_tasks):
+            t.cancel()
+        await asyncio.sleep(0.1)
+        await app.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.timeout(30)
+async def test_explore_scope(tmp_path: Path):
+    """Send an explore request, verify scope contains 'explore'."""
+    config = _make_config(tmp_path)
+    app = await _start_app(config)
+
+    try:
+        with patch("master.roles.planner.create_adapter") as mock_factory:
+            from master.adapters.base import ExploreResult
+            mock_adapter = AsyncMock()
+            mock_adapter.run = AsyncMock(
+                return_value=ExploreResult(summary="explored"),
+            )
+            mock_adapter.shutdown = AsyncMock()
+            mock_factory.return_value = mock_adapter
+
+            await app._handle_input(
+                "myproject: explore how the config loading works"
+            )
+            await asyncio.sleep(0.5)
+
+        rows = await app._store.fetch_all("SELECT * FROM tasks")
+        assert len(rows) >= 1, "expected a task"
+        scope = rows[0].get("scope", "")
+        assert "explore" in scope, f"expected 'explore' in scope, got: {scope}"
+    finally:
+        for t in list(app._planner_tasks):
+            t.cancel()
+        await asyncio.sleep(0.1)
+        await app.stop()
