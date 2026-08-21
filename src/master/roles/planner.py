@@ -160,12 +160,14 @@ class Planner:
                 elif phase == "review":
                     if not isinstance(result, ImplementResult) or not result.success:
                         continue
+                    approved = False
                     for attempt in range(3):
                         await self._set_status(task.id, TaskStatus.REVIEWING)
                         await self._bus.emit(EventType.REVIEW_STARTED, task_id=task.id)
                         review = await adapter.review(result, cwd=wt_path)
                         if review.approved:
                             await self._bus.emit(EventType.REVIEW_PASSED, task_id=task.id)
+                            approved = True
                             break
                         await self._bus.emit(
                             EventType.REVIEW_FAILED, task_id=task.id,
@@ -176,6 +178,22 @@ class Planner:
                             result = await adapter.rework(review.issues, cwd=wt_path)
                             if not result.success:
                                 break
+
+                    if not approved or not result.success:
+                        error = (
+                            "review not approved after 3 attempts"
+                            if not approved
+                            else (result.error or "rework failed")
+                        )
+                        await self._set_status(task.id, TaskStatus.FAILED)
+                        await self._bus.emit(
+                            EventType.TASK_FAILED, task_id=task.id,
+                            data={"error": error},
+                        )
+                        return TaskResult(
+                            task_id=task.id, success=False,
+                            summary="", error=error,
+                        )
 
             # Scope exhausted with only explore/design result
             if isinstance(result, (ExploreResult, DesignResult)):

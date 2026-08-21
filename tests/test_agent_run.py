@@ -221,3 +221,39 @@ async def test_already_done_skips_execution(store, bus, tmp_path):
     assert result.success
     adapter.implement.assert_not_awaited()
     adapter.review.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_review_exhausted_fails_task(store, bus, tmp_path):
+    """If review rejects all 3 attempts, task should fail."""
+    repo = _make_repo(tmp_path)
+    await _insert_task(store)
+    adapter = _mock_adapter()
+    adapter.review = AsyncMock(
+        return_value=ReviewResult(approved=False, issues=["still broken"]),
+    )
+    adapter.rework = AsyncMock(
+        return_value=ImplementResult(
+            success=True, summary="tried", files_changed=["calc.py"],
+        ),
+    )
+    wt = _make_worktrees(tmp_path)
+
+    planner = Planner(
+        store, bus, wt, MagicMock(), ProjectConfig(name="calc", path=repo),
+        backend="claude",
+    )
+    with patch("master.roles.planner.create_adapter", return_value=adapter):
+        result = await planner.run(
+            Task(
+                id="t1", project="calc", status=TaskStatus.QUEUED,
+                summary="add divide",
+                scope=("explore", "plan", "implement", "review"),
+            ),
+        )
+
+    assert not result.success
+    # attempts 0 and 1 trigger rework, attempt 2 is last review
+    assert adapter.rework.await_count == 2
+    failed_events = await bus.query(types=[EventType.TASK_FAILED])
+    assert len(failed_events) >= 1
