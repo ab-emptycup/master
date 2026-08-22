@@ -18,6 +18,7 @@ data/meta/
 data/.opencode/
 projects/
 data/eagle/
+node_modules/
 eagle/dist/
 eagle/node_modules/
 .lavish/

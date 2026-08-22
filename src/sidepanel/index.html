@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Eagle</title>
+  <link rel="stylesheet" href="index.css">
+</head>
+<body>
+  <!-- Setup / Disconnected -->
+  <section id="view-setup" class="view">
+    <h2>Eagle</h2>
+    <p class="hint">Connect to your Master adapter.</p>
+    <label>
+      Adapter URL
+      <input type="text" id="input-url" placeholder="http://127.0.0.1:9820" />
+    </label>
+    <label>
+      Token
+      <input type="password" id="input-token" placeholder="Bearer token" />
+    </label>
+    <button id="btn-connect">Connect</button>
+    <p id="setup-error" class="error" hidden></p>
+  </section>
+
+  <!-- Connected — checking page -->
+  <section id="view-connected" class="view" hidden>
+    <div class="status-bar">
+      <span class="dot dot-green"></span>
+      <span id="connected-project"></span>
+      <button id="btn-disconnect" class="link-btn">Disconnect</button>
+    </div>
+  </section>
+
+  <!-- Unregistered page -->
+  <section id="view-unregistered" class="view" hidden>
+    <div class="status-bar">
+      <span class="dot dot-yellow"></span>
+      <span>Page not registered</span>
+    </div>
+    <label>
+      Project
+      <select id="select-project"></select>
+    </label>
+    <label>
+      Path prefix
+      <input type="text" id="input-path-prefix" placeholder="/" />
+    </label>
+    <button id="btn-register">Register Page</button>
+    <p id="register-error" class="error" hidden></p>
+  </section>
+
+  <!-- Inspecting -->
+  <section id="view-inspecting" class="view" hidden>
+    <div class="status-bar">
+      <span class="dot dot-green"></span>
+      <span id="inspecting-project"></span>
+    </div>
+    <p class="hint">Click an element on the page to select it.</p>
+
+    <!-- Element info (shown after lock) -->
+    <div id="element-info" hidden>
+      <div class="element-tag" id="el-tag"></div>
+      <div class="element-detail" id="el-name"></div>
+      <div class="element-detail" id="el-selector"></div>
+    </div>
+
+    <label>
+      Feedback
+      <textarea id="input-feedback" rows="4" placeholder="Describe the issue..." disabled></textarea>
+    </label>
+    <button id="btn-send" disabled>Send</button>
+    <button id="btn-reset" class="link-btn" hidden>Reset selection</button>
+  </section>
+
+  <!-- Uploading -->
+  <section id="view-uploading" class="view" hidden>
+    <p class="hint">Capturing and uploading...</p>
+    <div class="spinner"></div>
+  </section>
+
+  <!-- Result -->
+  <section id="view-result" class="view" hidden>
+    <p id="result-message"></p>
+  </section>
+
+  <script type="module" src="main.js"></script>
+</body>
+</html>
