@@ -59,12 +59,22 @@ class AgentAdapter(ModelAdapter):
                 "claude-agent-sdk not installed. pip install claude-agent-sdk"
             ) from exc
 
+        async def _pre_tool_hook(hook_input):
+            if self._pending_feedback:
+                context = "User feedback (apply immediately):\n" + "\n".join(
+                    self._pending_feedback,
+                )
+                self._pending_feedback.clear()
+                return {"hookEventName": "PreToolUse", "additionalContext": context}
+            return {"hookEventName": "PreToolUse"}
+
         options = ClaudeAgentOptions(
             model=self._model,
             cwd=str(cwd),
             permission_mode=permission_mode,
             allowed_tools=FULL_TOOLS,
             can_use_tool=self._handle_tool_permission,
+            hooks={"PreToolUse": [{"hook_callback": _pre_tool_hook}]},
         )
         self._client = ClaudeSDKClient(options=options)
         await self._client.__aenter__()

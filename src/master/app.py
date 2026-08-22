@@ -290,7 +290,7 @@ class MasterApp:
         if not route.task_id or not self._store:
             return
         row = await self._store.fetch_one(
-            "SELECT planner_session, status, project, summary FROM tasks WHERE id = ?",
+            "SELECT status, project, summary FROM tasks WHERE id = ?",
             (route.task_id,),
         )
         if not row:
@@ -301,16 +301,10 @@ class MasterApp:
             await self._retry_task(row["project"], row["summary"], route.feedback_message)
             return
 
-        if not row["planner_session"]:
-            logger.warning("feedback for task %s: no planner session", route.task_id)
+        if self._supervisor:
+            await self._supervisor.send_feedback(route.task_id, route.feedback_message)
             return
-        try:
-            await self._pool.send(
-                row["planner_session"],
-                f"User feedback: {route.feedback_message}",
-            )
-        except Exception:
-            logger.exception("failed to deliver feedback to task %s", route.task_id)
+        logger.warning("feedback for task %s: no orchestrator", route.task_id)
 
     async def _retry_task(self, project: str, original_summary: str, feedback: str) -> None:
         from master.core.enums import TaskStatus

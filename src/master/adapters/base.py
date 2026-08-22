@@ -62,6 +62,11 @@ class ModelAdapter(ABC):
     def __init__(self, *, inbox: InboxManager | None, task_id: str) -> None:
         self._inbox = inbox
         self._task_id = task_id
+        self._pending_feedback: list[str] = []
+
+    def send_feedback(self, message: str) -> None:
+        """Queue user feedback to be delivered to the running agent."""
+        self._pending_feedback.append(message)
 
     async def ask_user(self, questions: list[Question]) -> list[Answer]:
         """Forward questions to the inbox and block until the user answers."""

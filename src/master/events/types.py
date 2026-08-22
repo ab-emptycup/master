@@ -34,12 +34,10 @@ class EventType(StrEnum):
     WORKER_ESCALATION = "worker_escalation"
     WORKER_COMPLETE = "worker_complete"
     WORKER_FAILED = "worker_failed"
-    PLANNER_SELF_EXECUTED = "planner_self_executed"
     # Review
     REVIEW_STARTED = "review_started"
     REVIEW_PASSED = "review_passed"
     REVIEW_FAILED = "review_failed"
-    REWORK_REQUESTED = "rework_requested"
     # Integration
     REBASE_STARTED = "rebase_started"
     REBASE_CONFLICT = "rebase_conflict"

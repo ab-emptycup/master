@@ -372,8 +372,8 @@ async def test_planner_crash_emits_task_failed(config: MasterConfig) -> None:
 
 
 @pytest.mark.asyncio
-async def test_handle_feedback_sends_to_planner_session(app: MasterApp) -> None:
-    """Feedback routed to an existing task sends a message to its planner session."""
+async def test_handle_feedback_sends_to_orchestrator(app: MasterApp) -> None:
+    """Feedback routed to an active task delivers via orchestrator."""
     from master.core.entities import RouteResult
     from master.core.enums import RouteAction
 
@@ -382,6 +382,7 @@ async def test_handle_feedback_sends_to_planner_session(app: MasterApp) -> None:
     app._pool = AsyncMock()
     app._router = MagicMock()
     app._tui = MagicMock()
+    app._supervisor = AsyncMock()
 
     async def route(text: str) -> list[RouteResult]:
         return [RouteResult(
@@ -393,23 +394,21 @@ async def test_handle_feedback_sends_to_planner_session(app: MasterApp) -> None:
 
     app._router.route = route
 
-    # Task has a planner session
     app._store.fetch_one = AsyncMock(return_value={
-        "id": "task-abc", "planner_session": "ses-42", "status": "planning",
+        "id": "task-abc", "status": "planning", "project": "myapp",
+        "summary": "add auth",
     })
-    app._pool.send = AsyncMock(return_value="ok")
 
     await app._handle_input("wait, just rerender")
 
-    app._pool.send.assert_awaited_once()
-    call_args = app._pool.send.call_args
-    assert call_args.args[0] == "ses-42"
-    assert "just rerender the queue" in call_args.args[1]
+    app._supervisor.send_feedback.assert_awaited_once_with(
+        "task-abc", "just rerender the queue",
+    )
 
 
 @pytest.mark.asyncio
-async def test_handle_feedback_no_planner_session_logs_warning(app: MasterApp) -> None:
-    """Feedback for a task with no planner session doesn't crash."""
+async def test_handle_feedback_no_task_logs_warning(app: MasterApp) -> None:
+    """Feedback for a nonexistent task doesn't crash."""
     from master.core.entities import RouteResult
     from master.core.enums import RouteAction
 

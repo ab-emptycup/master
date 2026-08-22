@@ -120,8 +120,18 @@ class Orchestrator:
 
         agent = self._agent_factory(task.project)
         t = asyncio.create_task(agent.run(task), name=f"agent:{task.id}")
+        t._agent = agent
         self._active[task_id] = t
         t.add_done_callback(lambda fut: self._on_agent_done(task_id, fut))
+
+    async def send_feedback(self, task_id: str, message: str) -> None:
+        """Deliver user feedback to a running agent."""
+        agent_task = self._active.get(task_id)
+        if not agent_task:
+            return
+        agent = getattr(agent_task, '_agent', None)
+        if agent:
+            await agent.send_feedback(message)
 
     def _on_agent_done(self, task_id: str, fut: asyncio.Task[Any]) -> None:
         self._active.pop(task_id, None)

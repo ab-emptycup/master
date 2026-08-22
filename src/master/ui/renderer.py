@@ -33,7 +33,6 @@ _HIDDEN = frozenset({
     EventType.PLAN_REVISED,
     EventType.WORKER_PROGRESS,
     EventType.REVIEW_PASSED,
-    EventType.PLANNER_SELF_EXECUTED,
     EventType.LEARNING_EXTRACTED,
     EventType.EXPERIENCE_RECORDED,
     EventType.INPUT_ROUTED,
@@ -59,7 +58,6 @@ _HIDDEN = frozenset({
     EventType.LEARNING_CONFIRMED,
     EventType.LEARNING_REJECTED,
     EventType.REVIEW_FAILED,
-    EventType.REWORK_REQUESTED,
 })
 
 
@@ -203,10 +201,6 @@ def _session_timeout(e: EventRecord) -> tuple[str, str, str]:
     return "⚠", "", f"LLM timeout (attempt {attempt}/{max_retries}, retrying)"
 
 
-def _rework_requested(e: EventRecord) -> tuple[str, str, str]:
-    return "▸", "", "rework requested"
-
-
 def _learning_confirmed(e: EventRecord) -> tuple[str, str, str]:
     content = e.data.get("content", "learning confirmed")
     return "▸", "", content
@@ -305,7 +299,6 @@ _HANDLERS: dict[EventType, callable] = {
     EventType.REVIEW_FAILED: _review_failed,
     EventType.TASK_FEEDBACK: _task_feedback,
     EventType.SESSION_TIMEOUT: _session_timeout,
-    EventType.REWORK_REQUESTED: _rework_requested,
     EventType.LEARNING_CONFIRMED: _learning_confirmed,
     EventType.LEARNING_REJECTED: _learning_rejected,
     # Hygiene
@@ -337,7 +330,6 @@ _COLOR_MAP: dict[EventType, str] = {
     EventType.PLAN_CREATED: _CYAN,
     EventType.MASTER_ANSWER: _CYAN,
     EventType.TASK_FEEDBACK: _CYAN,
-    EventType.REWORK_REQUESTED: _CYAN,
     # Yellow — attention
     EventType.WORKER_ESCALATION: _YELLOW,
     EventType.QUESTIONS_QUEUED: _YELLOW,

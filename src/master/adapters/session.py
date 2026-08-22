@@ -160,6 +160,11 @@ class SessionAdapter(ModelAdapter):
         )
         return await self.implement(rework_plan, cwd=cwd)
 
+    async def send_feedback(self, message: str) -> None:
+        """Send feedback directly to the active pool session."""
+        if self._session_id:
+            await self._pool.send(self._session_id, f"User feedback: {message}")
+
     async def shutdown(self):
         if self._session_id:
             from contextlib import suppress

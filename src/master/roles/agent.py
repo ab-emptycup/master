@@ -84,6 +84,64 @@ class Agent:
         self._pool = pool
         self._workers = workers
         self._worktree_path: Path | None = None
+        self._adapter = None
+
+    async def _run_phases(self, adapter, phases, task, wt_path, plan_result=None):
+        """Walk scope phases, calling adapter methods with events and status transitions."""
+        result = None
+        for phase in phases:
+            if phase == "explore":
+                await self._bus.emit(EventType.RESEARCH_STARTED, task_id=task.id)
+                result = await adapter.explore(task.summary, cwd=wt_path)
+                await self._bus.emit(EventType.RESEARCH_COMPLETE, task_id=task.id)
+            elif phase == "design":
+                result = await adapter.design(task.summary, cwd=wt_path)
+            elif phase == "plan":
+                result = await adapter.plan(task.summary, cwd=wt_path)
+                plan_result = result
+                if result.already_done:
+                    return result, plan_result
+                await self._bus.emit(
+                    EventType.PLAN_CREATED, task_id=task.id,
+                    data={"briefs": len(result.briefs)},
+                )
+            elif phase == "implement":
+                await self._set_status(task.id, TaskStatus.RUNNING)
+                if plan_result is None:
+                    plan_result = PlanResult(summary=task.summary)
+                result = await adapter.implement(plan_result, cwd=wt_path)
+                if not result.success:
+                    return result, plan_result
+            elif phase == "review":
+                if not isinstance(result, ImplementResult) or not result.success:
+                    continue
+                approved = False
+                for attempt in range(3):
+                    await self._set_status(task.id, TaskStatus.REVIEWING)
+                    await self._bus.emit(EventType.REVIEW_STARTED, task_id=task.id)
+                    review = await adapter.review(result, cwd=wt_path)
+                    if review.approved:
+                        await self._bus.emit(EventType.REVIEW_PASSED, task_id=task.id)
+                        approved = True
+                        break
+                    await self._bus.emit(
+                        EventType.REVIEW_FAILED, task_id=task.id,
+                        data={"findings": review.issues},
+                    )
+                    if attempt < 2:
+                        await self._set_status(task.id, TaskStatus.RUNNING)
+                        result = await adapter.rework(review.issues, cwd=wt_path)
+                        if not result.success:
+                            break
+                if not approved or not result.success:
+                    error = (
+                        "review not approved after 3 attempts"
+                        if not approved
+                        else (result.error or "rework failed")
+                    )
+                    result = ImplementResult(success=False, summary="", error=error)
+                    return result, plan_result
+        return result, plan_result
 
     async def run(self, task: Task) -> TaskResult:
         """Run a task through its scope phases using a ModelAdapter."""
@@ -98,6 +156,7 @@ class Agent:
             pool=self._pool,
             workers=self._workers,
         )
+        self._adapter = adapter
         try:
             await self._set_status(task.id, TaskStatus.PLANNING)
 
@@ -111,89 +170,32 @@ class Agent:
                 (str(wt_path), task.id),
             )
 
-            plan_result = None
-            result = None
+            result, plan_result = await self._run_phases(
+                adapter, task.scope, task, wt_path,
+            )
 
-            for phase in task.scope:
-                if phase == "explore":
-                    await self._bus.emit(EventType.RESEARCH_STARTED, task_id=task.id)
-                    result = await adapter.explore(task.summary, cwd=wt_path)
-                    await self._bus.emit(EventType.RESEARCH_COMPLETE, task_id=task.id)
+            # already_done early return
+            if isinstance(result, PlanResult) and result.already_done:
+                await self._set_status(task.id, TaskStatus.DONE)
+                await self._bus.emit(
+                    EventType.TASK_COMPLETED, task_id=task.id,
+                    data={"already_done": True, "reason": result.reason},
+                )
+                return TaskResult(
+                    task_id=task.id, success=True, summary=result.reason,
+                )
 
-                elif phase == "design":
-                    result = await adapter.design(task.summary, cwd=wt_path)
-
-                elif phase == "plan":
-                    result = await adapter.plan(task.summary, cwd=wt_path)
-                    plan_result = result
-                    if result.already_done:
-                        await self._set_status(task.id, TaskStatus.DONE)
-                        await self._bus.emit(
-                            EventType.TASK_COMPLETED, task_id=task.id,
-                            data={"already_done": True, "reason": result.reason},
-                        )
-                        return TaskResult(
-                            task_id=task.id, success=True,
-                            summary=result.reason,
-                        )
-                    await self._bus.emit(
-                        EventType.PLAN_CREATED, task_id=task.id,
-                        data={"briefs": len(result.briefs)},
-                    )
-
-                elif phase == "implement":
-                    await self._set_status(task.id, TaskStatus.RUNNING)
-                    if plan_result is None:
-                        plan_result = PlanResult(summary=task.summary)
-                    result = await adapter.implement(plan_result, cwd=wt_path)
-                    if not result.success:
-                        await self._set_status(task.id, TaskStatus.FAILED)
-                        await self._bus.emit(
-                            EventType.TASK_FAILED, task_id=task.id,
-                            data={"error": result.error or "execution failed"},
-                        )
-                        return TaskResult(
-                            task_id=task.id, success=False,
-                            summary="", error=result.error,
-                        )
-
-                elif phase == "review":
-                    if not isinstance(result, ImplementResult) or not result.success:
-                        continue
-                    approved = False
-                    for attempt in range(3):
-                        await self._set_status(task.id, TaskStatus.REVIEWING)
-                        await self._bus.emit(EventType.REVIEW_STARTED, task_id=task.id)
-                        review = await adapter.review(result, cwd=wt_path)
-                        if review.approved:
-                            await self._bus.emit(EventType.REVIEW_PASSED, task_id=task.id)
-                            approved = True
-                            break
-                        await self._bus.emit(
-                            EventType.REVIEW_FAILED, task_id=task.id,
-                            data={"findings": review.issues},
-                        )
-                        if attempt < 2:
-                            await self._set_status(task.id, TaskStatus.RUNNING)
-                            result = await adapter.rework(review.issues, cwd=wt_path)
-                            if not result.success:
-                                break
-
-                    if not approved or not result.success:
-                        error = (
-                            "review not approved after 3 attempts"
-                            if not approved
-                            else (result.error or "rework failed")
-                        )
-                        await self._set_status(task.id, TaskStatus.FAILED)
-                        await self._bus.emit(
-                            EventType.TASK_FAILED, task_id=task.id,
-                            data={"error": error},
-                        )
-                        return TaskResult(
-                            task_id=task.id, success=False,
-                            summary="", error=error,
-                        )
+            # Implementation failure early return
+            if isinstance(result, ImplementResult) and not result.success:
+                await self._set_status(task.id, TaskStatus.FAILED)
+                await self._bus.emit(
+                    EventType.TASK_FAILED, task_id=task.id,
+                    data={"error": result.error or "execution failed"},
+                )
+                return TaskResult(
+                    task_id=task.id, success=False,
+                    summary="", error=result.error,
+                )
 
             # Scope exhausted with only explore/design result
             if isinstance(result, (ExploreResult, DesignResult)):
@@ -215,27 +217,21 @@ class Agent:
                             "UPDATE tasks SET scope = ? WHERE id = ?",
                             (",".join(task.scope + new_phases), task.id),
                         )
-                        for phase in new_phases:
-                            if phase == "explore":
-                                result = await adapter.explore(task.summary, cwd=wt_path)
-                            elif phase == "design":
-                                result = await adapter.design(task.summary, cwd=wt_path)
-                            elif phase == "plan":
-                                result = await adapter.plan(task.summary, cwd=wt_path)
-                                plan_result = result
-                            elif phase == "implement":
-                                await self._set_status(task.id, TaskStatus.RUNNING)
-                                if plan_result is None:
-                                    plan_result = PlanResult(summary=task.summary)
-                                result = await adapter.implement(plan_result, cwd=wt_path)
-                            elif phase == "review":
-                                if isinstance(result, ImplementResult) and result.success:
-                                    await self._set_status(task.id, TaskStatus.REVIEWING)
-                                    review = await adapter.review(result, cwd=wt_path)
-                                    if review.approved:
-                                        await self._bus.emit(
-                                            EventType.REVIEW_PASSED, task_id=task.id,
-                                        )
+                        result, plan_result = await self._run_phases(
+                            adapter, new_phases, task, wt_path, plan_result,
+                        )
+
+                        # Check for failure from expanded phases
+                        if isinstance(result, ImplementResult) and not result.success:
+                            await self._set_status(task.id, TaskStatus.FAILED)
+                            await self._bus.emit(
+                                EventType.TASK_FAILED, task_id=task.id,
+                                data={"error": result.error or "execution failed"},
+                            )
+                            return TaskResult(
+                                task_id=task.id, success=False,
+                                summary="", error=result.error,
+                            )
 
                 if not isinstance(result, ImplementResult):
                     # Ensure valid transition path to DONE
@@ -256,7 +252,6 @@ class Agent:
                 result.files_changed if isinstance(result, ImplementResult) else []
             )
             if files:
-                # Ensure we pass through REVIEWING before INTEGRATING
                 row = await self._store.fetch_one(
                     "SELECT status FROM tasks WHERE id = ?", (task.id,),
                 )
@@ -266,7 +261,6 @@ class Agent:
                 await self._set_status(task.id, TaskStatus.INTEGRATING)
                 await self._integrate(task)
             else:
-                # No files — ensure we can reach DONE
                 row = await self._store.fetch_one(
                     "SELECT status FROM tasks WHERE id = ?", (task.id,),
                 )
@@ -394,6 +388,10 @@ class Agent:
             return "done"
         except Exception:
             return "done"
+
+    async def send_feedback(self, message: str) -> None:
+        if self._adapter:
+            self._adapter.send_feedback(message)
 
     async def _set_status(self, task_id: str, status: TaskStatus) -> None:
         row = await self._store.fetch_one(
