@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import struct
@@ -12,7 +13,6 @@ from uuid import uuid4
 import aiosqlite
 
 from master.config import ProjectConfig
-from master.core.entities import make_task_id
 from master.core.enums import TaskStatus
 from master.db.store import Store
 from master.eagle.config import EAGLE_DEFAULT_MAX_SCREENSHOT_BYTES
@@ -23,8 +23,6 @@ from master.eagle.errors import (
     MappingNotFound,
     MappingProjectMissing,
     PageUnregistered,
-    TaskNotFeedbackable,
-    TaskProjectMismatch,
 )
 from master.eagle.mappings import match_mapping
 from master.eagle.models import CaptureMetadata, PageMapping
@@ -59,14 +57,6 @@ def _now_iso() -> str:
 
 def _make_mapping_id() -> str:
     return f"map-{uuid4().hex[:8]}"
-
-
-def _make_task_input_id() -> str:
-    return f"ti-{uuid4().hex[:12]}"
-
-
-def _make_delivery_id() -> str:
-    return f"del-{uuid4().hex[:12]}"
 
 
 def _validate_request_id(request_id: str) -> None:
@@ -143,11 +133,13 @@ class EagleIngressService:
         bus: EventBus,
         storage: ArtifactStorage,
         projects: tuple[ProjectConfig, ...],
+        data_dir: Path,
     ) -> None:
         self._store = store
         self._bus = bus
         self._storage = storage
         self._project_names = frozenset(p.name for p in projects)
+        self._data_dir = data_dir
 
     def _validate_project(self, project: str) -> None:
         if project not in self._project_names:
@@ -291,12 +283,12 @@ class EagleIngressService:
 
         # Idempotency check (before staging)
         existing = await self._store.fetch_one(
-            "SELECT * FROM eagle_submissions WHERE id = ?",
+            "SELECT * FROM eagle_captures WHERE id = ?",
             (submission_id,),
         )
         if existing is not None:
             if existing["payload_sha256"] == payload_sha:
-                return _submission_response(existing, replayed=True)
+                return _capture_response(existing, replayed=True)
             raise IdempotencyConflict(
                 f"Request {submission_id} already submitted "
                 f"with different payload"
@@ -325,18 +317,25 @@ class EagleIngressService:
             "screenshot_bytes": len(screenshot_data),
         }
 
-        if metadata.task_id is None:
-            result, events = await self._submit_new_task(
-                metadata, mapping, submission_id, payload_sha,
-                meta_json, screenshot_sha, screenshot_data,
-                artifact_dir, now,
+        events = []
+        async with self._store.transaction():
+            await self._store.execute(
+                "INSERT INTO eagle_captures "
+                "(id, payload_sha256, project, mapping_id, source_url, "
+                "page_title, artifact_dir, screenshot_sha256, "
+                "screenshot_bytes, status, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (submission_id, payload_sha, mapping.project,
+                 mapping.id, metadata.url, metadata.page_title,
+                 artifact_dir, screenshot_sha, len(screenshot_data),
+                 "accepted", now, now),
             )
-        else:
-            result, events = await self._submit_feedback(
-                metadata, mapping, submission_id, payload_sha,
-                meta_json, screenshot_sha, screenshot_data,
-                artifact_dir, now,
+            ev = await self._bus.record(
+                EventType.EAGLE_CAPTURE_ACCEPTED,
+                project=mapping.project,
+                data={"submission_id": submission_id},
             )
+            events = [ev]
 
         # Stage + finalize (after commit)
         staging_path = await self._storage.stage_screenshot(
@@ -345,6 +344,20 @@ class EagleIngressService:
         await self._storage.finalize(
             submission_id, staging_path, finalize_meta
         )
+
+        # Write inbox file so the master input queue picks up this
+        # capture like any other queued input (`master send`).
+        inbox_dir = self._data_dir / "state" / "inbox"
+        inbox_dir.mkdir(parents=True, exist_ok=True)
+        inbox_id = uuid4().hex
+        text = (
+            f"{mapping.project}: {metadata.feedback_text}\n"
+            f"[eagle-capture: {submission_id}]"
+        )
+        tmp = inbox_dir / f".{inbox_id}.tmp"
+        dest = inbox_dir / f"{inbox_id}.json"
+        tmp.write_text(json.dumps({"text": text}) + "\n", encoding="utf-8")
+        tmp.replace(dest)
 
         # Publish events (non-fatal after commit)
         for ev in events:
@@ -356,218 +369,24 @@ class EagleIngressService:
                     submission_id,
                 )
 
-        return result
-
-    async def _submit_new_task(
-        self,
-        metadata: CaptureMetadata,
-        mapping: PageMapping,
-        submission_id: str,
-        payload_sha: str,
-        meta_json: str,
-        screenshot_sha: str,
-        screenshot_data: bytes,
-        artifact_dir: str,
-        now: str,
-    ) -> tuple[dict, list]:
-        task_id = make_task_id(
-            metadata.feedback_text or metadata.page_title
-        )
-        task_input_id = _make_task_input_id()
-        delivery_id = _make_delivery_id()
-        events = []
-
-        async with self._store.transaction():
-            await self._store.execute(
-                "INSERT INTO tasks "
-                "(id, project, status, summary, "
-                "created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?)",
-                (task_id, mapping.project,
-                 TaskStatus.QUEUED.value,
-                 metadata.feedback_text or metadata.page_title,
-                 now, now),
-            )
-            await self._store.execute(
-                "INSERT INTO task_inputs "
-                "(id, task_id, kind, source, text, data, "
-                "status, delivery_id, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (task_input_id, task_id, "initial", "eagle",
-                 metadata.feedback_text, meta_json,
-                 "pending", delivery_id, now, now),
-            )
-            await self._store.execute(
-                "INSERT INTO eagle_submissions "
-                "(id, payload_sha256, project, task_id, "
-                "task_input_id, route, mapping_id, source_url, "
-                "page_title, artifact_dir, screenshot_sha256, "
-                "screenshot_bytes, status, "
-                "created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
-                "?, ?, ?, ?)",
-                (submission_id, payload_sha, mapping.project,
-                 task_id, task_input_id, "new_task", mapping.id,
-                 metadata.url, metadata.page_title, artifact_dir,
-                 screenshot_sha, len(screenshot_data),
-                 "accepted", now, now),
-            )
-            ev1 = await self._bus.record(
-                EventType.EAGLE_CAPTURE_ACCEPTED,
-                task_id=task_id,
-                project=mapping.project,
-                data={
-                    "submission_id": submission_id,
-                    "route": "new_task",
-                },
-            )
-            ev2 = await self._bus.record(
-                EventType.TASK_CREATED,
-                task_id=task_id,
-                project=mapping.project,
-                data={
-                    "source": "eagle",
-                    "submission_id": submission_id,
-                },
-            )
-            ev3 = await self._bus.record(
-                EventType.TASK_QUEUED,
-                task_id=task_id,
-                project=mapping.project,
-                data={"source": "eagle"},
-            )
-            events = [ev1, ev2, ev3]
-
         return {
             "submission_id": submission_id,
-            "task_id": task_id,
-            "task_input_id": task_input_id,
-            "route": "new_task",
             "status": "accepted",
             "replayed": False,
-        }, events
-
-    async def _submit_feedback(
-        self,
-        metadata: CaptureMetadata,
-        mapping: PageMapping,
-        submission_id: str,
-        payload_sha: str,
-        meta_json: str,
-        screenshot_sha: str,
-        screenshot_data: bytes,
-        artifact_dir: str,
-        now: str,
-    ) -> tuple[dict, list]:
-        task_id = metadata.task_id
-        task_row = await self._store.fetch_one(
-            "SELECT * FROM tasks WHERE id = ?", (task_id,)
-        )
-        if task_row is None:
-            raise TaskNotFeedbackable(
-                f"Task {task_id} not found"
-            )
-        if task_row["project"] != mapping.project:
-            raise TaskProjectMismatch(
-                f"Task {task_id} belongs to project "
-                f"{task_row['project']!r}, "
-                f"not {mapping.project!r}"
-            )
-        status = TaskStatus(task_row["status"])
-        if status not in _ELIGIBLE_STATUSES:
-            raise TaskNotFeedbackable(
-                f"Task {task_id} is {status.value}, "
-                f"not eligible for feedback"
-            )
-
-        task_input_id = _make_task_input_id()
-        delivery_id = _make_delivery_id()
-        events = []
-
-        async with self._store.transaction():
-            await self._store.execute(
-                "INSERT INTO task_inputs "
-                "(id, task_id, kind, source, text, data, "
-                "status, delivery_id, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (task_input_id, task_id, "feedback", "eagle",
-                 metadata.feedback_text, meta_json,
-                 "pending", delivery_id, now, now),
-            )
-            await self._store.execute(
-                "INSERT INTO eagle_submissions "
-                "(id, payload_sha256, project, task_id, "
-                "task_input_id, route, mapping_id, source_url, "
-                "page_title, artifact_dir, screenshot_sha256, "
-                "screenshot_bytes, status, "
-                "created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
-                "?, ?, ?, ?)",
-                (submission_id, payload_sha, mapping.project,
-                 task_id, task_input_id, "task_feedback",
-                 mapping.id, metadata.url, metadata.page_title,
-                 artifact_dir, screenshot_sha,
-                 len(screenshot_data), "accepted", now, now),
-            )
-            ev1 = await self._bus.record(
-                EventType.EAGLE_CAPTURE_ACCEPTED,
-                task_id=task_id,
-                project=mapping.project,
-                data={
-                    "submission_id": submission_id,
-                    "route": "task_feedback",
-                },
-            )
-            ev2 = await self._bus.record(
-                EventType.TASK_FEEDBACK_RECEIVED,
-                task_id=task_id,
-                project=mapping.project,
-                data={
-                    "submission_id": submission_id,
-                    "task_input_id": task_input_id,
-                },
-            )
-            events = [ev1, ev2]
-
-        return {
-            "submission_id": submission_id,
-            "task_id": task_id,
-            "task_input_id": task_input_id,
-            "route": "task_feedback",
-            "status": "accepted",
-            "replayed": False,
-        }, events
+        }
 
     async def get_submission_status(
         self, submission_id: str
     ) -> dict | None:
         row = await self._store.fetch_one(
-            "SELECT * FROM eagle_submissions WHERE id = ?",
+            "SELECT * FROM eagle_captures WHERE id = ?",
             (submission_id,),
         )
         if row is None:
             return None
-
-        task_row = await self._store.fetch_one(
-            "SELECT status FROM tasks WHERE id = ?",
-            (row["task_id"],),
-        )
-        input_row = await self._store.fetch_one(
-            "SELECT status FROM task_inputs WHERE id = ?",
-            (row["task_input_id"],),
-        )
         return {
             "submission_id": row["id"],
             "status": row["status"],
-            "task_id": row["task_id"],
-            "task_status": (
-                task_row["status"] if task_row else None
-            ),
-            "task_input_id": row["task_input_id"],
-            "input_status": (
-                input_row["status"] if input_row else None
-            ),
-            "route": row["route"],
             "created_at": row["created_at"],
         }
 
@@ -584,12 +403,9 @@ def _row_to_mapping(row) -> PageMapping:
     )
 
 
-def _submission_response(row, *, replayed: bool) -> dict:
+def _capture_response(row, *, replayed: bool) -> dict:
     return {
         "submission_id": row["id"],
-        "task_id": row["task_id"],
-        "task_input_id": row["task_input_id"],
-        "route": row["route"],
         "status": row["status"],
         "replayed": replayed,
     }

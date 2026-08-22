@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import struct
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
@@ -10,7 +11,6 @@ from uuid import uuid4
 import pytest
 
 from master.config import ProjectConfig
-from master.core.enums import TaskStatus
 from master.db.schema import initialize
 from master.db.store import Store
 from master.eagle.errors import (
@@ -20,8 +20,6 @@ from master.eagle.errors import (
     MappingNotFound,
     MappingProjectMissing,
     PageUnregistered,
-    TaskNotFeedbackable,
-    TaskProjectMismatch,
 )
 from master.eagle.models import (
     CaptureMetadata,
@@ -83,7 +81,6 @@ def _make_metadata(
     request_id: str | None = None,
     mapping_id: str = "map-test0001",
     url: str = "https://example.com/app",
-    task_id: str | None = None,
     feedback_text: str = "Button is broken",
 ) -> CaptureMetadata:
     return CaptureMetadata(
@@ -95,7 +92,7 @@ def _make_metadata(
         captured_at="2025-01-01T00:00:00Z",
         feedback_source="click",
         feedback_text=feedback_text,
-        task_id=task_id,
+        task_id=None,
         viewport=Viewport(
             css_width=1920, css_height=1080,
             device_pixel_ratio=1.0,
@@ -111,6 +108,17 @@ def _make_metadata(
         ),
         annotations=(),
     )
+
+
+def _read_inbox_files(data_dir: Path) -> list[dict]:
+    inbox_dir = data_dir / "state" / "inbox"
+    if not inbox_dir.exists():
+        return []
+    files = sorted(
+        p for p in inbox_dir.iterdir()
+        if p.name.endswith(".json") and not p.name.startswith(".")
+    )
+    return [json.loads(p.read_text(encoding="utf-8")) for p in files]
 
 
 @pytest.fixture
@@ -133,10 +141,15 @@ def storage() -> ArtifactStorage:
 
 
 @pytest.fixture
+def data_dir(tmp_path: Path) -> Path:
+    return tmp_path / "data"
+
+
+@pytest.fixture
 def service(
-    store: Store, bus: EventBus, storage: ArtifactStorage
+    store: Store, bus: EventBus, storage: ArtifactStorage, data_dir: Path,
 ) -> EagleIngressService:
-    return EagleIngressService(store, bus, storage, _PROJECTS)
+    return EagleIngressService(store, bus, storage, _PROJECTS, data_dir)
 
 
 async def _insert_mapping(
@@ -421,11 +434,11 @@ class TestTaskQueries:
         assert all(t["id"] != "task-integ" for t in result)
 
 
-# --- New task submission ---
+# --- Capture submission ---
 
-class TestNewTaskSubmission:
+class TestCaptureSubmission:
     @pytest.mark.asyncio
-    async def test_new_task_created(
+    async def test_capture_accepted(
         self, service: EagleIngressService, store: Store
     ) -> None:
         await _insert_mapping(store)
@@ -433,34 +446,20 @@ class TestNewTaskSubmission:
 
         result = await service.submit_capture(meta, _TEST_PNG)
 
-        assert result["route"] == "new_task"
         assert result["status"] == "accepted"
         assert result["replayed"] is False
-        assert result["task_id"]
-        assert result["task_input_id"]
+        assert result["submission_id"] == meta.request_id
+        assert "task_id" not in result
+        assert "task_input_id" not in result
 
-        task = await store.fetch_one(
-            "SELECT * FROM tasks WHERE id = ?",
-            (result["task_id"],),
-        )
-        assert task is not None
-        assert task["project"] == "myproj"
-        assert task["status"] == "queued"
-
-        ti = await store.fetch_one(
-            "SELECT * FROM task_inputs WHERE id = ?",
-            (result["task_input_id"],),
-        )
-        assert ti is not None
-        assert ti["kind"] == "initial"
-        assert ti["source"] == "eagle"
-
-        sub = await store.fetch_one(
-            "SELECT * FROM eagle_submissions WHERE id = ?",
+        row = await store.fetch_one(
+            "SELECT * FROM eagle_captures WHERE id = ?",
             (result["submission_id"],),
         )
-        assert sub is not None
-        assert sub["route"] == "new_task"
+        assert row is not None
+        assert row["project"] == "myproj"
+        assert row["mapping_id"] == "map-test0001"
+        assert row["status"] == "accepted"
 
     @pytest.mark.asyncio
     async def test_events_recorded(
@@ -471,124 +470,41 @@ class TestNewTaskSubmission:
         result = await service.submit_capture(meta, _TEST_PNG)
 
         events = await store.fetch_all(
-            "SELECT * FROM events WHERE task_id = ? ORDER BY id",
-            (result["task_id"],),
+            "SELECT * FROM events WHERE type = ? ORDER BY id",
+            ("eagle_capture_accepted",),
         )
-        types = [e["type"] for e in events]
-        assert "eagle_capture_accepted" in types
-        assert "task_created" in types
+        assert any(
+            json.loads(e["data"] or "{}").get("submission_id")
+            == result["submission_id"]
+            for e in events
+        )
 
-
-# --- Feedback submission ---
-
-class TestFeedbackSubmission:
     @pytest.mark.asyncio
-    async def test_feedback_accepted(
-        self, service: EagleIngressService, store: Store
+    async def test_inbox_file_written(
+        self, service: EagleIngressService, store: Store,
+        data_dir: Path,
     ) -> None:
         await _insert_mapping(store)
-        await _insert_task(store, "task-fb-001", status="running")
-        meta = _make_metadata(task_id="task-fb-001")
-
+        meta = _make_metadata(feedback_text="Button is broken")
         result = await service.submit_capture(meta, _TEST_PNG)
 
-        assert result["route"] == "task_feedback"
-        assert result["status"] == "accepted"
-
-        ti = await store.fetch_one(
-            "SELECT * FROM task_inputs WHERE id = ?",
-            (result["task_input_id"],),
-        )
-        assert ti["kind"] == "feedback"
+        items = _read_inbox_files(data_dir)
+        assert len(items) == 1
+        text = items[0]["text"]
+        assert text.startswith("myproj: Button is broken")
+        assert f"[eagle-capture: {result['submission_id']}]" in text
 
     @pytest.mark.asyncio
-    async def test_cross_project_rejected(
-        self, service: EagleIngressService, store: Store
+    async def test_inbox_dir_created_if_missing(
+        self, service: EagleIngressService, store: Store,
+        data_dir: Path,
     ) -> None:
+        assert not (data_dir / "state" / "inbox").exists()
         await _insert_mapping(store)
-        await _insert_task(
-            store, "task-other", project="other",
-            status="running",
-        )
-        meta = _make_metadata(task_id="task-other")
+        meta = _make_metadata()
+        await service.submit_capture(meta, _TEST_PNG)
 
-        with pytest.raises(TaskProjectMismatch):
-            await service.submit_capture(meta, _TEST_PNG)
-
-    @pytest.mark.asyncio
-    async def test_terminal_task_rejected(
-        self, service: EagleIngressService, store: Store
-    ) -> None:
-        await _insert_mapping(store)
-        await _insert_task(store, "task-done", status="done")
-        meta = _make_metadata(task_id="task-done")
-
-        with pytest.raises(TaskNotFeedbackable, match="not eligible"):
-            await service.submit_capture(meta, _TEST_PNG)
-
-    @pytest.mark.asyncio
-    async def test_failed_task_rejected(
-        self, service: EagleIngressService, store: Store
-    ) -> None:
-        await _insert_mapping(store)
-        await _insert_task(store, "task-fail", status="failed")
-        meta = _make_metadata(task_id="task-fail")
-
-        with pytest.raises(TaskNotFeedbackable, match="not eligible"):
-            await service.submit_capture(meta, _TEST_PNG)
-
-    @pytest.mark.asyncio
-    async def test_cancelled_task_rejected(
-        self, service: EagleIngressService, store: Store
-    ) -> None:
-        await _insert_mapping(store)
-        await _insert_task(
-            store, "task-cancel", status="cancelled"
-        )
-        meta = _make_metadata(task_id="task-cancel")
-
-        with pytest.raises(TaskNotFeedbackable, match="not eligible"):
-            await service.submit_capture(meta, _TEST_PNG)
-
-    @pytest.mark.asyncio
-    async def test_integrating_task_rejected(
-        self, service: EagleIngressService, store: Store
-    ) -> None:
-        await _insert_mapping(store)
-        await _insert_task(
-            store, "task-integ", status="integrating"
-        )
-        meta = _make_metadata(task_id="task-integ")
-
-        with pytest.raises(TaskNotFeedbackable, match="not eligible"):
-            await service.submit_capture(meta, _TEST_PNG)
-
-    @pytest.mark.asyncio
-    async def test_nonexistent_task_rejected(
-        self, service: EagleIngressService, store: Store
-    ) -> None:
-        await _insert_mapping(store)
-        meta = _make_metadata(task_id="task-does-not-exist")
-
-        with pytest.raises(TaskNotFeedbackable, match="not found"):
-            await service.submit_capture(meta, _TEST_PNG)
-
-    @pytest.mark.asyncio
-    async def test_feedback_events(
-        self, service: EagleIngressService, store: Store
-    ) -> None:
-        await _insert_mapping(store)
-        await _insert_task(store, "task-ev", status="running")
-        meta = _make_metadata(task_id="task-ev")
-        result = await service.submit_capture(meta, _TEST_PNG)
-
-        events = await store.fetch_all(
-            "SELECT * FROM events WHERE task_id = ? ORDER BY id",
-            (result["task_id"],),
-        )
-        types = [e["type"] for e in events]
-        assert "eagle_capture_accepted" in types
-        assert "task_feedback_received" in types
+        assert (data_dir / "state" / "inbox").is_dir()
 
 
 # --- Idempotency ---
@@ -596,7 +512,8 @@ class TestFeedbackSubmission:
 class TestIdempotency:
     @pytest.mark.asyncio
     async def test_identical_replay(
-        self, service: EagleIngressService, store: Store
+        self, service: EagleIngressService, store: Store,
+        data_dir: Path,
     ) -> None:
         await _insert_mapping(store)
         request_id = _canonical_uuid()
@@ -608,7 +525,9 @@ class TestIdempotency:
         r2 = await service.submit_capture(meta, _TEST_PNG)
         assert r2["replayed"] is True
         assert r2["submission_id"] == r1["submission_id"]
-        assert r2["task_id"] == r1["task_id"]
+
+        # Replay must not write a second inbox entry.
+        assert len(_read_inbox_files(data_dir)) == 1
 
     @pytest.mark.asyncio
     async def test_different_hash_conflict(
@@ -644,10 +563,9 @@ class TestSubmissionStatus:
         )
         assert status is not None
         assert status["submission_id"] == result["submission_id"]
-        assert status["task_id"] == result["task_id"]
         assert status["status"] == "accepted"
-        assert status["task_status"] == "queued"
-        assert status["input_status"] == "pending"
+        assert "task_id" not in status
+        assert "task_input_id" not in status
 
     @pytest.mark.asyncio
     async def test_get_nonexistent(
@@ -689,12 +607,12 @@ class TestMappingRevalidation:
 class TestFinalizeOrdering:
     @pytest.mark.asyncio
     async def test_staging_not_called_on_validation_failure(
-        self, store: Store, bus: EventBus
+        self, store: Store, bus: EventBus, data_dir: Path,
     ) -> None:
         """Staging must not happen if pre-transaction checks fail."""
         mock_storage = _mock_storage()
         svc = EagleIngressService(
-            store, bus, mock_storage, _PROJECTS
+            store, bus, mock_storage, _PROJECTS, data_dir,
         )
         # No mapping in DB -> PageUnregistered before staging
         meta = _make_metadata()
@@ -705,23 +623,23 @@ class TestFinalizeOrdering:
 
     @pytest.mark.asyncio
     async def test_finalize_called_after_db_commit(
-        self, store: Store, bus: EventBus
+        self, store: Store, bus: EventBus, data_dir: Path,
     ) -> None:
         """Finalize happens after the DB transaction commits."""
         mock_storage = _mock_storage()
         svc = EagleIngressService(
-            store, bus, mock_storage, _PROJECTS
+            store, bus, mock_storage, _PROJECTS, data_dir,
         )
         await _insert_mapping(store)
         meta = _make_metadata()
         result = await svc.submit_capture(meta, _TEST_PNG)
 
-        # DB rows exist (committed before finalize)
-        sub = await store.fetch_one(
-            "SELECT * FROM eagle_submissions WHERE id = ?",
+        # DB row exists (committed before finalize)
+        row = await store.fetch_one(
+            "SELECT * FROM eagle_captures WHERE id = ?",
             (result["submission_id"],),
         )
-        assert sub is not None
+        assert row is not None
 
         # Finalize was called
         mock_storage.finalize.assert_awaited_once()
@@ -732,7 +650,7 @@ class TestFinalizeOrdering:
 class TestPublishFailure:
     @pytest.mark.asyncio
     async def test_publish_failure_still_returns_result(
-        self, store: Store
+        self, store: Store, data_dir: Path,
     ) -> None:
         """If bus.publish() raises, submission still succeeds."""
         mock_storage = _mock_storage()
@@ -742,7 +660,7 @@ class TestPublishFailure:
             side_effect=RuntimeError("publish failed")
         )
         svc = EagleIngressService(
-            store, mock_bus, mock_storage, _PROJECTS
+            store, mock_bus, mock_storage, _PROJECTS, data_dir,
         )
         await _insert_mapping(store)
         meta = _make_metadata()
@@ -772,27 +690,3 @@ class TestCanonicalHash:
         assert compute_payload_sha256(j1, sha) != (
             compute_payload_sha256(j2, sha)
         )
-
-
-# --- Eligible status coverage ---
-
-class TestEligibleStatuses:
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        "status",
-        ["queued", "planning", "running", "reviewing", "waiting"],
-    )
-    async def test_feedback_to_eligible_status(
-        self, status: str,
-        service: EagleIngressService, store: Store,
-    ) -> None:
-        await _insert_mapping(store)
-        tid = f"task-{status}"
-        await _insert_task(store, tid, status=status)
-        meta = _make_metadata(
-            task_id=tid, request_id=_canonical_uuid()
-        )
-
-        result = await service.submit_capture(meta, _TEST_PNG)
-        assert result["route"] == "task_feedback"
-        assert result["status"] == "accepted"

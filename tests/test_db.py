@@ -235,13 +235,14 @@ _EAGLE_TABLES = {
     "page_mappings",
     "task_inputs",
     "eagle_submissions",
+    "eagle_captures",
     "task_actions",
     "task_input_action_links",
 }
 
 
 @pytest.mark.asyncio
-async def test_fresh_database_has_eagle_tables_at_v6(store: Store) -> None:
+async def test_fresh_database_has_eagle_tables_at_current_version(store: Store) -> None:
     async with store:
         await initialize(store)
         tables = await store.fetch_all(
@@ -255,7 +256,7 @@ async def test_fresh_database_has_eagle_tables_at_v6(store: Store) -> None:
         assert "planner_claimed_at" in column_names
         from master.db.schema import check_version
 
-        assert await check_version(store) == 6
+        assert await check_version(store) == SCHEMA_VERSION
 
 
 async def _create_v5_database(store: Store) -> None:
@@ -374,7 +375,7 @@ async def _create_v5_database(store: Store) -> None:
 
 
 @pytest.mark.asyncio
-async def test_v5_database_migrates_to_v6(store: Store) -> None:
+async def test_v5_database_migrates_to_current_version(store: Store) -> None:
     async with store:
         await _create_v5_database(store)
         await initialize(store)
@@ -392,14 +393,16 @@ async def test_v5_database_migrates_to_v6(store: Store) -> None:
 
         from master.db.schema import check_version
 
-        assert await check_version(store) == 6
+        assert await check_version(store) == SCHEMA_VERSION
 
 
 @pytest.mark.asyncio
 async def test_database_newer_than_executable_rejected(store: Store) -> None:
     async with store:
         await initialize(store)
-        await store.execute("UPDATE schema_version SET version = 7")
+        await store.execute(
+            "UPDATE schema_version SET version = ?", (SCHEMA_VERSION + 1,)
+        )
         with pytest.raises(RuntimeError, match="newer than executable version"):
             await initialize(store)
 
@@ -415,11 +418,11 @@ async def test_initialize_idempotent(store: Store) -> None:
 
 
 @pytest.mark.asyncio
-async def test_v5_to_v6_migration_idempotent(store: Store) -> None:
+async def test_v5_to_current_migration_idempotent(store: Store) -> None:
     async with store:
         await _create_v5_database(store)
         await initialize(store)
         await initialize(store)
         from master.db.schema import check_version
 
-        assert await check_version(store) == 6
+        assert await check_version(store) == SCHEMA_VERSION

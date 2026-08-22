@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from master.db.store import Store
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 _TABLES = """
 CREATE TABLE IF NOT EXISTS events (
@@ -165,6 +165,21 @@ CREATE TABLE IF NOT EXISTS eagle_submissions (
     updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS eagle_captures (
+    id TEXT PRIMARY KEY,
+    payload_sha256 TEXT NOT NULL,
+    project TEXT NOT NULL,
+    mapping_id TEXT NOT NULL,
+    source_url TEXT NOT NULL,
+    page_title TEXT NOT NULL,
+    artifact_dir TEXT NOT NULL,
+    screenshot_sha256 TEXT NOT NULL,
+    screenshot_bytes INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'accepted',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS task_actions (
     id TEXT PRIMARY KEY,
     task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
@@ -211,6 +226,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_page_mappings_active_origin_prefix
 CREATE INDEX IF NOT EXISTS idx_task_inputs_pending ON task_inputs(task_id, status, created_at);
 CREATE INDEX IF NOT EXISTS idx_eagle_submissions_task ON eagle_submissions(task_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_task_actions_pending ON task_actions(task_id, status, created_at);
+CREATE INDEX IF NOT EXISTS idx_eagle_captures_project ON eagle_captures(project, created_at);
 """
 
 
@@ -316,6 +332,16 @@ _MIGRATIONS: dict[int, list[_MigrationStep]] = {
         "PRIMARY KEY(task_input_id, task_action_id))",
         ("tasks", "planner_claim_id", "ALTER TABLE tasks ADD COLUMN planner_claim_id TEXT"),
         ("tasks", "planner_claimed_at", "ALTER TABLE tasks ADD COLUMN planner_claimed_at TEXT"),
+    ],
+    7: [
+        "CREATE TABLE IF NOT EXISTS eagle_captures ("
+        "id TEXT PRIMARY KEY, payload_sha256 TEXT NOT NULL, project TEXT NOT NULL, "
+        "mapping_id TEXT NOT NULL, source_url TEXT NOT NULL, page_title TEXT NOT NULL, "
+        "artifact_dir TEXT NOT NULL, screenshot_sha256 TEXT NOT NULL, "
+        "screenshot_bytes INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'accepted', "
+        "created_at TEXT NOT NULL, updated_at TEXT NOT NULL)",
+        "CREATE INDEX IF NOT EXISTS idx_eagle_captures_project "
+        "ON eagle_captures(project, created_at)",
     ],
 }
 

@@ -463,9 +463,6 @@ def _capture_metadata_dict(**overrides) -> dict:
 async def test_capture_multipart_creates_submission(client):
     client._eagle_service.submit_capture.return_value = {
         "submission_id": "req-test-001",
-        "task_id": "task-new",
-        "task_input_id": "ti-001",
-        "route": "new_task",
         "status": "accepted",
         "replayed": False,
     }
@@ -488,7 +485,9 @@ async def test_capture_multipart_creates_submission(client):
     assert resp.status == 202
     body = await resp.json()
     assert body["submission_id"] == "req-test-001"
-    assert body["route"] == "new_task"
+    assert body["status"] == "accepted"
+    assert "task_id" not in body
+    assert "task_input_id" not in body
 
 
 async def test_capture_missing_metadata_returns_400(client):
@@ -527,11 +526,6 @@ async def test_submission_status_found(client):
     client._eagle_service.get_submission_status.return_value = {
         "submission_id": "sub-1",
         "status": "accepted",
-        "task_id": "task-1",
-        "task_status": "running",
-        "task_input_id": "ti-1",
-        "input_status": "pending",
-        "route": "new_task",
         "created_at": "2025-01-01T00:00:00Z",
     }
     resp = await client.get(

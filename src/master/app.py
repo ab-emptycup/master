@@ -144,6 +144,7 @@ class MasterApp:
                 bus=self._bus,
                 storage=storage,
                 projects=self._config.projects,
+                data_dir=self._config.data_dir,
             )
             adapter = EagleHTTPAdapter(
                 service=service,

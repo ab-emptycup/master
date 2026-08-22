@@ -28,7 +28,9 @@ async def reconcile_artifacts(store: Store, storage: ArtifactStorage) -> None:
             continue
         submission_id = entry.name
         row = await store.fetch_one(
-            "SELECT id FROM eagle_submissions WHERE id = ?", (submission_id,)
+            "SELECT id FROM eagle_captures WHERE id = ? "
+            "UNION SELECT id FROM eagle_submissions WHERE id = ?",
+            (submission_id, submission_id),
         )
         if row is None:
             logger.info("removing orphan submission dir: %s", submission_id)
