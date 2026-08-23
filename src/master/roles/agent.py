@@ -421,11 +421,17 @@ class Agent:
         questions = _brief_to_questions(summary)
 
         # Final tab: the "what next?" action question
+        # Default to "Explore further" (second to last), not "Done"
+        explore_idx = next(
+            (i for i, (_, phase) in enumerate(options) if phase == "explore"),
+            0,
+        )
         questions.append(
             Question(
                 text=f"What next?",
                 options=tuple(label for label, _ in options),
-                recommended=len(options) - 1,  # "Done" is last
+                recommended=explore_idx,
+                label="Next",
             ),
         )
         try:

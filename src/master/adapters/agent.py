@@ -75,6 +75,7 @@ class AgentAdapter(ModelAdapter):
             allowed_tools=FULL_TOOLS,
             can_use_tool=self._handle_tool_permission,
             hooks={"PreToolUse": [{"hook_callback": _pre_tool_hook}]},
+            debug_stderr=None,
         )
         self._client = ClaudeSDKClient(options=options)
         await self._client.__aenter__()
