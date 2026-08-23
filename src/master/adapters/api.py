@@ -50,7 +50,11 @@ class APIAdapter(ModelAdapter):
 
     async def explore(self, task_summary, *, cwd):
         response = await self._call(
-            f"Research this: {task_summary}\nReturn your findings.",
+            f"Research this: {task_summary}\n\n"
+            f"Present findings as a brief with as few markdown ## sections as possible.\n"
+            f"No section may exceed 30 lines. Use bullets, not prose.\n"
+            f"Include relevant file paths and branch names.\n"
+            f"End with 'Open questions' if anything is unclear.",
             system="You are a code researcher. Be concise.",
         )
         return ExploreResult(summary=response, raw=response)

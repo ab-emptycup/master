@@ -184,10 +184,23 @@ class MasterRouter:
                     except Exception:
                         pass
 
+            # Filter tasks: only show actionable tasks as feedback targets
+            active_tasks = [
+                dict(t) for t in tasks
+                if t["status"] not in ("failed", "cancelled", "done")
+            ]
+            closed_tasks = [
+                {"id": t["id"], "project": t["project"], "status": t["status"],
+                 "summary": t["summary"]}
+                for t in tasks
+                if t["status"] in ("failed", "cancelled", "done")
+            ]
+
             context = (
                 f"Projects: {project_names}\n"
                 f"{branch_info}"
-                f"Active tasks: {json.dumps([dict(t) for t in tasks])}\n"
+                f"Active tasks (feedback targets): {json.dumps(active_tasks)}\n"
+                f"Closed tasks (NOT feedback targets): {json.dumps(closed_tasks)}\n"
                 f"Recent events: {json.dumps([dict(e) for e in events])}\n"
                 f"Input: {text}\n\n"
                 "Classify this input. Return JSON:\n"
@@ -196,9 +209,9 @@ class MasterRouter:
                 '- Task: {"action": "task", "project": "<name>",'
                 ' "kind": "<feature|bug|research|chore>",'
                 ' "target_ref": "<branch or null>",'
-                ' "summary": "<concise title>"}\n'
+                ' "summary": "<short title, max 40 chars>"}\n'
                 '- Feedback: {"action": "feedback",'
-                ' "task_id": "<id of active task>",'
+                ' "task_id": "<id of ACTIVE task>",'
                 ' "message": "<correction or additional context>"}\n'
                 '- Direct answer: {"action": "answer",'
                 ' "answer": "<your response>"}\n'
@@ -206,7 +219,7 @@ class MasterRouter:
                 ' "question": "<what you need to know>"}\n'
                 '- Brainstorm: {"action": "brainstorm", "project": "<name>",'
                 ' "topic": "<short topic slug>",'
-                ' "summary": "<concise description>"}\n\n'
+                ' "summary": "<short title, max 40 chars>"}\n\n'
                 "Kind definitions:\n"
                 "- feature: build something new\n"
                 "- bug: fix broken behavior\n"
@@ -214,16 +227,25 @@ class MasterRouter:
                 "- chore: maintenance, cleanup, refactoring\n\n"
                 "target_ref: set to a branch name when the user wants work done on a"
                 " specific branch (e.g. v3, rnd). Null for the default branch.\n\n"
-                "If the input corrects, amends, or adds context to an active"
-                " task, return a feedback item targeting that task's id.\n"
-                "If the input contains multiple independent tasks, return one"
-                " item per task. Each task gets its own summary.\n"
-                "If a task's target project is unclear, return a clarify item"
-                " for it. Other clear tasks can still be returned as task items.\n"
-                "For status questions or conversation, return a single answer item.\n"
-                "Task summaries must be complete and meaningful — never truncate mid-phrase.\n"
-                "If the input asks to brainstorm, design, think through, or explore\n"
-                " how something should work, return a brainstorm item.\n"
+                "TITLE RULES:\n"
+                "- Task summaries MUST be <= 40 characters.\n"
+                "- Preserve the user's original intent and scope exactly.\n"
+                "- Do NOT expand, generalize, or reinterpret what the user asked.\n"
+                '- "explore podium branches" stays exploration, not "document its purpose".\n'
+                "- Shorten by cutting filler words, not by changing meaning.\n\n"
+                "FEEDBACK RULES:\n"
+                "- Only classify as feedback when targeting an ACTIVE task (not failed/cancelled/done).\n"
+                "- A new instruction about the same topic as a closed task is a NEW task.\n"
+                "- Feedback must directly correct or amend the target task's work.\n"
+                "- If the input is about how master itself operates (title format, routing\n"
+                "  behavior, system config), it is a task for the master project, not feedback.\n\n"
+                "GENERAL RULES:\n"
+                "- If the input contains multiple independent tasks, return one"
+                " item per task.\n"
+                "- If a task's target project is unclear, return a clarify item.\n"
+                "- For status questions or conversation, return a single answer item.\n"
+                "- If the input asks to brainstorm, design, or explore how something\n"
+                " should work, return a brainstorm item.\n"
             )
             response = await self._llm_call(context)
             try:
@@ -237,8 +259,27 @@ class MasterRouter:
 
             # Support both {"items": [...]} and legacy single-object format
             if "items" in data and isinstance(data["items"], list):
-                return [self._parse_item(item, text) for item in data["items"]]
-            return [self._parse_item(data, text)]
+                items = [self._parse_item(item, text) for item in data["items"]]
+            else:
+                items = [self._parse_item(data, text)]
+
+            # Guard: reject feedback targeting closed tasks — treat as new task
+            validated = []
+            for item in items:
+                if item.action == RouteAction.FEEDBACK and item.task_id:
+                    row = await self._store.fetch_one(
+                        "SELECT status FROM tasks WHERE id = ?", (item.task_id,),
+                    )
+                    if not row or row["status"] in ("failed", "cancelled", "done"):
+                        validated.append(RouteResult(
+                            project=self._projects[0].name if len(self._projects) == 1 else "",
+                            action=RouteAction.TASK if len(self._projects) == 1 else RouteAction.CLARIFY,
+                            summary=text,
+                            question=f"Which project does this belong to: {text}" if len(self._projects) > 1 else "",
+                        ))
+                        continue
+                validated.append(item)
+            return validated
         except Exception:
             raise
 

@@ -24,6 +24,7 @@ class EventType(StrEnum):
     # Planning
     RESEARCH_STARTED = "research_started"
     RESEARCH_COMPLETE = "research_complete"
+    RESEARCH_BRIEF = "research_brief"
     QUESTIONS_QUEUED = "questions_queued"
     QUESTIONS_ANSWERED = "questions_answered"
     PLAN_CREATED = "plan_created"

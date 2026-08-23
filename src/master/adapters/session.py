@@ -65,8 +65,13 @@ class SessionAdapter(ModelAdapter):
         await self._ensure_session(cwd)
         response = await self._send(
             f"Task: {task_summary}\n\n"
-            f"Research this task. Explore the codebase and summarize "
-            f"what you find — relevant files, current state, concerns."
+            f"Research this task. Present your findings as a brief.\n\n"
+            f"FORMAT RULES:\n"
+            f"- Use as few markdown ## sections as possible.\n"
+            f"- No section may exceed 30 lines.\n"
+            f"- Use bullets, not prose.\n"
+            f"- Include relevant file paths and branch names.\n"
+            f"- End with an 'Open questions' section if anything is unclear.\n"
         )
         return ExploreResult(summary=response, raw=response)
 

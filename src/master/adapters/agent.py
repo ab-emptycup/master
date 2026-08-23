@@ -150,8 +150,13 @@ class AgentAdapter(ModelAdapter):
         await self._ensure_client(cwd, permission_mode="plan")
         response = await self._query(
             f"Explore and understand this task:\n{task_summary}\n\n"
-            f"Read the relevant code. Summarize what you find — "
-            f"the current state, relevant files, and any concerns."
+            f"Read the relevant code. Present your findings as a brief.\n\n"
+            f"FORMAT RULES:\n"
+            f"- Use as few markdown ## sections as possible.\n"
+            f"- No section may exceed 30 lines.\n"
+            f"- Use bullets, not prose.\n"
+            f"- Include relevant file paths and branch names.\n"
+            f"- End with an 'Open questions' section if anything is unclear.\n"
         )
         return ExploreResult(summary=response, raw=response)
 

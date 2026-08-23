@@ -168,8 +168,12 @@ class InputsPanel(Widget):
         return answers
 
     def _tab_label(self, q: Question) -> str:
-        first = q.text.split(None, 1)[0] if q.text.split() else ""
-        return first.rstrip(":?")
+        label = q.text.rstrip(":?").strip()
+        if len(label) <= 16:
+            return label
+        # Truncate at word boundary
+        truncated = label[:16].rsplit(" ", 1)[0]
+        return truncated + "…" if truncated != label else label
 
     def _question_heading(self, q: Question) -> str:
         if ":" in q.text:
@@ -212,21 +216,29 @@ class InputsPanel(Widget):
         selected_multi = self._multi_selections.get(qi, set())
         heading = self._question_heading(q)
         lines = [f"[bold]{heading}[/bold]"] if heading else []
-        for j, opt in enumerate(q.options):
-            is_recommended = j == q.recommended
-            if q.multi_select:
-                marker = "☑" if j in selected_multi else "☐"
-            else:
-                marker = "●" if j == cursor else "○"
-            pointer = "▸ " if j == cursor else "  "
-            rec_mark = " [bold](rec)[/bold]" if is_recommended else ""
-            line = f"  {pointer}{marker} {opt}{rec_mark}"
-            if opt.lower() == "other" and j == cursor:
-                typed = self._other_text.get(qi, "")
-                line += f" [italic]{typed}▏[/italic]"
-            lines.append(line)
-            if q.descriptions and j < len(q.descriptions) and q.descriptions[j]:
-                lines.append(f"      [dim]{q.descriptions[j]}[/dim]")
+
+        if not q.options and q.descriptions:
+            # Display-only section (explore brief): render body as content
+            for desc in q.descriptions:
+                for dl in desc.split("\n"):
+                    lines.append(f"  [dim]{dl}[/dim]")
+        else:
+            for j, opt in enumerate(q.options):
+                is_recommended = j == q.recommended
+                if q.multi_select:
+                    marker = "☑" if j in selected_multi else "☐"
+                else:
+                    marker = "●" if j == cursor else "○"
+                pointer = "▸ " if j == cursor else "  "
+                rec_mark = " [bold](rec)[/bold]" if is_recommended else ""
+                line = f"  {pointer}{marker} {opt}{rec_mark}"
+                if opt.lower() == "other" and j == cursor:
+                    typed = self._other_text.get(qi, "")
+                    line += f" [italic]{typed}▏[/italic]"
+                lines.append(line)
+                if q.descriptions and j < len(q.descriptions) and q.descriptions[j]:
+                    lines.append(f"      [dim]{q.descriptions[j]}[/dim]")
+
         notes_text = self._notes.get(qi, "")
         if self._editing_notes:
             lines.append(f"  ▸ notes: {notes_text}▏")

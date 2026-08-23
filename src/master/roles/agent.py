@@ -24,6 +24,49 @@ logger = __import__("logging").getLogger(__name__)
 PHASE_ORDER = ("explore", "design", "plan", "implement", "review")
 
 
+import re
+
+
+def _brief_to_questions(brief: str) -> list[Question]:
+    """Parse markdown brief into Question tabs (one per ## section).
+
+    Each section becomes a display-only question with the section body
+    as descriptions and no selectable options — just a notes field.
+    """
+    sections: list[tuple[str, str]] = []
+    current_title = ""
+    current_lines: list[str] = []
+
+    for line in brief.split("\n"):
+        heading = re.match(r"^#{1,3}\s+(.+)$", line)
+        if heading:
+            if current_title or current_lines:
+                sections.append((current_title, "\n".join(current_lines).strip()))
+            current_title = heading.group(1).strip()
+            current_lines = []
+        else:
+            current_lines.append(line)
+
+    if current_title or current_lines:
+        sections.append((current_title, "\n".join(current_lines).strip()))
+
+    # Collapse into as few sections as possible, respecting 30-line cap
+    questions = []
+    for title, body in sections:
+        if not title and not body:
+            continue
+        lines = body.split("\n") if body else []
+        if len(lines) > 30:
+            lines = lines[:30]
+            lines.append("… (truncated)")
+        questions.append(Question(
+            text=title or "Overview",
+            options=(),
+            descriptions=(("\n".join(lines)),) if lines else (),
+        ))
+    return questions
+
+
 def _next_phase_options(completed_phase: str) -> list[tuple[str, str]]:
     """Return (label, phase) options available after completing a phase."""
     idx = PHASE_ORDER.index(completed_phase) if completed_phase in PHASE_ORDER else -1
@@ -93,6 +136,10 @@ class Agent:
             if phase == "explore":
                 await self._bus.emit(EventType.RESEARCH_STARTED, task_id=task.id)
                 result = await adapter.explore(task.summary, cwd=wt_path)
+                await self._bus.emit(
+                    EventType.RESEARCH_BRIEF, task_id=task.id,
+                    data={"brief": result.summary},
+                )
                 await self._bus.emit(EventType.RESEARCH_COMPLETE, task_id=task.id)
             elif phase == "design":
                 result = await adapter.design(task.summary, cwd=wt_path)
@@ -369,22 +416,31 @@ class Agent:
     ) -> str | None:
         """Ask the user what to do next after scope is exhausted."""
         options = _next_phase_options(last_phase)
-        questions = [
+
+        # Parse markdown sections from the brief into question tabs
+        questions = _brief_to_questions(summary)
+
+        # Final tab: the "what next?" action question
+        questions.append(
             Question(
-                text=f"Task completed the '{last_phase}' phase. What next?",
+                text=f"What next?",
                 options=tuple(label for label, _ in options),
                 recommended=len(options) - 1,  # "Done" is last
             ),
-        ]
+        )
         try:
             await self._set_status(task.id, TaskStatus.WAITING)
             card_id = await self._inbox.create_card(task.id, questions)
             answers = await self._inbox.wait_for_answer(card_id)
             await self._set_status(task.id, TaskStatus.RUNNING)
-            if answers and answers[0].selected_option is not None:
-                selected = answers[0].selected_option
-                if selected < len(options):
-                    return options[selected][1]
+            # The action question is the last tab
+            action_idx = len(questions) - 1
+            if answers and len(answers) > action_idx:
+                action_answer = answers[action_idx]
+                if action_answer.selected_option is not None:
+                    selected = action_answer.selected_option
+                    if selected < len(options):
+                        return options[selected][1]
             return "done"
         except Exception:
             return "done"

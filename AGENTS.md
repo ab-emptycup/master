@@ -1,41 +1,114 @@
-# Branch Context: feature/voice-turn-composer
+# Master Orchestrator
 
-**Task:** Master orchestrator reliability, intelligence, and UX improvements
+Self-running Python orchestrator for OpenCode agents. Routes user input to project-scoped
+managers, which plan tasks, spawn isolated workers in git worktrees, and integrate results.
 
-**Status:** Plan phases 1-6 implemented and committed. Routing works with ephemeral sessions and per-role model config. E2e tests pass against live master. Several new items identified but not yet implemented.
+## Quick reference
 
-**Decisions:**
-- `/clear` resets router + clears stream; `/clearq` replaces `/clear-tasks`
-- Ephemeral session per routing request (no accumulated context)
-- Text JSON parsing for router (OpenCode structured output hangs with some models)
-- Per-role model config via `[models]` in master.toml, passed per-prompt not per-process
-- Router snapshot pruned: drops dead workers, limits old tasks, filters error events
-- Last 20 stream lines included in routing prompt as `recent_stream`
-- Voice `explicit_send = true` disables silence-based auto-submit; commit phrases: `that's it`, `send it`, `send`, `over`
-- `gpt-5.6-luna` too weak for routing — using `gpt-5.6-sol` for router
-- Startup hangs when `review_terminal_retained_artifacts` calls the manager LLM — retained artifacts were cleared manually
+```bash
+. .venv/bin/activate
+pytest                    # 864 tests, all unit (no network/LLM)
+ruff check .              # lint
+master run                # start TUI
+master doctor             # validate config + deps
+master sessions           # list attachable OpenCode sessions
+master send "do X"        # queue input from another terminal
+```
 
-**Files changed:**
-- `src/master/harness/router.py` — ephemeral sessions, pruned snapshot, text parsing
-- `src/master/config.py` — ModelConfig, VoiceConfig.explicit_send
-- `src/master/harness/acp.py`, `session.py`, `manager.py` — model param wired through
-- `src/master/core/loop.py` — /clear, /clearq, recent_stream, voice explicit_send, routing error msgs
-- `src/master/ui/tui.py` — flicker fix, /clearq binding
-- `src/master/voice/capture.py` — END_PHRASE: added `send`, `over`
-- `tests/test_e2e_live.py` — 11 live e2e tests
-- `CLAUDE.md` — project documentation
+## Architecture
 
-**Open issues (not yet implemented):**
-1. Review bottleneck — manager review after worker completion blocks everything. Need separate reviewer agent/worker so manager stays free.
-2. Manager should never block — all LLM-heavy work (review, integration) should be delegated.
-3. Save streams under `data/streams/` instead of current location.
-4. `data/` folder should be fully `.gitignored`.
-5. Worktrees for managed projects should go under `projects/` directory.
-6. `vv` voice toggle sometimes types literally instead of toggling — timing/race condition in TextArea change handler.
+```
+User input → InputQueue → MasterLLMRouter (LLM, tool-disabled)
+  → routes to ProjectManager (1 per project, LLM-backed)
+    → Planner (tool-disabled, decomposes into worker briefs)
+    → Workers (full tool access, isolated git worktrees)
+    → Manager reviews + integrates worker branches
+```
 
-**Next:**
-1. Design and implement reviewer agent (separate from manager) for parallelized code review
-2. Restructure data directory layout (streams, worktrees under projects/)
-3. Fix `vv` toggle race condition in AdaptiveComposer
-4. Fix startup hang on retained artifact review (add timeout or defer to background)
-5. Consider adding `reviewer` to `[models]` config
+**Roles** (all run as OpenCode `serve` sessions):
+- **Master router**: classifies input as task/feedback/answer/conversation/meta/status/control
+- **Manager**: persistent per-project session, supervises workers, reviews, integrates
+- **Planner**: ephemeral, decomposes a task into worker briefs (JSON only, no tools)
+- **Worker**: task-scoped, works in a git worktree, can escalate to manager
+
+**Key files**:
+- `src/master/core/loop.py` — `MasterApplication`, main event loop (~1,770 lines)
+- `src/master/harness/manager.py` — `ProjectManager`, `ManagerPool` (~1,300 lines)
+- `src/master/harness/session.py` — `SessionRegistry`, process lifecycle
+- `src/master/harness/router.py` — `MasterLLMRouter`, input classification
+- `src/master/harness/worktree.py` — `WorktreeManager`, git worktree isolation
+- `src/master/harness/acp.py` — `OpenCodeClient`, HTTP API for OpenCode
+- `src/master/ui/tui.py` — Textual TUI (~720 lines)
+- `src/master/ui/stream.py` — notification filtering/formatting
+- `src/master/core/queue.py` — `NotificationBus`, append-only history
+- `src/master/core/restart.py` — `SourceWatcher`, auto-restart on source change
+- `src/master/tracking/tasks.py` — `Task`, state machine, feedback
+- `src/master/tracking/backlog.py` — Markdown backlog persistence
+- `src/master/config.py` — TOML config loading
+- `src/master/tasks/supervisor.py` — `TaskSupervisor`, centralized planner claiming
+- `src/master/eagle/` — Eagle browser-extension ingress (HTTP adapter, service, storage)
+
+## Config
+
+`master.toml` at project root. Key options:
+- `max_total_workers` (12), `use_worktrees` (true), `auto_restart` (true)
+- `backlog_poll_interval` (2.0s), `idle_timeout` (900s), `batch_window` (0.25s)
+- `routing_timeout` (15.0s), `routing_confidence` (0.5)
+- Per-project: `name`, `path`, `aliases`, `max_workers` (4)
+- Voice: `enabled`, `silence_seconds` (3), `vad_threshold` (0.6)
+
+## Data layout
+
+- `data/backlogs/<project>.md` — human-editable Markdown backlogs (gitignored)
+- `data/preferences/<project>/<role>.md` — learned corrections per role (gitignored)
+- `data/meta/` — meta-learning interventions (gitignored)
+- `data/state/runtime.json` — serialized runtime state (gitignored)
+- `data/state/notifications.jsonl` — append-only stream history (gitignored)
+- `data/state/inbox/` — atomic messages from `master send`
+- `data/plans/` — design specs and plans (checked in)
+
+## Testing
+
+All 864 tests are fast unit tests using mocked OpenCode sessions. No network or LLM calls.
+One real e2e test exists (`test_real_opencode_e2e.py`) gated behind `RUN_OPENCODE_E2E=1`.
+
+Tests mock the OpenCode boundary (`SessionRegistry`, `OpenCodeClient`) and verify:
+- Input routing, task lifecycle, scheduling decisions
+- Backlog persistence, state round-trips, notification formatting
+- TUI widgets, voice turns, terminal state restoration
+- Manager/worker/planner interactions via canned responses
+
+## Conventions
+
+- Frozen dataclasses with `__slots__` for all models
+- `StrEnum` for serialization-friendly state enums
+- Atomic file writes (write-to-temp, rename) for state and backlogs
+- Append-only JSONL for crash-safe history
+- `asyncio.shield()` for operations that must complete on cancellation
+- Semaphore-based concurrency (global + per-project)
+- System prompts composed from base prompt + learned preferences
+
+## Worktrees
+
+Create worktrees with the master CLI, not `git worktree add`:
+
+```bash
+master worktree create <name>              # creates at projects/master/<name>
+master worktree create <name> --from <branch>
+```
+
+After creation, symlink CLAUDE.md so the worktree reads the main copy:
+
+```bash
+cd projects/master/<name>
+rm CLAUDE.md && ln -s ../../AGENTS.md CLAUDE.md
+```
+
+## TUI bindings
+
+- `Ctrl+Q` / `Ctrl+C` — quit
+- `Cmd+C` — clear tasks (when no text selected)
+- `Escape` — cancel voice draft
+- `j/k/↑/↓` — navigate task queue
+- `vv` in input — toggle voice recording
+- `/quit`, `/sessions`, `/voice`, `/clear`, `/clear-stream`, `/clear-tasks`

@@ -24,6 +24,7 @@ _HIDDEN = frozenset({
     EventType.REBASE_RESOLVED,
     EventType.RESEARCH_STARTED,
     EventType.RESEARCH_COMPLETE,
+    EventType.RESEARCH_BRIEF,
     EventType.REVIEW_STARTED,
     EventType.INPUT_RECEIVED,
     EventType.INPUT_BATCHED,
@@ -269,6 +270,10 @@ def _brainstorm_research_started(e: EventRecord) -> tuple[str, str, str]:
     return "▸", "", "researching..."
 
 
+def _research_brief(e: EventRecord) -> tuple[str, str, str]:
+    return "📋", "", "brief ready"
+
+
 
 
 
@@ -312,6 +317,7 @@ _HANDLERS: dict[EventType, callable] = {
     EventType.HYGIENE_COMPLETED_PRUNED: _hygiene_completed_pruned,
     EventType.HYGIENE_UNCOMMITTED_RESCUED: _hygiene_uncommitted_rescued,
     EventType.HYGIENE_AUTO_ACTION: _hygiene_auto_action,
+    EventType.RESEARCH_BRIEF: _research_brief,
 }
 
 _COLOR_MAP: dict[EventType, str] = {
@@ -326,7 +332,8 @@ _COLOR_MAP: dict[EventType, str] = {
     EventType.REBASE_CONFLICT: _RED,
     EventType.ROUTE_FAILED: _RED,
     EventType.REVIEW_FAILED: _RED,
-    # Cyan — planner choices and router answers
+    # Cyan — planner choices, router answers, briefs
+    EventType.RESEARCH_BRIEF: _CYAN,
     EventType.PLAN_CREATED: _CYAN,
     EventType.MASTER_ANSWER: _CYAN,
     EventType.TASK_FEEDBACK: _CYAN,

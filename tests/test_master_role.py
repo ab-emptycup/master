@@ -399,9 +399,13 @@ async def test_route_empty_items_returns_empty(
 
 @pytest.mark.asyncio
 async def test_route_feedback_action(
-    router: MasterRouter, mock_pool: SessionPool,
+    router: MasterRouter, mock_pool: SessionPool, store: Store,
 ) -> None:
-    """LLM can route input as feedback to an existing task."""
+    """LLM can route input as feedback to an existing active task."""
+    await store.execute(
+        "INSERT INTO tasks (id, project, status, summary) VALUES (?, ?, ?, ?)",
+        ("task-abc", "myapp", "planning", "add login page"),
+    )
     mock_pool.send = AsyncMock(return_value=json.dumps({"items": [
         {"action": "feedback", "task_id": "task-abc", "message": "actually just rerender"},
     ]}))
@@ -414,9 +418,13 @@ async def test_route_feedback_action(
 
 @pytest.mark.asyncio
 async def test_route_feedback_emits_event(
-    router: MasterRouter, mock_pool: SessionPool, bus: EventBus,
+    router: MasterRouter, mock_pool: SessionPool, bus: EventBus, store: Store,
 ) -> None:
     """Feedback routing emits a TASK_FEEDBACK event."""
+    await store.execute(
+        "INSERT INTO tasks (id, project, status, summary) VALUES (?, ?, ?, ?)",
+        ("task-abc", "myapp", "running", "add login page"),
+    )
     mock_pool.send = AsyncMock(return_value=json.dumps({"items": [
         {"action": "feedback", "task_id": "task-abc", "message": "correction"},
     ]}))
@@ -429,9 +437,13 @@ async def test_route_feedback_emits_event(
 
 @pytest.mark.asyncio
 async def test_route_feedback_mixed_with_task(
-    router: MasterRouter, mock_pool: SessionPool,
+    router: MasterRouter, mock_pool: SessionPool, store: Store,
 ) -> None:
     """Feedback and new task in the same input."""
+    await store.execute(
+        "INSERT INTO tasks (id, project, status, summary) VALUES (?, ?, ?, ?)",
+        ("task-abc", "myapp", "running", "fix the rendering bug"),
+    )
     mock_pool.send = AsyncMock(return_value=json.dumps({"items": [
         {"action": "feedback", "task_id": "task-abc", "message": "just rerender"},
         {"action": "task", "project": "myapp", "kind": "feature", "summary": "add tests"},
