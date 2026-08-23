@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import textwrap
 from dataclasses import dataclass
 
@@ -12,6 +13,26 @@ from master.core.entities import Answer, CompoundCard, Question
 
 CONTEXT_WRAP_WIDTH = 60
 DIVIDER = "───"
+
+
+def _md_to_rich(line: str) -> str:
+    """Convert common markdown to Rich markup."""
+    # Headers → bold
+    m = re.match(r"^(#{1,3})\s+(.+)$", line)
+    if m:
+        return f"[bold]{m.group(2)}[/bold]"
+    # Bold **text** or __text__
+    line = re.sub(r"\*\*(.+?)\*\*", r"[bold]\1[/bold]", line)
+    line = re.sub(r"__(.+?)__", r"[bold]\1[/bold]", line)
+    # Italic *text* or _text_ (but not inside paths/identifiers)
+    line = re.sub(r"(?<!\w)\*([^*]+?)\*(?!\w)", r"[italic]\1[/italic]", line)
+    # Inline code `text`
+    line = re.sub(r"`([^`]+?)`", r"[bold cyan]\1[/bold cyan]", line)
+    # Bullets: - or * at start
+    m = re.match(r"^(\s*)[*-]\s+(.+)$", line)
+    if m:
+        return f"{m.group(1)}• {m.group(2)}"
+    return line
 
 
 class InputsPanel(Widget):
@@ -217,10 +238,10 @@ class InputsPanel(Widget):
         lines = [f"[bold]{heading}[/bold]"] if heading else []
 
         if not q.options and q.descriptions:
-            # Display-only section (explore brief): render body as content
+            # Display-only section (explore brief): render markdown
             for desc in q.descriptions:
                 for dl in desc.split("\n"):
-                    lines.append(f"  [dim]{dl}[/dim]")
+                    lines.append(f"  {_md_to_rich(dl)}")
         else:
             for j, opt in enumerate(q.options):
                 is_recommended = j == q.recommended
