@@ -64,8 +64,9 @@ class SessionAdapter(ModelAdapter):
     async def explore(self, task_summary, *, cwd):
         await self._ensure_session(cwd)
         response = await self._send(
-            f"Task: {task_summary}\n\n"
-            f"Research this task. Present your findings as a brief.\n\n"
+            f"Explore this: {task_summary}\n\n"
+            f"Report only what you find. Do NOT propose solutions, plans, or next steps.\n"
+            f"Just describe the current state.\n\n"
             f"FORMAT RULES:\n"
             f"- Use as few markdown ## sections as possible.\n"
             f"- No section may exceed 30 lines.\n"

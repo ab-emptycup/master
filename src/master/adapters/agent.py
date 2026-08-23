@@ -152,8 +152,11 @@ class AgentAdapter(ModelAdapter):
     async def explore(self, task_summary, *, cwd):
         await self._ensure_client(cwd)
         response = await self._query(
-            f"Explore and understand this task:\n{task_summary}\n\n"
-            f"Read the relevant code. Present your findings as a brief.\n\n"
+            f"Explore this:\n{task_summary}\n\n"
+            f"Read the relevant code. Report only what you find.\n"
+            f"Do NOT propose solutions, plans, or next steps.\n"
+            f"Do NOT suggest what to build or fix.\n"
+            f"Just describe the current state.\n\n"
             f"FORMAT RULES:\n"
             f"- Use as few markdown ## sections as possible.\n"
             f"- No section may exceed 30 lines.\n"
