@@ -21,6 +21,7 @@ def _questions_to_json(questions: list[Question]) -> str:
             "recommended": q.recommended,
             "multi_select": q.multi_select,
             "followups": {str(k): list(v) for k, v in q.followups.items()},
+            "label": q.label,
         }
         for q in questions
     ])
@@ -36,6 +37,7 @@ def _questions_from_json(raw: str) -> tuple[Question, ...]:
             recommended=q.get("recommended", -1),
             multi_select=q.get("multi_select", False),
             followups={int(k): tuple(v) for k, v in q.get("followups", {}).items()},
+            label=q.get("label", ""),
         )
         for q in data
     )

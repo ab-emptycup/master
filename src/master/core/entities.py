@@ -80,6 +80,7 @@ class Question:
     recommended: int = -1
     multi_select: bool = False
     followups: dict[int, tuple[str, ...]] = field(default_factory=dict)
+    label: str = ""  # 1-2 word tab label; auto-derived if empty
 
 
 @dataclass(frozen=True, slots=True)

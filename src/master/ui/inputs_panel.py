@@ -168,12 +168,11 @@ class InputsPanel(Widget):
         return answers
 
     def _tab_label(self, q: Question) -> str:
-        label = q.text.rstrip(":?").strip()
-        if len(label) <= 16:
-            return label
-        # Truncate at word boundary
-        truncated = label[:16].rsplit(" ", 1)[0]
-        return truncated + "…" if truncated != label else label
+        if q.label:
+            return q.label
+        # Fallback: first 2 words
+        words = q.text.rstrip(":?").strip().split()
+        return " ".join(words[:2])
 
     def _question_heading(self, q: Question) -> str:
         if ":" in q.text:

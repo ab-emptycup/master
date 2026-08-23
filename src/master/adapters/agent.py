@@ -110,6 +110,7 @@ class AgentAdapter(ModelAdapter):
                         o["label"] for o in q.get("options", [])
                     ),
                     recommended=0,
+                    label=q.get("header", ""),
                 )
                 for q in questions_data
             ]
