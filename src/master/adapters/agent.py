@@ -2,7 +2,7 @@
 
 One client per adapter instance. Context carries across
 explore → design → plan → execute → review.
-Plan mode for thinking phases, bypassPermissions for execution.
+bypassPermissions for all phases.
 canUseTool bridges AskUserQuestion to inbox via ask_user().
 git diff for ground-truth files_changed.
 """
@@ -48,7 +48,7 @@ class AgentAdapter(ModelAdapter):
         self._input_tokens = 0
         self._output_tokens = 0
 
-    async def _ensure_client(self, cwd: Path, permission_mode: str = "plan"):
+    async def _ensure_client(self, cwd: Path, permission_mode: str = "bypassPermissions"):
         """Lazily create the SDK client on first use."""
         if self._client is not None:
             return
@@ -147,7 +147,7 @@ class AgentAdapter(ModelAdapter):
         return PermissionResultAllow(updated_input=input_data)
 
     async def explore(self, task_summary, *, cwd):
-        await self._ensure_client(cwd, permission_mode="plan")
+        await self._ensure_client(cwd)
         response = await self._query(
             f"Explore and understand this task:\n{task_summary}\n\n"
             f"Read the relevant code. Present your findings as a brief.\n\n"
@@ -161,7 +161,7 @@ class AgentAdapter(ModelAdapter):
         return ExploreResult(summary=response, raw=response)
 
     async def design(self, task_summary, *, cwd):
-        await self._ensure_client(cwd, permission_mode="plan")
+        await self._ensure_client(cwd)
         response = await self._query(
             f"Based on your exploration, propose a design for: "
             f"{task_summary}\n\n"
@@ -171,7 +171,7 @@ class AgentAdapter(ModelAdapter):
         return DesignResult(summary=response, raw=response)
 
     async def plan(self, task_summary, *, cwd):
-        await self._ensure_client(cwd, permission_mode="plan")
+        await self._ensure_client(cwd)
         response = await self._query(
             f"Create a concrete implementation plan for: "
             f"{task_summary}\n\n"
@@ -188,10 +188,8 @@ class AgentAdapter(ModelAdapter):
         )
 
     async def implement(self, plan_result, *, cwd):
-        if self._client:
-            await self._client.set_permission_mode("bypassPermissions")
-        else:
-            await self._ensure_client(cwd, permission_mode="bypassPermissions")
+        # can_use_tool callback auto-approves all tools — no need for bypassPermissions
+        await self._ensure_client(cwd)
 
         response = await self._query(
             f"Execute the plan. Edit files, run tests, and commit "
@@ -208,7 +206,7 @@ class AgentAdapter(ModelAdapter):
         )
 
     async def review(self, result, *, cwd):
-        await self._ensure_client(cwd, permission_mode="bypassPermissions")
+        await self._ensure_client(cwd)
         response = await self._query(
             f"Review the changes. Run tests and lint. "
             f"Report any issues found.\n\n"
@@ -223,7 +221,7 @@ class AgentAdapter(ModelAdapter):
     async def rework(self, issues: list[str], *, cwd):
         prompt = "Review found these issues:\n" + "\n".join(f"- {i}" for i in issues)
         prompt += "\nFix them. Run tests. Commit."
-        await self._ensure_client(cwd, permission_mode="bypassPermissions")
+        await self._ensure_client(cwd)
         text = await self._query(prompt)
         files = await self._git_diff_files(cwd)
         return ImplementResult(
