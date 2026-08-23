@@ -123,15 +123,21 @@ async def test_scope_expansion_asked_when_exhausted(
         backend="claude", model="claude-sonnet-5",
     )
 
-    # Auto-answer "Done" when asked
+    # Auto-answer both cards: brief review then "Done"
     async def auto_answer():
-        await asyncio.sleep(0.05)
-        cards = await inbox.pending()
-        if cards:
-            await inbox.answer(
-                cards[0].id,
-                [Answer(question_index=0, selected_option=0)],
-            )
+        answered = set()
+        for _ in range(20):
+            await asyncio.sleep(0.05)
+            cards = await inbox.pending()
+            for card in cards:
+                if card.id in answered:
+                    continue
+                answers = [
+                    Answer(question_index=i, selected_option=0)
+                    for i in range(len(card.questions))
+                ]
+                await inbox.answer(card.id, answers)
+                answered.add(card.id)
 
     with patch("master.roles.agent.create_adapter", return_value=adapter):
         asyncio.create_task(auto_answer())

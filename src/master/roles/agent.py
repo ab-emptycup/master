@@ -414,39 +414,39 @@ class Agent:
     async def _ask_scope_expansion(
         self, task: Task, last_phase: str, summary: str,
     ) -> str | None:
-        """Ask the user what to do next after scope is exhausted."""
-        options = _next_phase_options(last_phase)
-
-        # Parse markdown sections from the brief into question tabs
-        questions = _brief_to_questions(summary)
-
-        # Final tab: the "what next?" action question
-        # Default to "Explore further" (second to last), not "Done"
-        explore_idx = next(
-            (i for i, (_, phase) in enumerate(options) if phase == "explore"),
-            0,
-        )
-        questions.append(
-            Question(
-                text=f"What next?",
-                options=tuple(label for label, _ in options),
-                recommended=explore_idx,
-                label="Next",
-            ),
-        )
+        """Present brief, then ask what to do next. Two-step flow."""
         try:
             await self._set_status(task.id, TaskStatus.WAITING)
-            card_id = await self._inbox.create_card(task.id, questions)
-            answers = await self._inbox.wait_for_answer(card_id)
+
+            # Step 1: Present the brief for review
+            brief_questions = _brief_to_questions(summary)
+            if brief_questions:
+                brief_card = await self._inbox.create_card(
+                    task.id, brief_questions, context="Review the findings, add notes if needed.",
+                )
+                await self._inbox.wait_for_answer(brief_card)
+
+            # Step 2: Ask what to do next
+            options = _next_phase_options(last_phase)
+            explore_idx = next(
+                (i for i, (_, phase) in enumerate(options) if phase == "explore"),
+                0,
+            )
+            action_card = await self._inbox.create_card(task.id, [
+                Question(
+                    text="What next?",
+                    options=tuple(label for label, _ in options),
+                    recommended=explore_idx,
+                    label="Next",
+                ),
+            ])
+            answers = await self._inbox.wait_for_answer(action_card)
+
             await self._set_status(task.id, TaskStatus.RUNNING)
-            # The action question is the last tab
-            action_idx = len(questions) - 1
-            if answers and len(answers) > action_idx:
-                action_answer = answers[action_idx]
-                if action_answer.selected_option is not None:
-                    selected = action_answer.selected_option
-                    if selected < len(options):
-                        return options[selected][1]
+            if answers and answers[0].selected_option is not None:
+                selected = answers[0].selected_option
+                if selected < len(options):
+                    return options[selected][1]
             return "done"
         except Exception:
             return "done"
