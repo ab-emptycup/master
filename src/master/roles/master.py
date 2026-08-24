@@ -138,11 +138,15 @@ class MasterRouter:
                 summary=original_text,
             )
         # Map scope from the response
+        kind = data.get("kind", "feature")
         scope = data.get("scope")
         if isinstance(scope, list):
             scope = tuple(scope)
         elif not scope:
-            scope = ("plan", "implement", "review")
+            if kind == "research":
+                scope = ("explore",)
+            else:
+                scope = ("plan", "implement", "review")
         return RouteResult(
             project=canonical,
             action=RouteAction.TASK,
@@ -216,7 +220,8 @@ class MasterRouter:
                 "Kind definitions:\n"
                 "- feature: build something new\n"
                 "- bug: fix broken behavior\n"
-                "- research: explore, investigate, brainstorm — output is findings, not code\n"
+                "- research: explore, investigate, brainstorm, analyze — output is findings, not code.\n"
+                '  Any input starting with "explore" MUST be kind=research.\n'
                 "- chore: maintenance, cleanup, refactoring\n\n"
                 "target_ref: set to a branch name when the user wants work done on a"
                 " specific branch (e.g. v3, rnd). Null for the default branch.\n\n"
