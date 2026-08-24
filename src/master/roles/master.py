@@ -139,6 +139,9 @@ class MasterRouter:
             )
         # Map scope from the response
         kind = data.get("kind", "feature")
+        # Override: user said "explore" → research, regardless of LLM classification
+        if original_text.strip().lower().startswith("explore"):
+            kind = "research"
         scope = data.get("scope")
         if isinstance(scope, list):
             scope = tuple(scope)
