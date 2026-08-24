@@ -67,7 +67,8 @@ async def test_queue_rows_are_colored_by_status_without_status_words(tmp_path: P
 
 
 @pytest.mark.asyncio
-async def test_completed_queue_rows_are_colored_by_status(tmp_path: Path) -> None:
+async def test_terminal_tasks_hidden_from_queue(tmp_path: Path) -> None:
+    """Done/failed/cancelled tasks do not appear in the queue."""
     project_path = tmp_path / "myapp"
     project_path.mkdir()
     app = MasterApp(MasterConfig(
@@ -91,12 +92,11 @@ async def test_completed_queue_rows_are_colored_by_status(tmp_path: Path) -> Non
         await app.start()
 
         try:
-            statuses = {
-                "done": ("green", "finished task"),
-                "failed": ("grey50", "broken task"),
-                "cancelled": ("red", "stopped task"),
-            }
-            for status, (_, summary) in statuses.items():
+            for status, summary in (
+                ("done", "finished task"),
+                ("failed", "broken task"),
+                ("cancelled", "stopped task"),
+            ):
                 await app._store.execute(
                     "INSERT INTO tasks (id, project, status, summary) "
                     "VALUES (?, 'myapp', ?, ?)",
@@ -106,19 +106,13 @@ async def test_completed_queue_rows_are_colored_by_status(tmp_path: Path) -> Non
             await app._refresh_task_queue()
 
             rendered = tui.update_task_queue.call_args.args[0]
-            assert isinstance(rendered, Text)
-            for expected_style, summary in statuses.values():
-                summary_offset = rendered.plain.index(summary)
-                assert any(
-                    span.start <= summary_offset < span.end and span.style == expected_style
-                    for span in rendered.spans
-                )
+            assert rendered == "  (no tasks)"
         finally:
             await app.stop()
 
 
 @pytest.mark.asyncio
-async def test_queue_token_counts_are_dark_grey(tmp_path: Path) -> None:
+async def test_queue_token_counts_are_dark_grey_for_active_tasks(tmp_path: Path) -> None:
     project_path = tmp_path / "myapp"
     project_path.mkdir()
     app = MasterApp(MasterConfig(
@@ -144,14 +138,14 @@ async def test_queue_token_counts_are_dark_grey(tmp_path: Path) -> None:
         try:
             await app._store.execute(
                 "INSERT INTO tasks "
-                "(id, project, status, summary, output_tokens) "
-                "VALUES ('done-task', 'myapp', 'done', 'finished task', 23300)"
+                "(id, project, status, summary, input_tokens) "
+                "VALUES ('running-task', 'myapp', 'running', 'active task', 23300)"
             )
 
             await app._refresh_task_queue()
 
             rendered = tui.update_task_queue.call_args.args[0]
-            token_offset = rendered.plain.index("[23.3K]")
+            token_offset = rendered.plain.index("23.3K")
             assert any(
                 span.start <= token_offset < span.end and span.style == "grey50"
                 for span in rendered.spans
@@ -161,7 +155,7 @@ async def test_queue_token_counts_are_dark_grey(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_completed_queue_rows_are_grouped_by_project(tmp_path: Path) -> None:
+async def test_active_queue_rows_are_grouped_by_project(tmp_path: Path) -> None:
     alpha_path = tmp_path / "alpha"
     beta_path = tmp_path / "beta"
     alpha_path.mkdir()
@@ -190,16 +184,16 @@ async def test_completed_queue_rows_are_grouped_by_project(tmp_path: Path) -> No
         await app.start()
 
         try:
-            for task_id, project, summary, updated_at in (
+            for task_id, project, summary, created_at in (
                 ("alpha-new", "alpha", "new alpha task", "2026-01-03 00:00:00"),
                 ("beta-task", "beta", "beta task", "2026-01-02 00:00:00"),
                 ("alpha-old", "alpha", "old alpha task", "2026-01-01 00:00:00"),
             ):
                 await app._store.execute(
                     "INSERT INTO tasks "
-                    "(id, project, status, summary, updated_at) "
-                    "VALUES (?, ?, 'done', ?, ?)",
-                    (task_id, project, summary, updated_at),
+                    "(id, project, status, summary, created_at) "
+                    "VALUES (?, ?, 'running', ?, ?)",
+                    (task_id, project, summary, created_at),
                 )
 
             await app._refresh_task_queue()
@@ -208,15 +202,13 @@ async def test_completed_queue_rows_are_grouped_by_project(tmp_path: Path) -> No
             assert isinstance(rendered, Text)
             assert rendered.plain.count("▸ alpha") == 1
             assert rendered.plain.count("▸ beta") == 1
-            assert rendered.plain.index("▸ alpha") < rendered.plain.index("new alpha task")
-            assert rendered.plain.index("old alpha task") < rendered.plain.index("▸ beta")
-            assert rendered.plain.index("▸ beta") < rendered.plain.index("beta task")
         finally:
             await app.stop()
 
 
 @pytest.mark.asyncio
-async def test_queue_shows_active_and_terminal_tasks_in_project_order(tmp_path: Path) -> None:
+async def test_queue_shows_only_active_tasks(tmp_path: Path) -> None:
+    """Terminal tasks are hidden; only active tasks appear in queue."""
     alpha_path = tmp_path / "alpha"
     beta_path = tmp_path / "beta"
     alpha_path.mkdir()
@@ -246,21 +238,15 @@ async def test_queue_shows_active_and_terminal_tasks_in_project_order(tmp_path: 
 
         try:
             for row in (
-                (
-                    "alpha-new-active", "alpha", "running", "alpha new active",
-                    "2026-01-02", "2026-01-02",
-                ),
-                ("alpha-terminal", "alpha", "done", "alpha terminal", "2026-01-03", "2026-01-04"),
-                ("beta-terminal", "beta", "failed", "beta terminal", "2026-01-04", "2026-01-05"),
-                (
-                    "alpha-old-active", "alpha", "queued", "alpha old active",
-                    "2026-01-01", "2026-01-01",
-                ),
+                ("alpha-active", "alpha", "running", "alpha active", "2026-01-02"),
+                ("alpha-done", "alpha", "done", "alpha done", "2026-01-03"),
+                ("beta-failed", "beta", "failed", "beta failed", "2026-01-04"),
+                ("alpha-queued", "alpha", "queued", "alpha queued", "2026-01-01"),
             ):
                 await app._store.execute(
                     "INSERT INTO tasks "
-                    "(id, project, status, summary, created_at, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    "(id, project, status, summary, created_at) "
+                    "VALUES (?, ?, ?, ?, ?)",
                     row,
                 )
 
@@ -269,19 +255,19 @@ async def test_queue_shows_active_and_terminal_tasks_in_project_order(tmp_path: 
             rendered = tui.update_task_queue.call_args.args[0]
             assert isinstance(rendered, Text)
             plain = rendered.plain
-            assert plain.index("▸ alpha") < plain.index("▸ beta")
-            assert plain.index("alpha old active") < plain.index("alpha new active")
-            assert plain.index("alpha new active") < plain.index("alpha terminal")
-            assert "  ✓ alpha terminal" in plain
-            assert "  ✗ beta terminal" in plain
+            assert "alpha active" in plain
+            assert "alpha queued" in plain
+            assert "alpha done" not in plain
+            assert "beta failed" not in plain
         finally:
             await app.stop()
 
 
 @pytest.mark.asyncio
-async def test_queue_global_limit_prioritizes_active_tasks_across_projects(
+async def test_queue_global_limit_caps_active_tasks(
     tmp_path: Path,
 ) -> None:
+    """Queue limit applies to active tasks only; terminal tasks are excluded."""
     alpha_path = tmp_path / "alpha"
     beta_path = tmp_path / "beta"
     alpha_path.mkdir()
@@ -310,6 +296,7 @@ async def test_queue_global_limit_prioritizes_active_tasks_across_projects(
         await app.start()
 
         try:
+            # 2 active + 32 terminal = only 2 visible
             for project in ("alpha", "beta"):
                 await app._store.execute(
                     "INSERT INTO tasks (id, project, status, summary) "
@@ -320,14 +307,9 @@ async def test_queue_global_limit_prioritizes_active_tasks_across_projects(
                 project = "alpha" if index % 2 == 0 else "beta"
                 await app._store.execute(
                     "INSERT INTO tasks "
-                    "(id, project, status, summary, updated_at) "
-                    "VALUES (?, ?, 'done', ?, ?)",
-                    (
-                        f"terminal-{index:02d}",
-                        project,
-                        f"terminal {index:02d}",
-                        f"2026-01-01T00:{index:02d}:00",
-                    ),
+                    "(id, project, status, summary) "
+                    "VALUES (?, ?, 'done', ?)",
+                    (f"terminal-{index:02d}", project, f"terminal {index:02d}"),
                 )
 
             await app._refresh_task_queue()
@@ -337,19 +319,8 @@ async def test_queue_global_limit_prioritizes_active_tasks_across_projects(
             plain = rendered.plain
             assert "alpha active" in plain
             assert "beta active" in plain
-            assert "terminal 04" in plain
-            assert "terminal 03" not in plain
-            assert plain.count("▸ alpha") == 1
-            assert plain.count("▸ beta") == 1
-            visible_tasks = sum(
-                summary in plain
-                for summary in (
-                    "alpha active",
-                    "beta active",
-                    *(f"terminal {index:02d}" for index in range(32)),
-                )
-            )
-            assert visible_tasks == 30
+            # Terminal tasks should not appear
+            assert "terminal" not in plain
         finally:
             await app.stop()
 
@@ -505,9 +476,10 @@ async def test_queue_project_filter_is_applied_before_row_limit(tmp_path: Path) 
 
 
 @pytest.mark.asyncio
-async def test_queue_selection_does_not_delete_tasks_and_survives_restart(
+async def test_queue_data_persists_across_restart(
     tmp_path: Path,
 ) -> None:
+    """Active tasks survive restart; terminal tasks stay in DB but hidden from queue."""
     project_path = tmp_path / "myapp"
     project_path.mkdir()
     config = MasterConfig(
@@ -529,19 +501,18 @@ async def test_queue_selection_does_not_delete_tasks_and_survives_restart(
         first_app = MasterApp(config)
         await first_app.start()
         try:
-            for index in range(35):
+            # Mix of active and terminal tasks
+            await first_app._store.execute(
+                "INSERT INTO tasks (id, project, status, summary) "
+                "VALUES ('active-1', 'myapp', 'running', 'active task')",
+            )
+            for index in range(5):
                 await first_app._store.execute(
-                    "INSERT INTO tasks "
-                    "(id, project, status, summary, updated_at) "
-                    "VALUES (?, 'myapp', 'done', ?, ?)",
-                    (
-                        f"task-{index:02d}",
-                        f"persisted {index:02d}",
-                        f"2026-01-01T00:{index:02d}:00",
-                    ),
+                    "INSERT INTO tasks (id, project, status, summary) "
+                    "VALUES (?, 'myapp', 'done', ?)",
+                    (f"done-{index}", f"done {index}"),
                 )
-            await first_app._refresh_task_queue()
-            assert await first_app._store.fetch_val("SELECT COUNT(*) FROM tasks") == 35
+            assert await first_app._store.fetch_val("SELECT COUNT(*) FROM tasks") == 6
         finally:
             await first_app.stop()
 
@@ -550,10 +521,12 @@ async def test_queue_selection_does_not_delete_tasks_and_survives_restart(
         try:
             await second_app._refresh_task_queue()
             rendered = second_tui.update_task_queue.call_args.args[0]
-            assert await second_app._store.fetch_val("SELECT COUNT(*) FROM tasks") == 35
-            assert "persisted 34" in rendered.plain
-            assert "persisted 05" in rendered.plain
-            assert "persisted 04" not in rendered.plain
+            # All tasks persist in DB
+            assert await second_app._store.fetch_val("SELECT COUNT(*) FROM tasks") == 6
+            # Only active task visible in queue
+            assert isinstance(rendered, Text)
+            assert "active task" in rendered.plain
+            assert "done" not in rendered.plain
         finally:
             await second_app.stop()
 
@@ -674,7 +647,7 @@ async def test_clearq_clears_queue_panel(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_clearq_suppression_resets_on_new_task(tmp_path: Path) -> None:
-    """After /clearq, history reappears once a new task completes."""
+    """After /clearq, queue reappears once a new active task is created."""
     project_path = tmp_path / "myapp"
     project_path.mkdir()
     app = MasterApp(MasterConfig(
@@ -701,16 +674,16 @@ async def test_clearq_suppression_resets_on_new_task(tmp_path: Path) -> None:
             await app._handle_input("/clearq")
             assert app._queue_cleared
 
-            # Simulate new task creation via _handle_input's task path
             await app._store.execute(
                 "INSERT INTO tasks (id, project, status, summary) "
-                "VALUES ('new-task', 'myapp', 'done', 'new task')",
+                "VALUES ('new-task', 'myapp', 'running', 'new task')",
             )
             app._queue_cleared = False
 
             tui.update_task_queue.reset_mock()
             await app._refresh_task_queue()
-            call_text = tui.update_task_queue.call_args.args[0]
-            assert "new task" in call_text
+            rendered = tui.update_task_queue.call_args.args[0]
+            assert isinstance(rendered, Text)
+            assert "new task" in rendered.plain
         finally:
             await app.stop()

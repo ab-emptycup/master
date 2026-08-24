@@ -496,23 +496,21 @@ class MasterApp:
         if self._queue_cleared:
             self._tui.update_task_queue("  (no tasks)")
             return
-        project_filter = "WHERE t.project = ? " if self._queue_project else ""
-        params = (self._queue_project,) if self._queue_project else ()
+        # Only show active tasks — completed/failed/cancelled are history
+        conditions = ["t.status NOT IN ('done', 'failed', 'cancelled')"]
+        params: tuple = ()
+        if self._queue_project:
+            conditions.append("t.project = ?")
+            params = (self._queue_project,)
+        where = "WHERE " + " AND ".join(conditions)
         query = (
             "SELECT t.id, t.project, t.status, t.summary, "
             "t.output_tokens, t.input_tokens, "
             "t.target_ref, "
             "(SELECT COUNT(*) FROM workers w WHERE w.task_id = t.id "
             " AND w.status IN ('starting', 'running')) as active_workers "
-            "FROM tasks t "
-            + project_filter
-            +
-            "ORDER BY CASE WHEN t.status IN ('done', 'failed', 'cancelled') "
-            "THEN 1 ELSE 0 END, "
-            "CASE WHEN t.status NOT IN ('done', 'failed', 'cancelled') "
-            "THEN t.created_at END ASC, "
-            "CASE WHEN t.status IN ('done', 'failed', 'cancelled') "
-            "THEN t.updated_at END DESC, t.id ASC LIMIT 30"
+            f"FROM tasks t {where} "
+            "ORDER BY t.created_at ASC LIMIT 30"
         )
         rows = await self._store.fetch_all(query, params)
         if not rows:

@@ -184,23 +184,16 @@ class MasterRouter:
                     except Exception:
                         pass
 
-            # Filter tasks: only show actionable tasks as feedback targets
+            # Only show active tasks — closed tasks are invisible to the router
             active_tasks = [
                 dict(t) for t in tasks
                 if t["status"] not in ("failed", "cancelled", "done")
-            ]
-            closed_tasks = [
-                {"id": t["id"], "project": t["project"], "status": t["status"],
-                 "summary": t["summary"]}
-                for t in tasks
-                if t["status"] in ("failed", "cancelled", "done")
             ]
 
             context = (
                 f"Projects: {project_names}\n"
                 f"{branch_info}"
-                f"Active tasks (feedback targets): {json.dumps(active_tasks)}\n"
-                f"Closed tasks (NOT feedback targets): {json.dumps(closed_tasks)}\n"
+                f"Active tasks: {json.dumps(active_tasks)}\n"
                 f"Recent events: {json.dumps([dict(e) for e in events])}\n"
                 f"Input: {text}\n\n"
                 "Classify this input. Return JSON:\n"
@@ -234,8 +227,7 @@ class MasterRouter:
                 '- "explore podium branches" stays exploration, not "document its purpose".\n'
                 "- Shorten by cutting filler words, not by changing meaning.\n\n"
                 "FEEDBACK RULES:\n"
-                "- Only classify as feedback when targeting an ACTIVE task (not failed/cancelled/done).\n"
-                "- A new instruction about the same topic as a closed task is a NEW task.\n"
+                "- Only classify as feedback when targeting a task listed in Active tasks.\n"
                 "- Feedback must directly correct or amend the target task's work.\n"
                 "- If the input is about how master itself operates (title format, routing\n"
                 "  behavior, system config), it is a task for the master project, not feedback.\n\n"
