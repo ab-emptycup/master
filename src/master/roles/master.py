@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
+
+logger = logging.getLogger(__name__)
 
 from master.config import ProjectConfig
 from master.core.entities import RouteResult
@@ -139,9 +142,6 @@ class MasterRouter:
             )
         # Map scope from the response
         kind = data.get("kind", "feature")
-        # Override: user said "explore" → research, regardless of LLM classification
-        if original_text.strip().lower().startswith("explore"):
-            kind = "research"
         scope = data.get("scope")
         if isinstance(scope, list):
             scope = tuple(scope)
@@ -248,6 +248,7 @@ class MasterRouter:
                 " should work, return a brainstorm item.\n"
             )
             response = await self._llm_call(context)
+            logger.info("Router LLM response: %s", response)
             try:
                 data = json.loads(response)
             except json.JSONDecodeError:
