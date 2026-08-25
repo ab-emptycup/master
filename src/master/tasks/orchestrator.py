@@ -102,7 +102,7 @@ class Orchestrator:
         )
 
         row = await self._store.fetch_one(
-            "SELECT id, project, status, summary, target_ref, "
+            "SELECT id, project, status, summary, target_ref, scope, "
             "planner_claim_id FROM tasks "
             "WHERE id = ? AND planner_claim_id = ?",
             (task_id, claim_id),
@@ -110,12 +110,15 @@ class Orchestrator:
         if row is None:
             return
 
+        raw_scope = row.get("scope") or ""
+        scope = tuple(raw_scope.split(",")) if raw_scope else ("plan", "implement", "review")
         task = Task(
             id=row["id"],
             project=row["project"],
             status=TaskStatus(row["status"]),
             summary=row["summary"],
             target_ref=row.get("target_ref"),
+            scope=scope,
         )
 
         agent = self._agent_factory(task.project)

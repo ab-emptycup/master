@@ -290,11 +290,13 @@ class MasterApp:
                 target_ref=route.target_ref,
             )
             self._queue_cleared = False
+            scope_str = ",".join(task.scope) if task.scope else ""
+            kind = "research" if task.scope == ("explore",) else "feature"
             await self._store.execute(
-                "INSERT INTO tasks (id, project, status, summary, target_ref) "
-                "VALUES (?, ?, ?, ?, ?)",
+                "INSERT INTO tasks (id, project, status, summary, target_ref, scope, kind) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (task.id, task.project, task.status.value,
-                 task.summary, task.target_ref),
+                 task.summary, task.target_ref, scope_str, kind),
             )
             await self._supervisor.submit_task(task.id)
 
