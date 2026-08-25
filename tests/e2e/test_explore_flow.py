@@ -203,3 +203,68 @@ async def test_explore_task_waits_for_brief_review(tmp_path):
                 await agent_task
             except (asyncio.CancelledError, Exception):
                 pass
+
+
+@pytest.mark.asyncio
+async def test_scope_survives_db_round_trip(tmp_path):
+    """Scope set by router must persist through INSERT and be read back by orchestrator.
+
+    This is the exact bug: app.py INSERT omitted scope, orchestrator SELECT didn't
+    read it, so every task ran with the default (plan, implement, review).
+    """
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from master.app import MasterApp
+    from master.config import MasterConfig, ModelConfig, ProjectConfig, VoiceConfig
+
+    project_path = tmp_path / "podium"
+    project_path.mkdir()
+    app = MasterApp(MasterConfig(
+        root=tmp_path,
+        data_dir=tmp_path / "data",
+        projects=(ProjectConfig(name="podium", path=project_path),),
+        voice=VoiceConfig(enabled=False),
+        models=ModelConfig(),
+    ))
+
+    llm_response = json.dumps({"items": [{
+        "action": "task",
+        "project": "podium",
+        "kind": "research",
+        "summary": "Explore /reflection page",
+    }]})
+
+    with patch("master.app.MasterTUI") as mock_tui_cls, \
+         patch("master.app.SessionPool") as mock_pool_cls, \
+         patch("master.app.create_routing_backend") as mock_create_backend, \
+         patch("master.app.LiveServer") as mock_live_cls:
+        mock_pool_cls.return_value = AsyncMock()
+        mock_create_backend.return_value = MagicMock()
+        tui = MagicMock()
+        tui.is_running = True
+        tui.add_event = MagicMock()
+        mock_tui_cls.return_value = tui
+        mock_live_cls.return_value = AsyncMock()
+        await app.start()
+
+        try:
+            # Mock the router LLM call and supervisor
+            app._supervisor = AsyncMock()
+            app._supervisor.submit_task = AsyncMock()
+
+            with patch.object(app._router, "_llm_call", return_value=llm_response):
+                await app._handle_input("explore /reflection page on podium")
+
+            # Verify scope was persisted to DB
+            row = await app._store.fetch_one(
+                "SELECT scope, kind FROM tasks WHERE summary = ?",
+                ("Explore /reflection page",),
+            )
+            assert row is not None, "Explore task not found in DB"
+            assert row["scope"] == "explore", (
+                f"Scope not persisted: expected 'explore', got '{row['scope']}'"
+            )
+            assert row["kind"] == "research", (
+                f"Kind not persisted: expected 'research', got '{row['kind']}'"
+            )
+        finally:
+            await app.stop()
