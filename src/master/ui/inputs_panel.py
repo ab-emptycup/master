@@ -309,7 +309,7 @@ class InputsPanel(Widget):
         q = card.questions[qi]
         cursor = self._selections.get(qi, q.recommended)
         typing_other = (
-            cursor < len(q.options)
+            q.options and 0 <= cursor < len(q.options)
             and q.options[cursor].lower() == "other"
         )
         typing_notes = self._editing_notes
