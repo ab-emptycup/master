@@ -243,18 +243,7 @@ class InputsPanel(Widget):
             # Display-only section (explore brief): render markdown
             for desc in q.descriptions:
                 for dl in desc.split("\n"):
-                    converted = _md_to_rich(dl)
-                    # Wrap long bullets as indented sub-lines
-                    if converted.startswith("•") or converted.lstrip().startswith("•"):
-                        indent = "  "
-                        wrapped = textwrap.wrap(
-                            dl, width=CONTEXT_WRAP_WIDTH,
-                            initial_indent="", subsequent_indent="    ",
-                        )
-                        for wl in wrapped:
-                            lines.append(f"{indent}{_md_to_rich(wl)}")
-                    else:
-                        lines.append(f"  {converted}")
+                    lines.append(f"  {_md_to_rich(dl)}")
         else:
             for j, opt in enumerate(q.options):
                 is_recommended = j == q.recommended

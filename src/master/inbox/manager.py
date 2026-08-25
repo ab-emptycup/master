@@ -127,8 +127,13 @@ class InboxManager:
                 (InboxStatus.PENDING.value, task_id),
             )
         else:
+            # Only show cards for active tasks
             rows = await self._store.fetch_all(
-                "SELECT * FROM inbox WHERE status = ? ORDER BY created_at",
+                "SELECT i.* FROM inbox i "
+                "JOIN tasks t ON i.task_id = t.id "
+                "WHERE i.status = ? "
+                "AND t.status NOT IN ('done', 'failed', 'cancelled') "
+                "ORDER BY i.created_at",
                 (InboxStatus.PENDING.value,),
             )
         return [self._row_to_card(r) for r in rows]
