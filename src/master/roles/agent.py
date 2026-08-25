@@ -55,12 +55,15 @@ def _brief_to_questions(brief: str) -> list[Question]:
     for title, body in sections:
         if not title and not body:
             continue
+        # Skip untitled preamble (agent throat-clearing before first heading)
+        if not title:
+            continue
         lines = body.split("\n") if body else []
         if len(lines) > 30:
             lines = lines[:30]
             lines.append("… (truncated)")
         questions.append(Question(
-            text=title or "Overview",
+            text=title,
             options=(),
             descriptions=(("\n".join(lines)),) if lines else (),
         ))

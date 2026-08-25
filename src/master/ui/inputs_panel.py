@@ -40,8 +40,10 @@ class InputsPanel(Widget):
 
     DEFAULT_CSS = """
     InputsPanel {
-        height: 1fr;
+        height: auto;
+        max-height: 100%;
         display: none;
+        dock: bottom;
     }
     InputsPanel.has-cards {
         display: block;
@@ -51,7 +53,8 @@ class InputsPanel(Widget):
         color: $text-muted;
     }
     #inputs-active {
-        height: 1fr;
+        height: auto;
+        max-height: 100%;
     }
     """
 
