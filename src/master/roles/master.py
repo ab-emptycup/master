@@ -177,7 +177,10 @@ class MasterRouter:
                 "SELECT id, project, status, summary FROM tasks ORDER BY created_at DESC LIMIT 20"
             )
             events = await self._store.fetch_all(
-                "SELECT type, project, data FROM events ORDER BY id DESC LIMIT 50"
+                "SELECT type, project, data FROM events "
+                "WHERE type NOT IN ('task_completed', 'task_failed', 'task_cancelled', "
+                "'research_complete', 'research_brief') "
+                "ORDER BY id DESC LIMIT 50"
             )
 
             # Discover branches per project
@@ -240,6 +243,7 @@ class MasterRouter:
                 "- If the input is about how master itself operates (title format, routing\n"
                 "  behavior, system config), it is a task for the master project, not feedback.\n\n"
                 "GENERAL RULES:\n"
+                "- NEVER refuse or answer with 'already done'. Always create a new task.\n"
                 "- If the input contains multiple independent tasks, return one"
                 " item per task.\n"
                 "- If a task's target project is unclear, return a clarify item.\n"
