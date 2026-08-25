@@ -90,6 +90,7 @@ class MasterTUI(App):
         on_answer: Callable[[str, list], Awaitable[None]] | None = None,
         projects: tuple[str, ...] = (),
         on_queue_project: Callable[[str | None], Awaitable[None]] | None = None,
+        version: str = "",
         **kwargs,
     ) -> None:
         super().__init__(**kwargs)
@@ -98,6 +99,7 @@ class MasterTUI(App):
         self._queue_projects = (None, *projects)
         self._queue_project_index = 0
         self._on_queue_project = on_queue_project
+        self._version = version
 
     def compose(self) -> ComposeResult:
         with Horizontal(id="workspace"):
@@ -117,6 +119,10 @@ class MasterTUI(App):
                 yield InputsPanel(id="inputs")
 
     def on_mount(self) -> None:
+        if self._version:
+            self.query_one("#stream", StreamPanel).append_line(
+                Text(f"master {self._version}", style="dim")
+            )
         self.query_one("#task-input", InputPanel).focus()
 
     def on_input_panel_submitted(self, event: InputPanel.Submitted) -> None:

@@ -160,12 +160,23 @@ class MasterApp:
             except OSError:
                 logger.error("Eagle adapter failed to bind — continuing without Eagle")
 
+        try:
+            import subprocess as _sp
+            _head = _sp.run(
+                ["git", "rev-parse", "--short", "HEAD"],
+                cwd=self._config.root, capture_output=True, text=True,
+            )
+            _version = _head.stdout.strip() if _head.returncode == 0 else "unknown"
+        except Exception:
+            _version = "unknown"
+
         renderer = StreamRenderer()
         self._tui = MasterTUI(
             on_input=self._handle_input,
             on_answer=self._handle_answer,
             projects=tuple(project.name for project in self._config.projects),
             on_queue_project=self._set_queue_project,
+            version=_version,
         )
 
         async def _on_event(record: EventRecord) -> None:
