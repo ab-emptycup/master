@@ -52,7 +52,6 @@ class InputsPanel(Widget):
     }
     #inputs-active {
         height: 1fr;
-        content-align: left bottom;
     }
     """
 
@@ -241,7 +240,18 @@ class InputsPanel(Widget):
             # Display-only section (explore brief): render markdown
             for desc in q.descriptions:
                 for dl in desc.split("\n"):
-                    lines.append(f"  {_md_to_rich(dl)}")
+                    converted = _md_to_rich(dl)
+                    # Wrap long bullets as indented sub-lines
+                    if converted.startswith("•") or converted.lstrip().startswith("•"):
+                        indent = "  "
+                        wrapped = textwrap.wrap(
+                            dl, width=CONTEXT_WRAP_WIDTH,
+                            initial_indent="", subsequent_indent="    ",
+                        )
+                        for wl in wrapped:
+                            lines.append(f"{indent}{_md_to_rich(wl)}")
+                    else:
+                        lines.append(f"  {converted}")
         else:
             for j, opt in enumerate(q.options):
                 is_recommended = j == q.recommended
@@ -259,6 +269,7 @@ class InputsPanel(Widget):
                 if q.descriptions and j < len(q.descriptions) and q.descriptions[j]:
                     lines.append(f"      [dim]{q.descriptions[j]}[/dim]")
 
+        lines.append("")
         notes_text = self._notes.get(qi, "")
         if self._editing_notes:
             lines.append(f"  ▸ notes: {notes_text}▏")
