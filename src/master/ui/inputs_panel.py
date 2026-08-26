@@ -241,9 +241,28 @@ class InputsPanel(Widget):
 
         if not q.options and q.descriptions:
             # Display-only section (explore brief): render markdown
+            wrap_width = max(self.size.width - 4, 40) if self.size.width > 0 else 76
             for desc in q.descriptions:
                 for dl in desc.split("\n"):
-                    lines.append(f"  {_md_to_rich(dl)}")
+                    stripped = dl.lstrip()
+                    is_bullet = stripped.startswith(("- ", "* ", "• "))
+                    if is_bullet:
+                        leading = len(dl) - len(stripped)
+                        prefix = " " * leading
+                        # Indent continuation to align after bullet marker
+                        cont_indent = prefix + "  "
+                        wrapped = textwrap.wrap(
+                            stripped[2:],  # text after "- " / "• "
+                            width=wrap_width - len(cont_indent) - 2,
+                        )
+                        if wrapped:
+                            lines.append(f"  {prefix}{_md_to_rich('• ' + wrapped[0])}")
+                            for wl in wrapped[1:]:
+                                lines.append(f"  {cont_indent}{_md_to_rich(wl)}")
+                        else:
+                            lines.append(f"  {_md_to_rich(dl)}")
+                    else:
+                        lines.append(f"  {_md_to_rich(dl)}")
         else:
             for j, opt in enumerate(q.options):
                 is_recommended = j == q.recommended
