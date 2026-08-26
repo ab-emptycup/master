@@ -240,8 +240,12 @@ class InputsPanel(Widget):
         lines = [f"[bold]{heading}[/bold]"] if heading else []
 
         if not q.options and q.descriptions:
-            # Display-only section (explore brief): render markdown
-            wrap_width = max(self.size.width - 4, 40) if self.size.width > 0 else 76
+            # Display-only section: wrap bullets to panel width
+            pw = self.size.width
+            if pw <= 0:
+                pw = self._active.size.width if self._active.size.width > 0 else 0
+            # 2-char left indent on all lines
+            wrap_width = max(pw - 2, 40) if pw > 0 else 120
             for desc in q.descriptions:
                 for dl in desc.split("\n"):
                     stripped = dl.lstrip()
@@ -249,16 +253,21 @@ class InputsPanel(Widget):
                     if is_bullet:
                         leading = len(dl) - len(stripped)
                         prefix = " " * leading
-                        # Indent continuation to align after bullet marker
                         cont_indent = prefix + "  "
+                        first_width = wrap_width - len(prefix) - 2
+                        rest_width = wrap_width - len(cont_indent)
                         wrapped = textwrap.wrap(
-                            stripped[2:],  # text after "- " / "• "
-                            width=wrap_width - len(cont_indent) - 2,
+                            stripped[2:],
+                            width=max(first_width, 20),
+                            subsequent_indent="",
                         )
                         if wrapped:
                             lines.append(f"  {prefix}{_md_to_rich('• ' + wrapped[0])}")
-                            for wl in wrapped[1:]:
-                                lines.append(f"  {cont_indent}{_md_to_rich(wl)}")
+                            # Re-wrap remaining text at continuation width
+                            leftover = " ".join(wrapped[1:])
+                            if leftover:
+                                for wl in textwrap.wrap(leftover, width=max(rest_width, 20)):
+                                    lines.append(f"  {cont_indent}{_md_to_rich(wl)}")
                         else:
                             lines.append(f"  {_md_to_rich(dl)}")
                     else:
@@ -314,6 +323,9 @@ class InputsPanel(Widget):
             for i, card in enumerate(self._cards)
             if i != self._active_index
         )
+
+    def on_resize(self, event) -> None:
+        self._refresh_display()
 
     def _refresh_display(self) -> None:
         if not self._cards:
