@@ -86,6 +86,7 @@ class InputsPanel(Widget):
         yield self._active
 
     def set_question_cards(self, cards: list[CompoundCard]) -> None:
+        had_cards = bool(self._cards)
         self._cards = list(cards)
         if self._cards:
             self.add_class("has-cards")
@@ -97,6 +98,10 @@ class InputsPanel(Widget):
             self._other_text = {}
             self._submit_armed = False
             self._editing_notes = False
+            try:
+                self.focus()
+            except Exception:
+                pass
             self._refresh_display()
         else:
             self.remove_class("has-cards")
@@ -292,9 +297,18 @@ class InputsPanel(Widget):
         lines.append("")
         notes_text = self._notes.get(qi, "")
         if self._editing_notes:
-            lines.append(f"  ▸ notes: {notes_text}▏")
+            note_lines = notes_text.split("\n")
+            lines.append(f"  ▸ notes: {note_lines[0]}{'▏' if len(note_lines) == 1 else ''}")
+            for nl in note_lines[1:]:
+                lines.append(f"           {nl}")
+            if len(note_lines) > 1:
+                lines[-1] += "▏"
+        elif notes_text:
+            for i, nl in enumerate(notes_text.split("\n")):
+                prefix = "  [dim]  notes: " if i == 0 else "           "
+                lines.append(f"{prefix}{nl}[/dim]" if i == 0 else f"  [dim]       {nl}[/dim]")
         else:
-            lines.append(f"  [dim]  notes: {notes_text}[/dim]")
+            lines.append(f"  [dim]  notes:[/dim]")
         return lines
 
     def render_active_card(self) -> str:
@@ -358,6 +372,10 @@ class InputsPanel(Widget):
         elif event.key == "shift+down":
             self.navigate_card(1)
             event.stop()
+        elif event.key in ("up", "escape") and typing_notes:
+            self._editing_notes = False
+            self._refresh_display()
+            event.stop()
         elif event.key == "up":
             self.select_option(-1)
             event.stop()
@@ -373,6 +391,10 @@ class InputsPanel(Widget):
         elif event.key == "space" and not typing_other and not typing_notes:
             self.toggle_option()
             event.stop()
+        elif event.key == "shift+enter" and typing_notes:
+            self._notes[qi] = self._notes.get(qi, "") + "\n"
+            self._refresh_display()
+            event.stop()
         elif event.key == "enter":
             if self._submit_armed:
                 self._submit_armed = False
@@ -386,11 +408,7 @@ class InputsPanel(Widget):
             self._refresh_display()
             event.stop()
         elif event.key == "escape":
-            if self._editing_notes:
-                self._editing_notes = False
-                self._refresh_display()
-            else:
-                self.app.query_one("#task-input").focus()
+            self.app.query_one("#task-input").focus()
             event.stop()
         elif event.key == "backspace" and (typing_other or typing_notes):
             if typing_notes:
