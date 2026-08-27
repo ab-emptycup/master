@@ -219,15 +219,15 @@ class AgentAdapter(ModelAdapter):
     async def review(self, result, *, cwd):
         await self._ensure_client(cwd)
         response = await self._query(
-            f"Review the changes. Run tests and lint. "
-            f"Report any issues found.\n\n"
-            f"Files changed: {result.files_changed}"
+            f"Review the changes. Run tests and lint.\n"
+            f"Files changed: {result.files_changed}\n\n"
+            f"End your review with exactly one line:\n"
+            f"VERDICT: PASS\n"
+            f"or\n"
+            f"VERDICT: FAIL\n"
         )
-        has_issues = any(
-            word in response.lower()
-            for word in ("fail", "error", "issue", "broken")
-        )
-        return ReviewResult(approved=not has_issues)
+        approved = "VERDICT: PASS" in response.upper()
+        return ReviewResult(approved=approved)
 
     async def rework(self, issues: list[str], *, cwd):
         prompt = "Review found these issues:\n" + "\n".join(f"- {i}" for i in issues)

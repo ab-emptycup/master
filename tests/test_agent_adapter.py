@@ -130,7 +130,7 @@ async def test_review_detects_issues():
     with (
         patch.object(
             adapter, "_query", new_callable=AsyncMock,
-            return_value="Found 2 test failures in test_auth.py",
+            return_value="Found 2 test failures in test_auth.py\nVERDICT: FAIL",
         ),
         patch.object(adapter, "_ensure_client", new_callable=AsyncMock),
     ):
@@ -150,7 +150,7 @@ async def test_review_approves_clean():
     with (
         patch.object(
             adapter, "_query", new_callable=AsyncMock,
-            return_value="All tests pass. Lint clean. Changes look good.",
+            return_value="All tests pass. Lint clean. Changes look good.\nVERDICT: PASS",
         ),
         patch.object(adapter, "_ensure_client", new_callable=AsyncMock),
     ):
