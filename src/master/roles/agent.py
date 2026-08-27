@@ -247,43 +247,44 @@ class Agent:
                     summary="", error=result.error,
                 )
 
-            # Scope exhausted with only explore/design result
-            if isinstance(result, (ExploreResult, DesignResult)):
+            # Loop: keep asking what to do while result is explore/design
+            while isinstance(result, (ExploreResult, DesignResult)):
                 last_phase = task.scope[-1] if task.scope else "explore"
                 next_action = await self._ask_scope_expansion(
                     task, last_phase, result.summary,
                 )
-                if next_action and next_action != "done":
-                    idx = (
-                        PHASE_ORDER.index(next_action)
-                        if next_action in PHASE_ORDER else -1
-                    )
-                    new_phases = (
-                        ("explore",) if next_action == "explore"
-                        else (PHASE_ORDER[idx:] if idx >= 0 else ())
-                    )
-                    if new_phases:
-                        await self._store.execute(
-                            "UPDATE tasks SET scope = ? WHERE id = ?",
-                            (",".join(task.scope + new_phases), task.id),
-                        )
-                        result, plan_result = await self._run_phases(
-                            adapter, new_phases, task, wt_path, plan_result,
-                        )
+                if not next_action or next_action == "done":
+                    break
+                idx = (
+                    PHASE_ORDER.index(next_action)
+                    if next_action in PHASE_ORDER else -1
+                )
+                new_phases = (
+                    ("explore",) if next_action == "explore"
+                    else (PHASE_ORDER[idx:] if idx >= 0 else ())
+                )
+                if not new_phases:
+                    break
+                await self._store.execute(
+                    "UPDATE tasks SET scope = ? WHERE id = ?",
+                    (",".join(task.scope + new_phases), task.id),
+                )
+                result, plan_result = await self._run_phases(
+                    adapter, new_phases, task, wt_path, plan_result,
+                )
 
-                        # Check for failure from expanded phases
-                        if isinstance(result, ImplementResult) and not result.success:
-                            await self._set_status(task.id, TaskStatus.FAILED)
-                            await self._bus.emit(
-                                EventType.TASK_FAILED, task_id=task.id,
-                                data={"error": result.error or "execution failed"},
-                            )
-                            return TaskResult(
-                                task_id=task.id, success=False,
-                                summary="", error=result.error,
-                            )
+                if isinstance(result, ImplementResult) and not result.success:
+                    await self._set_status(task.id, TaskStatus.FAILED)
+                    await self._bus.emit(
+                        EventType.TASK_FAILED, task_id=task.id,
+                        data={"error": result.error or "execution failed"},
+                    )
+                    return TaskResult(
+                        task_id=task.id, success=False,
+                        summary="", error=result.error,
+                    )
 
-                if not isinstance(result, ImplementResult):
+            if not isinstance(result, ImplementResult):
                     # Ensure valid transition path to DONE
                     row = await self._store.fetch_one(
                         "SELECT status FROM tasks WHERE id = ?", (task.id,),
