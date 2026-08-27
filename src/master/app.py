@@ -519,7 +519,7 @@ class MasterApp:
         query = (
             "SELECT t.id, t.project, t.status, t.summary, "
             "t.output_tokens, t.input_tokens, "
-            "t.target_ref, "
+            "t.target_ref, t.kind, t.scope, "
             "(SELECT COUNT(*) FROM workers w WHERE w.task_id = t.id "
             " AND w.status IN ('starting', 'running')) as active_workers "
             f"FROM tasks t {where} "
@@ -568,6 +568,7 @@ class MasterApp:
 
     def _render_task_line(self, row: Any, indent: str = "  ") -> Text:
         status = row["status"]
+        kind = row.get("kind") or "feature"
         is_terminal = status in ("done", "failed", "cancelled")
         token_count = (
             row.get("output_tokens", 0) if is_terminal
@@ -575,15 +576,14 @@ class MasterApp:
         )
         tokens = _format_tokens(token_count)
         summary = row["summary"]
+        kind_icon = {"research": "🔍", "bug": "🐛", "chore": "🔧"}.get(kind, "☐")
         if status in ("done", "failed", "cancelled"):
             icon = "✓" if status == "done" else "✗"
             label = f"{indent}{icon} {summary}{tokens}"
         else:
             workers = f" [{row['active_workers']}w]" if row["active_workers"] else ""
-            label = f"{indent}☐ {summary}{workers}{tokens}"
+            label = f"{indent}{kind_icon} {summary}{workers}{tokens}"
         style = _TASK_STATUS_STYLES.get(status, "dim")
-        if "explore" in (row.get("scope") or "") and "implement" not in (row.get("scope") or ""):
-            style = "purple"
         line = Text(label, style=style, no_wrap=True)
         if tokens:
             line.stylize("grey50", len(label) - len(tokens))
