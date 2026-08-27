@@ -155,6 +155,11 @@ class MasterTUI(App):
         if not inputs.has_class("has-cards"):
             return
         if inputs.has_focus:
+            # If card has multiple tabs, cycle tabs instead of toggling away
+            card = inputs.active_card
+            if card and len(card.questions) > 1:
+                inputs.navigate_question(1)
+                return
             self.query_one("#task-input", InputPanel).focus()
         else:
             inputs.focus()

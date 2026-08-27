@@ -65,16 +65,14 @@ class SessionAdapter(ModelAdapter):
         await self._ensure_session(cwd)
         response = await self._send(
             f"Explore this: {task_summary}\n\n"
-            f"Report only what you find. Do NOT propose solutions, plans, or next steps.\n"
-            f"Just describe the current state.\n\n"
+            f"Focus on user experience — what does the user see and do?\n"
+            f"Only mention code/files if the user explicitly asked for details.\n"
+            f"Report only what you find. Do NOT propose solutions.\n\n"
             f"FORMAT RULES:\n"
             f"- Use as few markdown ## sections as possible.\n"
-            f"- Section headings: 1-2 words only (e.g. 'Structure', 'State', 'Gaps').\n"
-            f"- No section may exceed 30 lines.\n"
-            f"- Keep bullets short — one fact per bullet, max 1 line.\n"
-            f"  Split long bullets into sub-bullets.\n"
+            f"- Section headings: 1-2 words only.\n"
+            f"- No section may exceed 30 lines. Bullets under 80 chars.\n"
             f"- No preamble before the first ## heading.\n"
-            f"- Include relevant file paths and branch names.\n"
             f"- End with an 'Open questions' section if anything is unclear.\n"
         )
         return ExploreResult(summary=response, raw=response)

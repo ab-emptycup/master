@@ -153,18 +153,20 @@ class AgentAdapter(ModelAdapter):
         await self._ensure_client(cwd)
         response = await self._query(
             f"Explore this:\n{task_summary}\n\n"
-            f"Read the relevant code. Report only what you find.\n"
-            f"Do NOT propose solutions, plans, or next steps.\n"
-            f"Do NOT suggest what to build or fix.\n"
-            f"Just describe the current state.\n\n"
+            f"FOCUS ON USER EXPERIENCE:\n"
+            f"- What does the user see and do? Describe the flow, screens, interactions.\n"
+            f"- What works well? What feels broken or confusing?\n"
+            f"- Run the app if possible. Report what you observe, not just what the code says.\n"
+            f"- Only mention code files, architecture, or implementation details if the user\n"
+            f"  explicitly asked for them. Default to UX-level findings.\n\n"
+            f"Report only what you find. Do NOT propose solutions or next steps.\n\n"
             f"FORMAT RULES:\n"
             f"- Use as few markdown ## sections as possible.\n"
-            f"- Section headings: 1-2 words only (e.g. 'Structure', 'State', 'Gaps').\n"
+            f"- Section headings: 1-2 words only (e.g. 'Flow', 'Gaps', 'UX issues').\n"
             f"- No section may exceed 30 lines.\n"
             f"- Keep bullets SHORT — under 80 chars each. One fact per bullet.\n"
             f"  If a bullet exceeds 80 chars, split into sub-bullets.\n"
             f"- No preamble before the first ## heading.\n"
-            f"- Include relevant file paths and branch names.\n"
             f"- End with an 'Open questions' section if anything is unclear.\n"
         )
         return ExploreResult(summary=response, raw=response)

@@ -51,13 +51,13 @@ class APIAdapter(ModelAdapter):
     async def explore(self, task_summary, *, cwd):
         response = await self._call(
             f"Explore this: {task_summary}\n\n"
-            f"Report only what you find. Do NOT propose solutions or plans.\n"
-            f"Present findings as a brief with as few markdown ## sections as possible.\n"
-            f"Section headings: 1-2 words only. No section may exceed 30 lines.\n"
-            f"Keep bullets short — one fact per bullet. No preamble before first heading.\n"
-            f"Include relevant file paths and branch names.\n"
+            f"Focus on user experience — what does the user see and do?\n"
+            f"Only mention code/files if explicitly asked.\n"
+            f"Report only what you find. No solutions or plans.\n"
+            f"Use as few ## sections as possible, 1-2 word headings.\n"
+            f"Bullets under 80 chars. No preamble before first heading.\n"
             f"End with 'Open questions' if anything is unclear.",
-            system="You are a code researcher. Report findings only, no recommendations.",
+            system="You are a UX researcher. Report findings only, no recommendations.",
         )
         return ExploreResult(summary=response, raw=response)
 
