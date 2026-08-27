@@ -57,39 +57,7 @@ def router(store: Store, bus: EventBus, mock_pool: SessionPool,
     return MasterRouter(store, bus, pool=mock_pool, projects=projects, batch_window=0.01)
 
 
-# --- Rule matching (returns single-item list) ---
-
-@pytest.mark.asyncio
-async def test_route_by_project_name(router: MasterRouter) -> None:
-    items = await router.route("myapp: add login page")
-    assert len(items) == 1
-    assert items[0].project == "myapp"
-    assert items[0].summary == "add login page"
-
-
-@pytest.mark.asyncio
-async def test_route_by_alias(router: MasterRouter) -> None:
-    items = await router.route("be: fix api response")
-    assert len(items) == 1
-    assert items[0].project == "backend"
-    assert items[0].summary == "fix api response"
-
-
-@pytest.mark.asyncio
-async def test_route_by_alias_prefix(router: MasterRouter) -> None:
-    items = await router.route("ma add tests")
-    assert len(items) == 1
-    assert items[0].project == "myapp"
-    assert items[0].summary == "add tests"
-
-
-@pytest.mark.asyncio
-async def test_colon_matching_case_insensitive(router: MasterRouter) -> None:
-    items = await router.route("MyApp: test case insensitivity")
-    assert items[0].project == "myapp"
-
-
-# --- LLM classification (single task, legacy format compat) ---
+# --- LLM classification ---
 
 @pytest.mark.asyncio
 async def test_route_single_project_uses_llm(
@@ -156,7 +124,7 @@ async def test_route_emits_events(router: MasterRouter, bus: EventBus) -> None:
 async def test_route_emits_routed_with_method(router: MasterRouter, bus: EventBus) -> None:
     await router.route("myapp: add login")
     routed = await bus.query(types=[EventType.INPUT_ROUTED])
-    assert routed[0].data["method"] == "rule"
+    assert routed[0].data["method"] == "llm"
 
 
 @pytest.mark.asyncio

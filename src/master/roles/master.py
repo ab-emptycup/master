@@ -45,14 +45,6 @@ class MasterRouter:
     ) -> list[RouteResult]:
         await self._bus.emit(EventType.INPUT_RECEIVED, data={"text": text})
 
-        match = self._rule_match(text)
-        if match:
-            await self._bus.emit(
-                EventType.INPUT_ROUTED, project=match.project,
-                data={"summary": match.summary, "method": "rule"},
-            )
-            return [match]
-
         items = await self._llm_classify(text, task_id=task_id)
         for item in items:
             if item.action == RouteAction.ANSWER:
@@ -78,26 +70,6 @@ class MasterRouter:
                 )
         return items
 
-    def _rule_match(self, text: str) -> RouteResult | None:
-        colon_match = re.match(r"^(\w+)\s*:\s*(.+)$", text, re.DOTALL)
-        if colon_match:
-            prefix = colon_match.group(1).casefold()
-            rest = colon_match.group(2).strip()
-            for project in self._projects:
-                names = (project.name,) + project.aliases
-                if prefix in (n.casefold() for n in names):
-                    return RouteResult(project=project.name, summary=rest)
-
-        words = text.strip().split(None, 1)
-        if len(words) >= 1:
-            first = words[0].casefold()
-            for project in self._projects:
-                names = (project.name,) + project.aliases
-                if first in (n.casefold() for n in names):
-                    rest = words[1] if len(words) > 1 else text
-                    return RouteResult(project=project.name, summary=rest)
-
-        return None
 
     def _parse_item(self, data: dict, original_text: str) -> RouteResult:
         raw_action = data.get("action", "task")

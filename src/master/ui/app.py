@@ -127,7 +127,9 @@ class MasterTUI(App):
 
     def on_input_panel_submitted(self, event: InputPanel.Submitted) -> None:
         if event.mode == "task":
-            self.query_one("#stream", StreamPanel).append_line(Text(f"▸ {event.text}"))
+            lines = event.text.split("\n")
+            echo = "\n  ".join(lines)
+            self.query_one("#stream", StreamPanel).append_line(Text(f"▸ {echo}"))
             if self._on_input:
                 result = self._on_input(event.text)
                 if asyncio.iscoroutine(result):
