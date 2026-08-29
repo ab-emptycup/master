@@ -58,13 +58,14 @@ class WorktreeManager:
         wt_path.parent.mkdir(parents=True, exist_ok=True)
         branch = self.branch_name(task_id, 0)
 
-        # Prefer project CLI's worktree create if available
+        # Prefer project CLI with --at to control worktree location
         if cli:
             cli_bin = project_path / ".venv" / "bin" / cli
             if cli_bin.exists():
                 async with self._lock:
                     await self._run_shell(
-                        f"{cli_bin} worktree create {task_id}",
+                        f"{cli_bin} worktree create {task_id}"
+                        f" --at {wt_path} --from {base_ref}",
                         cwd=project_path, task_id=task_id,
                     )
                 return wt_path

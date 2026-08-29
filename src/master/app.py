@@ -575,9 +575,9 @@ class MasterApp:
                 branch = "main"
 
         # Auto-detect project CLI and bootstrap
-        from master.config import detect_project_cli, detect_bootstrap
+        from master.config import detect_bootstrap, detect_project_cli
         cli = detect_project_cli(path)
-        bootstrap = detect_bootstrap(path)
+        bootstrap = detect_bootstrap(path) if not cli else None
 
         project = ProjectConfig(
             name=name, path=path,
@@ -597,12 +597,12 @@ class MasterApp:
         toml_path = self._config.root / "master.toml"
         self._config.save(toml_path)
 
-        details = []
         if cli:
-            details.append(f"cli: {cli}")
-        if bootstrap:
-            details.append("bootstrap: auto-detected")
-        detail_str = f" ({', '.join(details)})" if details else ""
+            detail_str = f" (cli: {cli} worktree create --at)"
+        elif bootstrap:
+            detail_str = " (bootstrap: auto-detected)"
+        else:
+            detail_str = ""
 
         if self._tui:
             self._tui.add_event(

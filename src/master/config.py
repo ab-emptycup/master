@@ -65,12 +65,11 @@ def _find_console_scripts(project_path: Path) -> list[str]:
 
 
 def detect_project_cli(project_path: Path) -> str | None:
-    """Find a project CLI that has 'worktree create' support."""
+    """Find a project CLI that supports 'worktree create'."""
     venv_bin = project_path / ".venv" / "bin"
     if not venv_bin.is_dir():
         return None
-    candidates = _find_console_scripts(project_path)
-    for name in candidates:
+    for name in _find_console_scripts(project_path):
         cli_bin = venv_bin / name
         if not cli_bin.exists():
             continue
@@ -87,21 +86,25 @@ def detect_project_cli(project_path: Path) -> str | None:
 
 
 def detect_bootstrap(project_path: Path) -> str | None:
-    """Auto-detect a bootstrap command from project structure."""
+    """Auto-detect a bootstrap command from project structure.
+
+    Fallback when no project CLI with 'worktree create --at' is available.
+    """
     parts: list[str] = []
-    # Python venv + deps
     has_pyproject = (project_path / "pyproject.toml").exists()
     has_setup_py = (project_path / "setup.py").exists()
     has_requirements = (project_path / "requirements.txt").exists()
     if has_pyproject or has_setup_py or has_requirements:
         parts.append("python -m venv .venv")
         if has_pyproject:
-            parts.append(".venv/bin/pip install -e '.[dev]' 2>/dev/null || .venv/bin/pip install -e .")
+            parts.append(
+                ".venv/bin/pip install -e '.[dev]' 2>/dev/null"
+                " || .venv/bin/pip install -e ."
+            )
         elif has_setup_py:
             parts.append(".venv/bin/pip install -e .")
         if has_requirements:
             parts.append(".venv/bin/pip install -r requirements.txt")
-    # Node deps
     if (project_path / "package.json").exists():
         parts.append("npm install")
     return " && ".join(parts) if parts else None

@@ -32,8 +32,11 @@ def _pip(venv_path: Path, *args: str, cwd: Path | None = None) -> subprocess.Com
     )
 
 
-def create(project_path: Path, project_name: str, name: str, from_branch: str) -> int:
-    wt = worktree_path(project_path, project_name, name)
+def create(
+    project_path: Path, project_name: str, name: str,
+    from_branch: str, at: Path | None = None,
+) -> int:
+    wt = Path(at) if at else worktree_path(project_path, project_name, name)
     if wt.exists():
         print(f"error: {wt} already exists", file=sys.stderr)
         return 1

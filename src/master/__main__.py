@@ -117,6 +117,7 @@ def build_parser() -> argparse.ArgumentParser:
     wt_create.add_argument(
         "--from", dest="from_branch", default="main", help="base branch (default: main)",
     )
+    wt_create.add_argument("--at", type=Path, help="worktree path (default: projects/<project>/<name>)")
     wt_create.add_argument("--project", help="project name (default: first project)")
     wt_destroy = worktree_sub.add_parser("destroy", help="remove worktree, branch, and venv")
     wt_destroy.add_argument("name", help="worktree / branch name")
@@ -366,7 +367,7 @@ def _worktree(config: MasterConfig, args: argparse.Namespace) -> int:
 
     project = config.project(args.project) if args.project else config.projects[0]
     if args.worktree_command == "create":
-        return create(project.path, project.name, args.name, args.from_branch)
+        return create(project.path, project.name, args.name, args.from_branch, at=args.at)
     if args.worktree_command == "destroy":
         return destroy(project.path, project.name, args.name)
     if args.worktree_command == "bootstrap":
