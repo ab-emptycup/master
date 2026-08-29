@@ -111,5 +111,12 @@ class ModelAdapter(ABC):
     ) -> ImplementResult:
         """Re-implement to address review findings. Adapter-specific."""
 
+    def tokens(self) -> tuple[int, int]:
+        """Cumulative (input, output) tokens for this task.
+
+        Adapters whose spend is already persisted elsewhere return (0, 0).
+        """
+        return (0, 0)
+
     async def shutdown(self) -> None:  # noqa: B027
         """Release resources. Override in subclasses if needed."""

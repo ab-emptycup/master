@@ -133,8 +133,38 @@ class Agent:
         self._workers = workers
         self._worktree_path: Path | None = None
         self._adapter = None
+        self._tokens_flushed: tuple[int, int] = (0, 0)
+
+    async def _flush_tokens(self, adapter, task_id: str) -> None:
+        """Persist the adapter's token spend since the last flush.
+
+        Telemetry must never fail a task, so every error here is swallowed.
+        """
+        try:
+            inp, out = (int(v) for v in adapter.tokens())
+            delta_in = inp - self._tokens_flushed[0]
+            delta_out = out - self._tokens_flushed[1]
+            if delta_in <= 0 and delta_out <= 0:
+                return
+            self._tokens_flushed = (inp, out)
+            await self._store.execute(
+                "UPDATE tasks SET input_tokens = input_tokens + ?, "
+                "output_tokens = output_tokens + ? WHERE id = ?",
+                (max(0, delta_in), max(0, delta_out), task_id),
+            )
+        except Exception:
+            logger.debug("token flush failed for task %s", task_id, exc_info=True)
 
     async def _run_phases(self, adapter, phases, task, wt_path, plan_result=None):
+        """Walk scope phases, flushing token spend even on early return or failure."""
+        try:
+            return await self._walk_phases(
+                adapter, phases, task, wt_path, plan_result,
+            )
+        finally:
+            await self._flush_tokens(adapter, task.id)
+
+    async def _walk_phases(self, adapter, phases, task, wt_path, plan_result=None):
         """Walk scope phases, calling adapter methods with events and status transitions."""
         result = None
         for phase in phases:
@@ -193,6 +223,7 @@ class Agent:
                     )
                     result = ImplementResult(success=False, summary="", error=error)
                     return result, plan_result
+            await self._flush_tokens(adapter, task.id)
         return result, plan_result
 
     async def run(self, task: Task) -> TaskResult:
@@ -209,6 +240,7 @@ class Agent:
             workers=self._workers,
         )
         self._adapter = adapter
+        self._tokens_flushed = (0, 0)
         try:
             await self._set_status(task.id, TaskStatus.PLANNING)
 

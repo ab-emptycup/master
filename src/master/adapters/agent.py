@@ -27,6 +27,12 @@ logger = logging.getLogger(__name__)
 FULL_TOOLS = ["Read", "Write", "Edit", "Bash", "Grep", "Glob"]
 
 
+def _usage_get(usage, key: str) -> int:
+    """Read a usage field. The SDK returns a dict on some versions, an object on others."""
+    value = usage.get(key, 0) if isinstance(usage, dict) else getattr(usage, key, 0)
+    return value if isinstance(value, int) else 0
+
+
 class AgentAdapter(ModelAdapter):
     """ModelAdapter backed by the Claude Agent SDK.
 
@@ -47,6 +53,10 @@ class AgentAdapter(ModelAdapter):
         self._client = None
         self._input_tokens = 0
         self._output_tokens = 0
+        self._cache_read_tokens = 0
+
+    def tokens(self) -> tuple[int, int]:
+        return (self._input_tokens, self._output_tokens)
 
     async def _ensure_client(self, cwd: Path, permission_mode: str = "bypassPermissions"):
         """Lazily create the SDK client on first use."""
@@ -93,12 +103,11 @@ class AgentAdapter(ModelAdapter):
                         text_parts.append(block.text)
             elif cls_name == "ResultMessage" and hasattr(message, "usage") and message.usage:
                 usage = message.usage
-                if isinstance(usage, dict):
-                    self._input_tokens += usage.get("input_tokens", 0)
-                    self._input_tokens += usage.get(
-                        "cache_read_input_tokens", 0,
-                    )
-                    self._output_tokens += usage.get("output_tokens", 0)
+                self._input_tokens += _usage_get(usage, "input_tokens")
+                self._output_tokens += _usage_get(usage, "output_tokens")
+                self._cache_read_tokens += _usage_get(
+                    usage, "cache_read_input_tokens",
+                )
         return "\n".join(text_parts)
 
     async def _handle_tool_permission(self, tool_name, input_data, context):

@@ -69,3 +69,32 @@ async def test_send_tracks_input_tokens(
 
     row = await store.fetch_one("SELECT input_tokens, output_tokens FROM tasks WHERE id = 't1'")
     assert row["input_tokens"] == 500
+
+
+# --- queue rendering ---
+
+
+def _render(**row):
+    from master.app import MasterApp
+
+    base = {
+        "status": "running", "kind": "feature", "summary": "a task",
+        "active_workers": 0, "input_tokens": 0, "output_tokens": 0,
+    }
+    app = MasterApp.__new__(MasterApp)
+    return MasterApp._render_task_line(app, {**base, **row}).plain
+
+
+def test_active_task_shows_input_plus_output() -> None:
+    assert _render(input_tokens=12_000, output_tokens=3_000).endswith(" [15.0K]")
+
+
+def test_finished_task_shows_input_plus_output() -> None:
+    """Terminal rows must not silently drop the input side."""
+    assert _render(
+        status="done", input_tokens=12_000, output_tokens=3_000,
+    ).endswith(" [15.0K]")
+
+
+def test_zero_tokens_renders_no_suffix() -> None:
+    assert _render().endswith("a task")

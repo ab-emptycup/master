@@ -920,11 +920,7 @@ class MasterApp:
     def _render_task_line(self, row: Any, indent: str = "  ") -> Text:
         status = row["status"]
         kind = row.get("kind") or "feature"
-        is_terminal = status in ("done", "failed", "cancelled")
-        token_count = (
-            row.get("output_tokens", 0) if is_terminal
-            else row.get("input_tokens", 0)
-        )
+        token_count = row.get("input_tokens", 0) + row.get("output_tokens", 0)
         tokens = _format_tokens(token_count)
         summary = row["summary"]
         kind_icon = {"research": "🔍", "bug": "🐛", "chore": "🔧"}.get(kind, "☐")

@@ -32,6 +32,11 @@ class APIAdapter(ModelAdapter):
         super().__init__(inbox=inbox, task_id=task_id)
         self._model = model
         self._client = None
+        self._input_tokens = 0
+        self._output_tokens = 0
+
+    def tokens(self) -> tuple[int, int]:
+        return (self._input_tokens, self._output_tokens)
 
     async def _call(self, prompt: str, system: str | None = None) -> str:
         if self._client is None:
@@ -43,6 +48,10 @@ class APIAdapter(ModelAdapter):
             messages=[{"role": "user", "content": prompt}],
             **({"system": system} if system else {}),
         )
+        usage = getattr(response, "usage", None)
+        if usage is not None:
+            self._input_tokens += getattr(usage, "input_tokens", 0) or 0
+            self._output_tokens += getattr(usage, "output_tokens", 0) or 0
         return "\n".join(
             b.text for b in response.content
             if getattr(b, "type", None) == "text"
