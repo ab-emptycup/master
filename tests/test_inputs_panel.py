@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 from master.core.entities import CompoundCard, Question
 
 
@@ -303,3 +305,71 @@ def test_active_tab_starts_on_first_question() -> None:
     panel.set_question_cards([card])
     rendered = panel.render_active_card()
     assert "LRU" in rendered  # Q1 options visible immediately
+
+
+# --- notes rendering: wrapped-line indentation ---
+
+NOTES_COL = 11
+
+
+def _visible(line: str) -> str:
+    """Strip Rich markup tags so column positions can be measured."""
+    return re.sub(r"\[/?[a-z][a-z ]*\]", "", line)
+
+
+def _notes_rows(panel) -> list[str]:
+    """Visible note rows: the 'notes:' row plus its continuation rows.
+
+    Notes are rendered last, so the block runs to the end of the card.
+    """
+    rows = [_visible(line) for line in panel.render_active_card().split("\n")]
+    start = next(i for i, r in enumerate(rows) if "notes:" in r)
+    return rows[start:]
+
+
+def _panel_with_note(note: str, width: int = 50, editing: bool = False):
+    from master.ui.inputs_panel import InputsPanel
+    panel = InputsPanel()
+    panel.set_question_cards([_make_question_card()])
+    panel._notes[0] = note
+    panel._editing_notes = editing
+    panel._panel_width = lambda: width
+    return panel
+
+
+def test_long_notes_wrap_with_hanging_indent() -> None:
+    note = "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima"
+    rows = _notes_rows(_panel_with_note(note, width=50))
+    assert len(rows) > 1, "long note should wrap onto multiple rows"
+    for row in rows[1:]:
+        assert row.startswith(" " * NOTES_COL)
+        assert row[NOTES_COL] != " "
+    for row in rows:
+        assert len(row) <= 50
+
+
+def test_notes_explicit_newlines_align_with_first_line() -> None:
+    rows = _notes_rows(_panel_with_note("first\nsecond"))
+    assert rows[0].index("first") == NOTES_COL
+    assert rows[1].index("second") == NOTES_COL
+
+
+def test_notes_blank_line_preserved() -> None:
+    rows = _notes_rows(_panel_with_note("a\n\nb"))
+    assert len(rows) == 3
+    assert rows[0].strip().endswith("a")
+    assert rows[1].strip() == ""
+    assert rows[2].strip() == "b"
+
+
+def test_editing_notes_cursor_on_last_wrapped_line() -> None:
+    note = "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima"
+    rows = _notes_rows(_panel_with_note(note, width=50, editing=True))
+    assert len(rows) > 1
+    assert rows[-1].endswith("▏")
+    assert "▏" not in "".join(rows[:-1])
+
+
+def test_empty_notes_row_unchanged() -> None:
+    assert _notes_rows(_panel_with_note(""))[0].rstrip() == "    notes:"
+    assert _notes_rows(_panel_with_note("", editing=True))[0].rstrip() == "  ▸ notes: ▏"

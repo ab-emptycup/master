@@ -13,6 +13,8 @@ from master.core.entities import Answer, CompoundCard, Question
 
 CONTEXT_WRAP_WIDTH = 60
 DIVIDER = "───"
+# Visible column where note text starts: "  " + "▸ "/"  " + "notes: "
+NOTES_INDENT = 11
 
 
 def _md_to_rich(line: str) -> str:
@@ -246,9 +248,7 @@ class InputsPanel(Widget):
 
         if not q.options and q.descriptions:
             # Display-only section: wrap bullets to panel width
-            pw = self.size.width
-            if pw <= 0:
-                pw = self._active.size.width if self._active.size.width > 0 else 0
+            pw = self._panel_width()
             # 2-char left indent on all lines
             wrap_width = max(pw - 2, 40) if pw > 0 else 120
             for desc in q.descriptions:
@@ -295,21 +295,39 @@ class InputsPanel(Widget):
                     lines.append(f"      [dim]{q.descriptions[j]}[/dim]")
 
         lines.append("")
-        notes_text = self._notes.get(qi, "")
-        if self._editing_notes:
-            note_lines = notes_text.split("\n")
-            lines.append(f"  ▸ notes: {note_lines[0]}{'▏' if len(note_lines) == 1 else ''}")
-            for nl in note_lines[1:]:
-                lines.append(f"           {nl}")
-            if len(note_lines) > 1:
-                lines[-1] += "▏"
-        elif notes_text:
-            for i, nl in enumerate(notes_text.split("\n")):
-                prefix = "  [dim]  notes: " if i == 0 else "           "
-                lines.append(f"{prefix}{nl}[/dim]" if i == 0 else f"  [dim]       {nl}[/dim]")
-        else:
-            lines.append(f"  [dim]  notes:[/dim]")
+        lines.extend(self._render_notes_lines(qi))
         return lines
+
+    def _panel_width(self) -> int:
+        pw = self.size.width
+        if pw <= 0:
+            pw = self._active.size.width if self._active.size.width > 0 else 0
+        return pw
+
+    def _render_notes_lines(self, qi: int) -> list[str]:
+        """Notes row with a hanging indent: wrapped text aligns under the label."""
+        notes_text = self._notes.get(qi, "")
+        editing = self._editing_notes
+        label = "  ▸ notes: " if editing else "  [dim]  notes: "
+        if not notes_text:
+            return [f"{label}▏"] if editing else ["  [dim]  notes:[/dim]"]
+
+        pw = self._panel_width()
+        wrap_width = max(pw - NOTES_INDENT, 20) if pw > 0 else 120 - NOTES_INDENT
+        visual: list[str] = []
+        for logical in notes_text.split("\n"):
+            # `or [""]` keeps blank lines, which textwrap.wrap drops
+            visual.extend(textwrap.wrap(logical, width=wrap_width) or [""])
+
+        cont = " " * NOTES_INDENT
+        out = [f"{label}{visual[0]}"]
+        for text in visual[1:]:
+            out.append(f"{cont}{text}" if editing else f"  [dim]{cont[2:]}{text}[/dim]")
+        if editing:
+            out[-1] += "▏"
+        else:
+            out[0] += "[/dim]"
+        return out
 
     def render_active_card(self) -> str:
         card = self.active_card
