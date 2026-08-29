@@ -29,25 +29,50 @@ async def run_git(*args: str, cwd: Path | None = None) -> str:
 
 
 class WorktreeManager:
-    def __init__(self, store: Store, bus: EventBus) -> None:
+    def __init__(self, store: Store, bus: EventBus, master_root: Path | None = None) -> None:
         self._store = store
         self._bus = bus
         self._lock = asyncio.Lock()
+        self._master_root = master_root
 
     def branch_name(self, task_id: str, worker_index: int) -> str:
         return f"m/{task_id}/{worker_index}"
 
-    def worktree_path(self, project_path: Path, task_id: str) -> Path:
+    def worktree_path(
+        self, project_path: Path, task_id: str, project_name: str | None = None,
+    ) -> Path:
+        if self._master_root and project_name:
+            return self._master_root / "projects" / project_name / task_id
         return project_path.parent / task_id
 
-    async def create(self, project_path: Path, task_id: str, base_ref: str = "HEAD") -> Path:
-        wt_path = self.worktree_path(project_path, task_id)
+    async def create(
+        self,
+        project_path: Path,
+        task_id: str,
+        base_ref: str = "HEAD",
+        project_name: str | None = None,
+        bootstrap: str | None = None,
+    ) -> Path:
+        wt_path = self.worktree_path(project_path, task_id, project_name)
+        wt_path.parent.mkdir(parents=True, exist_ok=True)
         branch = self.branch_name(task_id, 0)
         async with self._lock:
             await run_git(
                 "worktree", "add", "-b", branch, str(wt_path), base_ref,
                 cwd=project_path,
             )
+        if bootstrap:
+            proc = await asyncio.create_subprocess_shell(
+                bootstrap, cwd=wt_path,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            _, stderr = await proc.communicate()
+            if proc.returncode != 0:
+                await self._bus.emit(
+                    EventType.ROUTE_FAILED, task_id=task_id,
+                    data={"reason": f"bootstrap failed: {stderr.decode().strip()[:200]}"},
+                )
         return wt_path
 
     async def exists(self, task_id: str) -> bool:

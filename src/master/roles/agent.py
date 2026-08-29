@@ -104,6 +104,7 @@ class ProjectConfig:
     path: Path
     aliases: tuple[str, ...] = ()
     max_workers: int = 4
+    bootstrap: str | None = None
 
 
 class Agent:
@@ -213,6 +214,8 @@ class Agent:
             base_ref = task.target_ref or "HEAD"
             wt_path = await self._worktrees.create(
                 self._project.path, task.id, base_ref=base_ref,
+                project_name=self._project.name,
+                bootstrap=self._project.bootstrap,
             )
             self._worktree_path = wt_path
             await self._store.execute(

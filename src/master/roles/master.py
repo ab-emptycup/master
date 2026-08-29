@@ -155,16 +155,35 @@ class MasterRouter:
                 "ORDER BY id DESC LIMIT 50"
             )
 
-            # Discover branches per project
+            # Discover branches per project + config branches
             branch_info = ""
-            if self._worktrees:
-                for p in self._projects:
+            for p in self._projects:
+                known = list(p.branches) if hasattr(p, "branches") else []
+                if self._worktrees:
                     try:
-                        branches = await self._worktrees.discover_branches(p.path)
-                        if branches:
-                            branch_info += f"  {p.name} branches: {branches}\n"
+                        discovered = await self._worktrees.discover_branches(p.path)
+                        for b in discovered:
+                            if b not in known:
+                                known.append(b)
                     except Exception:
                         pass
+                default = getattr(p, "default_branch", None) or "main"
+                # Find last-used branch for this project
+                last_task = next(
+                    (t for t in tasks if t["project"] == p.name and t["status"] not in ("failed", "cancelled")),
+                    None,
+                )
+                last_branch = ""
+                if last_task:
+                    row = await self._store.fetch_one(
+                        "SELECT target_ref FROM tasks WHERE id = ?", (last_task["id"],),
+                    )
+                    if row and row["target_ref"]:
+                        last_branch = row["target_ref"]
+                parts = [f"  {p.name} (branches: {known}; default: {default})"]
+                if last_branch:
+                    parts.append(f"    last task branch: {last_branch}")
+                branch_info += "\n".join(parts) + "\n"
 
             # Only show active tasks — closed tasks are invisible to the router
             active_tasks = [
@@ -201,8 +220,10 @@ class MasterRouter:
                 "- research: explore, investigate, brainstorm, analyze — output is findings, not code.\n"
                 '  Any input starting with "explore" MUST be kind=research.\n'
                 "- chore: maintenance, cleanup, refactoring\n\n"
-                "target_ref: set to a branch name when the user wants work done on a"
-                " specific branch (e.g. v3, rnd). Null for the default branch.\n\n"
+                "target_ref: set to a branch name when the user mentions or implies a specific"
+                " branch. If no branch is mentioned, use the last task branch for that project."
+                " If no last task, use the project's default branch. Null only if genuinely"
+                " ambiguous.\n\n"
                 "TITLE RULES:\n"
                 "- Task summaries MUST be <= 40 characters.\n"
                 "- Preserve the user's original intent and scope exactly.\n"

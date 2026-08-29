@@ -3,13 +3,15 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import subprocess
 from contextlib import suppress
+from pathlib import Path
 from typing import Any
 
 from rich.text import Text
 
 from master.cli.socket import LiveServer
-from master.config import MasterConfig
+from master.config import MasterConfig, ProjectConfig
 from master.core.entities import Task, make_task_id
 from master.db.schema import initialize
 from master.db.store import Store
@@ -21,9 +23,9 @@ from master.inbox.manager import InboxManager
 from master.intelligence.experiences import ExperienceRecorder
 from master.intelligence.learnings import LearningExtractor
 from master.recovery.startup import StartupRecovery
-from master.roles.master import MasterRouter
 from master.roles.agent import Agent
 from master.roles.agent import ProjectConfig as AgentProjectConfig
+from master.roles.master import MasterRouter
 from master.roles.worker import WorkerPool
 from master.sessions.factory import create_routing_backend
 from master.sessions.pool import SessionPool
@@ -96,7 +98,7 @@ class MasterApp:
         self._pool = SessionPool(self._store, self._bus, backend)
         self._background_tasks.append(asyncio.create_task(self._pool.warmup()))
 
-        self._worktrees = WorktreeManager(self._store, self._bus)
+        self._worktrees = WorktreeManager(self._store, self._bus, master_root=self._config.root)
         self._workers = WorkerPool(
             self._store, self._bus, self._pool, model=self._config.models.worker,
         )
@@ -298,6 +300,18 @@ class MasterApp:
                 (task.id, task.project, task.status.value,
                  task.summary, task.target_ref, scope_str, kind),
             )
+            branch = task.target_ref or self._project_default_branch(task.project)
+            if self._bus:
+                await self._bus.emit(
+                    EventType.TASK_CREATED,
+                    project=task.project, task_id=task.id,
+                    data={"summary": task.summary, "branch": branch},
+                )
+            # Update project default_branch to last-used
+            if task.target_ref:
+                self._config = self._config.update_project(
+                    task.project, default_branch=task.target_ref,
+                )
             await self._supervisor.submit_task(task.id)
 
     async def _deliver_feedback(self, route) -> None:
@@ -359,6 +373,7 @@ class MasterApp:
             path=project_cfg.path,
             aliases=project_cfg.aliases,
             max_workers=project_cfg.max_workers,
+            bootstrap=project_cfg.bootstrap,
         )
         return Agent(
             self._store, self._bus,
@@ -395,6 +410,15 @@ class MasterApp:
             return
         if cmd == "/merge":
             await self._handle_merge(command)
+            return
+        if cmd == "/add":
+            await self._handle_add(command)
+            return
+        if cmd == "/cancel":
+            await self._handle_cancel(command)
+            return
+        if cmd == "/revert":
+            await self._handle_revert(command)
             return
         if self._bus:
             await self._bus.emit(
@@ -477,6 +501,278 @@ class MasterApp:
         self._queue_cleared = True
         if self._tui:
             self._tui.update_task_queue("  (no tasks)")
+
+    def _project_default_branch(self, project_name: str) -> str:
+        try:
+            p = self._config.project(project_name)
+            return p.default_branch or "main"
+        except KeyError:
+            return "main"
+
+    def _parse_add_arg(self, arg: str) -> tuple[str, str | None]:
+        """Parse '/add' argument into (target, branch). Branch is after last ':'."""
+        if ":" in arg:
+            target, branch = arg.rsplit(":", 1)
+            return target, branch
+        return arg, None
+
+    def _is_path(self, arg: str) -> bool:
+        return "/" in arg or arg.startswith("~") or arg.startswith(".")
+
+    async def _handle_add(self, command: str) -> None:
+        parts = command.split(maxsplit=1)
+        if len(parts) < 2:
+            if self._tui:
+                self._tui.add_event(
+                    None, "usage: /add <path>[:<branch>] or /add <project>:<branch>",
+                )
+            return
+        raw_arg = parts[1].strip()
+        target, branch = self._parse_add_arg(raw_arg)
+
+        if self._is_path(target):
+            await self._add_project(target, branch)
+        else:
+            await self._add_branch(target, branch)
+
+    async def _add_project(self, raw_path: str, branch: str | None) -> None:
+        path = Path(raw_path).expanduser().resolve()
+        if not path.is_dir():
+            if self._tui:
+                self._tui.add_event(None, f"✗ path does not exist: {path}")
+            return
+        # Validate it's a git repo
+        result = subprocess.run(
+            ["git", "rev-parse", "--git-dir"],
+            cwd=path, capture_output=True, text=True,
+        )
+        if result.returncode != 0:
+            if self._tui:
+                self._tui.add_event(None, f"✗ not a git repository: {path}")
+            return
+
+        name = path.name
+        if self._find_project(name):
+            if self._tui:
+                self._tui.add_event(None, f"✗ project '{name}' already exists")
+            return
+
+        # Detect default branch if not provided
+        if not branch:
+            for candidate in ("main", "master"):
+                check = subprocess.run(
+                    ["git", "rev-parse", "--verify", f"refs/heads/{candidate}"],
+                    cwd=path, capture_output=True,
+                )
+                if check.returncode == 0:
+                    branch = candidate
+                    break
+            if not branch:
+                branch = "main"
+
+        project = ProjectConfig(
+            name=name, path=path,
+            default_branch=branch, branches=(branch,),
+        )
+        self._config = self._config.add_project(project)
+
+        # Create symlink: projects/<name>/main -> actual checkout
+        symlink_dir = self._config.root / "projects" / name
+        symlink_dir.mkdir(parents=True, exist_ok=True)
+        symlink_path = symlink_dir / "main"
+        if not symlink_path.exists():
+            symlink_path.symlink_to(path)
+
+        # Persist
+        toml_path = self._config.root / "master.toml"
+        self._config.save(toml_path)
+
+        if self._tui:
+            self._tui.add_event(None, f"✓ added project '{name}' ({path}, branch: {branch})")
+
+    async def _add_branch(self, project_name: str, branch: str | None) -> None:
+        if not branch:
+            if self._tui:
+                self._tui.add_event(None, "usage: /add <project>:<branch>")
+            return
+        project = self._find_project(project_name)
+        if not project:
+            if self._tui:
+                self._tui.add_event(None, f"✗ unknown project: {project_name}")
+            return
+        # Validate branch exists
+        result = subprocess.run(
+            ["git", "rev-parse", "--verify", f"refs/heads/{branch}"],
+            cwd=project.path, capture_output=True,
+        )
+        if result.returncode != 0:
+            if self._tui:
+                self._tui.add_event(None, f"✗ branch '{branch}' not found in {project.name}")
+            return
+
+        branches = project.branches
+        if branch not in branches:
+            branches = branches + (branch,)
+        self._config = self._config.update_project(
+            project.name, branches=branches, default_branch=branch,
+        )
+        toml_path = self._config.root / "master.toml"
+        self._config.save(toml_path)
+
+        if self._tui:
+            self._tui.add_event(None, f"✓ {project.name}:{branch} — set as default branch")
+
+    async def _handle_cancel(self, command: str) -> None:
+        parts = command.split(maxsplit=1)
+        query = parts[1].strip() if len(parts) > 1 else None
+        task = await self._find_task(query, active_only=True)
+        if not task:
+            return
+        await self._confirm_and_act(
+            f'Cancel "{task["summary"]}"?',
+            task["id"],
+            self._do_cancel,
+        )
+
+    async def _handle_revert(self, command: str) -> None:
+        parts = command.split(maxsplit=1)
+        query = parts[1].strip() if len(parts) > 1 else None
+        task = await self._find_task(query, done_only=True)
+        if not task:
+            return
+        await self._confirm_and_act(
+            f'Revert "{task["summary"]}"?',
+            task["id"],
+            self._do_revert,
+        )
+
+    async def _find_task(
+        self, query: str | None, *, active_only: bool = False, done_only: bool = False,
+    ) -> dict | None:
+        if not self._store:
+            return None
+        if done_only:
+            status_filter = "status = 'done'"
+            order = "updated_at DESC"
+        elif active_only:
+            status_filter = "status NOT IN ('done', 'failed', 'cancelled')"
+            order = "created_at DESC"
+        else:
+            order = "created_at DESC"
+            status_filter = "1=1"
+
+        if query is None:
+            row = await self._store.fetch_one(
+                f"SELECT * FROM tasks WHERE {status_filter} ORDER BY {order} LIMIT 1",
+            )
+            if not row:
+                if self._tui:
+                    self._tui.add_event(None, "✗ no matching tasks")
+                return None
+            return dict(row)
+
+        # Try exact ID match
+        row = await self._store.fetch_one(
+            f"SELECT * FROM tasks WHERE id = ? AND {status_filter}", (query,),
+        )
+        if row:
+            return dict(row)
+
+        # Try queue position (1-indexed)
+        if query.isdigit():
+            idx = int(query) - 1
+            rows = await self._store.fetch_all(
+                f"SELECT * FROM tasks WHERE {status_filter} ORDER BY created_at",
+            )
+            if 0 <= idx < len(rows):
+                return dict(rows[idx])
+
+        # Fuzzy title match
+        rows = await self._store.fetch_all(
+            f"SELECT * FROM tasks WHERE {status_filter} AND "
+            "LOWER(summary) LIKE ? ORDER BY created_at DESC",
+            (f"%{query.lower()}%",),
+        )
+        if len(rows) == 1:
+            return dict(rows[0])
+        if len(rows) > 1:
+            if self._tui:
+                matches = ", ".join(f'"{r["summary"]}"' for r in rows[:5])
+                self._tui.add_event(None, f"✗ ambiguous — matches: {matches}")
+            return None
+
+        if self._tui:
+            self._tui.add_event(None, f"✗ no task matching: {query}")
+        return None
+
+    async def _confirm_and_act(self, prompt: str, task_id: str, action) -> None:
+        if not self._inbox:
+            return
+        from master.core.entities import Question
+        card_id = await self._inbox.create_card(
+            task_id=task_id,
+            questions=[Question(text=prompt, options=["Yes", "No"])],
+            source_type="control",
+        )
+        asyncio.create_task(self._await_confirmation(card_id, task_id, action))
+
+    async def _await_confirmation(self, card_id: str, task_id: str, action) -> None:
+        try:
+            answers = await self._inbox.wait_for_answer(card_id, timeout=120)
+            if answers and str(answers[0]).lower() in ("yes", "y", "0"):
+                await action(task_id)
+        except TimeoutError:
+            if self._tui:
+                self._tui.add_event(None, "✗ confirmation timed out")
+        except Exception:
+            logger.exception("confirmation handler error")
+
+    async def _do_cancel(self, task_id: str) -> None:
+        await self._store.execute(
+            "UPDATE tasks SET status = 'cancelled', "
+            "updated_at = strftime('%Y-%m-%dT%H:%M:%f', 'now') "
+            "WHERE id = ?",
+            (task_id,),
+        )
+        if self._supervisor:
+            await self._supervisor.cancel_task(task_id)
+        if self._worktrees:
+            await self._worktrees.cleanup(task_id)
+        if self._bus:
+            await self._bus.emit(EventType.TASK_CANCELLED, task_id=task_id)
+        if self._tui:
+            self._tui.add_event(None, f"✓ cancelled task {task_id}")
+
+    async def _do_revert(self, task_id: str) -> None:
+        row = await self._store.fetch_one(
+            "SELECT project, target_ref FROM tasks WHERE id = ?", (task_id,),
+        )
+        if not row:
+            return
+        project = self._find_project(row["project"])
+        if not project:
+            return
+
+        # Find the merge commit for this task's branch
+        branch_pattern = f"m/{task_id}/"
+        try:
+            from master.worktree.manager import run_git
+            log_output = await run_git(
+                "log", "--oneline", "--all", "--grep", branch_pattern,
+                cwd=project.path,
+            )
+            if not log_output.strip():
+                if self._tui:
+                    self._tui.add_event(None, f"✗ no merge commits found for task {task_id}")
+                return
+            # Get the first (most recent) merge commit hash
+            commit_hash = log_output.strip().splitlines()[0].split()[0]
+            await run_git("revert", "--no-edit", commit_hash, cwd=project.path)
+            if self._tui:
+                self._tui.add_event(None, f"✓ reverted {commit_hash} for task {task_id}")
+        except RuntimeError as exc:
+            if self._tui:
+                self._tui.add_event(None, f"✗ revert failed: {exc}")
 
     async def _reaper_loop(self) -> None:
         while True:

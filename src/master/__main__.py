@@ -236,7 +236,7 @@ def _project_base_errors(config: MasterConfig) -> list[str]:
         )
         if inside.returncode != 0:
             continue
-        if project.base_branch is None:
+        if project.default_branch is None:
             symbolic = subprocess.run(
                 ["git", "-C", str(project.path), "symbolic-ref", "-q", "HEAD"],
                 capture_output=True,
@@ -245,7 +245,7 @@ def _project_base_errors(config: MasterConfig) -> list[str]:
             )
             if symbolic.returncode != 0 or not symbolic.stdout.strip():
                 errors.append(
-                    f"project {project.name} base checkout is detached; configure base_branch"
+                    f"project {project.name} base checkout is detached; configure default_branch"
                 )
             continue
         resolved = subprocess.run(
@@ -255,7 +255,7 @@ def _project_base_errors(config: MasterConfig) -> list[str]:
                 str(project.path),
                 "rev-parse",
                 "--verify",
-                f"{project.base_branch}^{{commit}}",
+                f"refs/heads/{project.default_branch}^{{commit}}",
             ],
             capture_output=True,
             text=True,
@@ -263,7 +263,7 @@ def _project_base_errors(config: MasterConfig) -> list[str]:
         )
         if resolved.returncode != 0:
             errors.append(
-                f"project {project.name} base branch does not resolve: {project.base_branch}"
+                f"project {project.name} default branch does not resolve: {project.default_branch}"
             )
     return errors
 

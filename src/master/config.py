@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import shutil
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -23,43 +23,15 @@ MASTER_COMPACTION_CONFIG: dict[str, object] = {
 }
 
 
-def normalize_base_branch(value: object) -> str:
-    if not isinstance(value, str):
-        raise ValueError(f"invalid project base_branch: {value!r}")
-    raw = str(value).strip()
-    prefix = "refs/heads/"
-    branch = raw[len(prefix) :] if raw.startswith(prefix) else raw
-    invalid_character = any(
-        ord(character) < 32 or ord(character) == 127 or character in " ~^:?*[\\"
-        for character in branch
-    )
-    invalid_component = any(
-        not component or component.startswith(".") or component.endswith(".lock")
-        for component in branch.split("/")
-    )
-    if (
-        not branch
-        or raw.startswith("refs/") and not raw.startswith(prefix)
-        or branch.startswith("-")
-        or branch == "HEAD"
-        or branch.endswith(".")
-        or ".." in branch
-        or "@{" in branch
-        or branch == "@"
-        or invalid_character
-        or invalid_component
-    ):
-        raise ValueError(f"invalid project base_branch: {raw!r}")
-    return f"{prefix}{branch}"
-
-
 @dataclass(frozen=True, slots=True)
 class ProjectConfig:
     name: str
     path: Path
     aliases: tuple[str, ...] = ()
     max_workers: int = 4
-    base_branch: str | None = None
+    bootstrap: str | None = None
+    branches: tuple[str, ...] = ()
+    default_branch: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,11 +119,9 @@ class MasterConfig:
                 path=(base / str(row["path"])).resolve(),
                 aliases=tuple(str(alias) for alias in row.get("aliases", [])),
                 max_workers=max(1, int(row.get("max_workers", 4))),
-                base_branch=(
-                    normalize_base_branch(row["base_branch"])
-                    if row.get("base_branch") is not None
-                    else None
-                ),
+                bootstrap=row.get("bootstrap"),
+                branches=tuple(str(b) for b in row.get("branches", [])),
+                default_branch=row.get("default_branch"),
             )
             for row in project_rows
         )
@@ -252,6 +222,50 @@ class MasterConfig:
             }:
                 return project
         raise KeyError(name)
+
+    def add_project(self, project: ProjectConfig) -> MasterConfig:
+        return replace(self, projects=self.projects + (project,))
+
+    def update_project(self, name: str, **changes: Any) -> MasterConfig:
+        projects = tuple(
+            replace(p, **changes) if p.name == name else p
+            for p in self.projects
+        )
+        return replace(self, projects=projects)
+
+    def save(self, path: Path) -> None:
+        lines: list[str] = []
+        if path.exists():
+            for line in path.read_text(encoding="utf-8").splitlines():
+                if line.strip() == "[[projects]]":
+                    break
+                lines.append(line)
+        while lines and not lines[-1].strip():
+            lines.pop()
+        if lines:
+            lines.append("")
+
+        for p in self.projects:
+            lines.append("[[projects]]")
+            lines.append(f'name = "{p.name}"')
+            lines.append(f'path = "{p.path}"')
+            if p.aliases:
+                aliases = ", ".join(f'"{a}"' for a in p.aliases)
+                lines.append(f"aliases = [{aliases}]")
+            if p.max_workers != 4:
+                lines.append(f"max_workers = {p.max_workers}")
+            if p.bootstrap:
+                lines.append(f'bootstrap = "{p.bootstrap}"')
+            if p.branches:
+                branches = ", ".join(f'"{b}"' for b in p.branches)
+                lines.append(f"branches = [{branches}]")
+            if p.default_branch:
+                lines.append(f'default_branch = "{p.default_branch}"')
+            lines.append("")
+
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text("\n".join(lines), encoding="utf-8")
+        tmp.replace(path)
 
     def validate_runtime(self) -> list[str]:
         errors: list[str] = []

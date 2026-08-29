@@ -35,7 +35,7 @@ class TestHiddenEvents:
     def test_internal_events_hidden(self, renderer):
         for et in [EventType.CLEANUP_COMPLETE, EventType.REBASE_STARTED,
                     EventType.REBASE_RESOLVED, EventType.INPUT_RECEIVED,
-                    EventType.INPUT_BATCHED, EventType.TASK_CREATED,
+                    EventType.INPUT_BATCHED,
                     EventType.TASK_QUEUED, EventType.WORKER_PROGRESS]:
             assert renderer.render(_event(et)) is None
 
@@ -45,6 +45,16 @@ class TestHiddenEvents:
 
 
 class TestVisibleEvents:
+    def test_task_created_shows_project_branch_summary(self, renderer):
+        line = renderer.render(_event(
+            EventType.TASK_CREATED, project="podium",
+            data={"summary": "Fix login validation", "branch": "develop"},
+        ))
+        assert line is not None
+        assert "→" in str(line)
+        assert "podium:develop" in str(line)
+        assert "Fix login validation" in str(line)
+
     def test_task_completed(self, renderer):
         line = renderer.render(_event(EventType.TASK_COMPLETED))
         assert line is not None

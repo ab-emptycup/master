@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from master.config import MasterConfig
+from master.config import MasterConfig, ProjectConfig
 
 
 def write_config(path: Path, project_path: Path, extra: str = "") -> Path:
@@ -84,30 +84,68 @@ def test_task_update_visibility_defaults_off_and_can_be_configured(tmp_path: Pat
     assert enabled.show_task_updates is True
 
 
-@pytest.mark.parametrize(
-    ("configured", "expected"),
-    [("main", "refs/heads/main"), ("refs/heads/release/v1", "refs/heads/release/v1")],
-)
-def test_project_base_branch_is_normalized(
-    tmp_path: Path, configured: str, expected: str
-) -> None:
+def test_project_bootstrap_and_branches_loaded(tmp_path: Path) -> None:
     path = write_config(tmp_path / "master.toml", tmp_path)
-    with path.open("a", encoding="utf-8") as stream:
-        stream.write(f'base_branch = "{configured}"\n')
+    with path.open("a", encoding="utf-8") as f:
+        f.write('bootstrap = "python -m venv .venv"\n')
+        f.write('branches = ["main", "develop"]\n')
+        f.write('default_branch = "develop"\n')
+    config = MasterConfig.load(path)
+    p = config.project("alpha")
+    assert p.bootstrap == "python -m venv .venv"
+    assert p.branches == ("main", "develop")
+    assert p.default_branch == "develop"
 
-    assert MasterConfig.load(path).project("alpha").base_branch == expected
+
+def test_project_new_fields_default_to_none_and_empty(tmp_path: Path) -> None:
+    config = MasterConfig.load(write_config(tmp_path / "master.toml", tmp_path))
+    p = config.project("alpha")
+    assert p.bootstrap is None
+    assert p.branches == ()
+    assert p.default_branch is None
 
 
-@pytest.mark.parametrize(
-    "configured", ["", "HEAD", "refs/tags/v1", "bad..branch", "bad branch"]
-)
-def test_project_base_branch_rejects_invalid_refs(tmp_path: Path, configured: str) -> None:
+def test_add_project(tmp_path: Path) -> None:
+    config = MasterConfig.load(write_config(tmp_path / "master.toml", tmp_path))
+    new_project = ProjectConfig(name="beta", path=tmp_path)
+    updated = config.add_project(new_project)
+    assert len(updated.projects) == 2
+    assert updated.project("beta").name == "beta"
+    assert len(config.projects) == 1
+
+
+def test_update_project(tmp_path: Path) -> None:
+    config = MasterConfig.load(write_config(tmp_path / "master.toml", tmp_path))
+    updated = config.update_project("alpha", default_branch="develop")
+    assert updated.project("alpha").default_branch == "develop"
+    assert config.project("alpha").default_branch is None
+
+
+def test_config_save_roundtrips(tmp_path: Path) -> None:
     path = write_config(tmp_path / "master.toml", tmp_path)
-    with path.open("a", encoding="utf-8") as stream:
-        stream.write(f'base_branch = "{configured}"\n')
+    config = MasterConfig.load(path)
+    new_project = ProjectConfig(
+        name="beta", path=tmp_path,
+        bootstrap="pip install -e .",
+        branches=("main", "develop"),
+        default_branch="main",
+    )
+    updated = config.add_project(new_project)
+    updated.save(path)
+    reloaded = MasterConfig.load(path)
+    assert len(reloaded.projects) == 2
+    beta = reloaded.project("beta")
+    assert beta.bootstrap == "pip install -e ."
+    assert beta.branches == ("main", "develop")
+    assert beta.default_branch == "main"
 
-    with pytest.raises(ValueError, match="invalid project base_branch"):
-        MasterConfig.load(path)
+
+def test_config_save_preserves_settings(tmp_path: Path) -> None:
+    path = write_config(tmp_path / "master.toml", tmp_path, "routing_timeout = 25.0")
+    config = MasterConfig.load(path)
+    config.save(path)
+    reloaded = MasterConfig.load(path)
+    assert reloaded.routing_timeout == 25.0
 
 
 def test_config_requires_projects(tmp_path: Path) -> None:

@@ -28,7 +28,6 @@ _HIDDEN = frozenset({
     EventType.REVIEW_STARTED,
     EventType.INPUT_RECEIVED,
     EventType.INPUT_BATCHED,
-    EventType.TASK_CREATED,
     EventType.TASK_QUEUED,
     EventType.QUESTIONS_ANSWERED,
     EventType.PLAN_REVISED,
@@ -101,6 +100,14 @@ class StreamRenderer:
 def _failure_reason(e: EventRecord, default: str) -> str:
     """Emitters disagree: planner/worker send `error`, app.py sends `reason`."""
     return e.data.get("reason") or e.data.get("error") or default
+
+
+def _task_created(e: EventRecord) -> tuple[str, str, str]:
+    summary = e.data.get("summary", "")
+    branch = e.data.get("branch", "")
+    project = e.project or ""
+    label = f"{project}:{branch}" if branch else project
+    return "→", label, summary
 
 
 def _task_completed(e: EventRecord) -> tuple[str, str, str]:
@@ -285,6 +292,7 @@ def _research_brief(e: EventRecord) -> tuple[str, str, str]:
 
 
 _HANDLERS: dict[EventType, callable] = {
+    EventType.TASK_CREATED: _task_created,
     EventType.TASK_COMPLETED: _task_completed,
     EventType.TASK_FAILED: _task_failed,
     EventType.TASK_CANCELLED: _task_cancelled,
@@ -341,6 +349,8 @@ _COLOR_MAP: dict[EventType, str] = {
     EventType.WORKER_ESCALATION: _YELLOW,
     EventType.QUESTIONS_QUEUED: _YELLOW,
     EventType.SESSION_TIMEOUT: _YELLOW,
+    # Cyan — task creation
+    EventType.TASK_CREATED: _CYAN,
     # White — progress
     EventType.TASK_STARTED: _WHITE,
     EventType.WORKER_STARTED: _WHITE,

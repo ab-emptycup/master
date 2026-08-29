@@ -84,6 +84,14 @@ class Orchestrator:
                 await t
         self._active.clear()
 
+    async def cancel_task(self, task_id: str) -> None:
+        """Cancel a single active planner by task ID."""
+        t = self._active.pop(task_id, None)
+        if t:
+            t.cancel()
+            with suppress(asyncio.CancelledError):
+                await t
+
     async def submit_task(self, task_id: str) -> None:
         if not self._accepting:
             return
