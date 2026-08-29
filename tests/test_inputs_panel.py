@@ -373,3 +373,12 @@ def test_editing_notes_cursor_on_last_wrapped_line() -> None:
 def test_empty_notes_row_unchanged() -> None:
     assert _notes_rows(_panel_with_note(""))[0].rstrip() == "    notes:"
     assert _notes_rows(_panel_with_note("", editing=True))[0].rstrip() == "  ▸ notes: ▏"
+
+
+def test_editing_notes_preserves_trailing_space() -> None:
+    """Cursor advances when a space is typed; textwrap must not eat it."""
+    assert _notes_rows(_panel_with_note("hello ", editing=True))[-1].endswith("hello ▏")
+    assert _notes_rows(_panel_with_note("hello  ", editing=True))[-1].endswith("hello  ▏")
+    assert _notes_rows(_panel_with_note("a\nb ", editing=True))[-1].endswith("b ▏")
+    # no trailing space -> unchanged
+    assert _notes_rows(_panel_with_note("hello", editing=True))[-1].endswith("hello▏")

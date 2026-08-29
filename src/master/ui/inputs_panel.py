@@ -324,7 +324,8 @@ class InputsPanel(Widget):
         for text in visual[1:]:
             out.append(f"{cont}{text}" if editing else f"  [dim]{cont[2:]}{text}[/dim]")
         if editing:
-            out[-1] += "▏"
+            # textwrap drops trailing spaces; keep them so the cursor tracks typing
+            out[-1] += notes_text[len(notes_text.rstrip(" ")):] + "▏"
         else:
             out[0] += "[/dim]"
         return out
