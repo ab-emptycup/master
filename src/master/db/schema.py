@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from master.db.store import Store
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 _TABLES = """
 CREATE TABLE IF NOT EXISTS events (
@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     planner_claimed_at TEXT,
     worktree_path TEXT,
     target_ref TEXT,
+    owner_client_id TEXT,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f', 'now')),
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f', 'now'))
 );
@@ -342,6 +343,9 @@ _MIGRATIONS: dict[int, list[_MigrationStep]] = {
         "created_at TEXT NOT NULL, updated_at TEXT NOT NULL)",
         "CREATE INDEX IF NOT EXISTS idx_eagle_captures_project "
         "ON eagle_captures(project, created_at)",
+    ],
+    8: [
+        ("tasks", "owner_client_id", "ALTER TABLE tasks ADD COLUMN owner_client_id TEXT"),
     ],
 }
 

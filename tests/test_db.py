@@ -426,3 +426,12 @@ async def test_v5_to_current_migration_idempotent(store: Store) -> None:
         from master.db.schema import check_version
 
         assert await check_version(store) == SCHEMA_VERSION
+
+
+@pytest.mark.asyncio
+async def test_migration_to_v8_adds_owner_client_id(store: Store) -> None:
+    async with store:
+        await initialize(store)
+        rows = await store.fetch_all("PRAGMA table_info(tasks)")
+        columns = {row["name"] for row in rows}
+        assert "owner_client_id" in columns
