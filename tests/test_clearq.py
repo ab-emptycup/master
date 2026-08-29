@@ -56,7 +56,7 @@ async def test_queue_rows_are_colored_by_status_without_status_words(tmp_path: P
             assert isinstance(rendered, Text)
             for status, (expected_style, summary) in statuses.items():
                 assert f"  {status} " not in rendered.plain
-                assert f"  ☐ {summary}" in rendered.plain
+                assert f"  ☐  {summary}" in rendered.plain
                 summary_offset = rendered.plain.index(summary)
                 assert any(
                     span.start <= summary_offset < span.end and span.style == expected_style

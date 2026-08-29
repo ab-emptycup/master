@@ -32,12 +32,12 @@ researcher = "claude-opus-5"
 
 [[projects]]
 name = "master"
-path = "."
+path = "/Users/ab/work/master"
 aliases = ["master-repo"]
-max_workers = 4
 
 [[projects]]
 name = "podium"
 path = "/Users/ab/work/podium"
 aliases = ["podium-repo"]
-max_workers = 4
+branches = ["reflection"]
+default_branch = "reflection"

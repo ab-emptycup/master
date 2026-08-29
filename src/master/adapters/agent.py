@@ -54,6 +54,7 @@ class AgentAdapter(ModelAdapter):
         self._input_tokens = 0
         self._output_tokens = 0
         self._cache_read_tokens = 0
+        self.on_activity = None  # optional async callback, called on each tool use
 
     def tokens(self) -> tuple[int, int]:
         return (self._input_tokens, self._output_tokens)
@@ -70,6 +71,8 @@ class AgentAdapter(ModelAdapter):
             ) from exc
 
         async def _pre_tool_hook(hook_input):
+            if self.on_activity:
+                await self.on_activity()
             if self._pending_feedback:
                 context = "User feedback (apply immediately):\n" + "\n".join(
                     self._pending_feedback,
@@ -101,13 +104,16 @@ class AgentAdapter(ModelAdapter):
                 for block in message.content:
                     if type(block).__name__ == "TextBlock":
                         text_parts.append(block.text)
-            elif cls_name == "ResultMessage" and hasattr(message, "usage") and message.usage:
-                usage = message.usage
-                self._input_tokens += _usage_get(usage, "input_tokens")
-                self._output_tokens += _usage_get(usage, "output_tokens")
-                self._cache_read_tokens += _usage_get(
-                    usage, "cache_read_input_tokens",
-                )
+            elif cls_name == "ResultMessage":
+                usage = getattr(message, "usage", None)
+                if usage:
+                    self._input_tokens += _usage_get(usage, "input_tokens")
+                    self._output_tokens += _usage_get(usage, "output_tokens")
+                    self._cache_read_tokens += _usage_get(
+                        usage, "cache_read_input_tokens",
+                    )
+                else:
+                    logger.debug("ResultMessage has no usage data: %r", message)
         return "\n".join(text_parts)
 
     async def _handle_tool_permission(self, tool_name, input_data, context):

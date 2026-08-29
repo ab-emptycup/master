@@ -543,7 +543,7 @@ class MasterApp:
         path = Path(raw_path).expanduser().resolve()
         if not path.is_dir():
             if self._tui:
-                self._tui.add_event(None, f"✗ path does not exist: {path}")
+                self._tui.add_event(None, f"✗ path does not exist: {raw_path}")
             return
         # Validate it's a git repo
         result = subprocess.run(
@@ -923,9 +923,9 @@ class MasterApp:
         token_count = row.get("input_tokens", 0) + row.get("output_tokens", 0)
         tokens = _format_tokens(token_count)
         summary = row["summary"]
-        kind_icon = {"research": "🔍", "bug": "🐛", "chore": "🔧"}.get(kind, "☐")
+        kind_icon = {"research": "🔍", "bug": "🐛", "chore": "🔧"}.get(kind, "☐ ")
         if status in ("done", "failed", "cancelled"):
-            icon = "✓" if status == "done" else "✗"
+            icon = "✓ " if status == "done" else "✗ "
             label = f"{indent}{icon} {summary}{tokens}"
         else:
             workers = f" [{row['active_workers']}w]" if row["active_workers"] else ""

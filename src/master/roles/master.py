@@ -159,16 +159,10 @@ class MasterRouter:
             branch_info = ""
             for p in self._projects:
                 known = list(p.branches) if hasattr(p, "branches") else []
-                if self._worktrees:
-                    try:
-                        discovered = await self._worktrees.discover_branches(p.path)
-                        for b in discovered:
-                            if b not in known:
-                                known.append(b)
-                    except Exception:
-                        pass
                 default = getattr(p, "default_branch", None) or "main"
-                # Find last-used branch for this project
+                if default not in known:
+                    known.append(default)
+                known_set = set(known)
                 last_task = next(
                     (t for t in tasks if t["project"] == p.name and t["status"] not in ("failed", "cancelled")),
                     None,
@@ -178,7 +172,7 @@ class MasterRouter:
                     row = await self._store.fetch_one(
                         "SELECT target_ref FROM tasks WHERE id = ?", (last_task["id"],),
                     )
-                    if row and row["target_ref"]:
+                    if row and row["target_ref"] and row["target_ref"] in known_set:
                         last_branch = row["target_ref"]
                 parts = [f"  {p.name} (branches: {known}; default: {default})"]
                 if last_branch:
@@ -220,10 +214,9 @@ class MasterRouter:
                 "- research: explore, investigate, brainstorm, analyze — output is findings, not code.\n"
                 '  Any input starting with "explore" MUST be kind=research.\n'
                 "- chore: maintenance, cleanup, refactoring\n\n"
-                "target_ref: set to a branch name when the user mentions or implies a specific"
-                " branch. If no branch is mentioned, use the last task branch for that project."
-                " If no last task, use the project's default branch. Null only if genuinely"
-                " ambiguous.\n\n"
+                "target_ref: MUST be one of the project's listed branches or null."
+                " Use the branch the user mentions, or the last task branch, or the default."
+                " Never use a worktree/feature branch.\n\n"
                 "TITLE RULES:\n"
                 "- Task summaries MUST be <= 40 characters.\n"
                 "- Preserve the user's original intent and scope exactly.\n"

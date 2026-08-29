@@ -582,9 +582,8 @@ async def test_llm_prompt_includes_branch_context(tmp_path):
         pool.acquire = AsyncMock(return_value=MagicMock(id="s1"))
         pool.send = AsyncMock(return_value='{"items": [{"action": "answer", "answer": "hi"}]}')
         pool.release = AsyncMock()
-        projects = (ProjectConfig(name="master", path=tmp_path),)
+        projects = (ProjectConfig(name="master", path=tmp_path, branches=("main", "v3", "rnd")),)
         worktrees = AsyncMock(spec=WorktreeManager)
-        worktrees.discover_branches = AsyncMock(return_value=["main", "v3", "rnd"])
         router = MasterRouter(store, bus, pool=pool, projects=projects, worktrees=worktrees)
 
         await router._llm_classify("do something")

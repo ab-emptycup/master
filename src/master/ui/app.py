@@ -142,6 +142,8 @@ class MasterTUI(App):
                 asyncio.create_task(result)
 
     def add_event(self, event: EventRecord | None, rendered: RenderableType) -> None:
+        if event is None and isinstance(rendered, str):
+            rendered = Text(rendered, style="grey50")
         self.query_one("#stream", StreamPanel).append_line(rendered)
 
     def set_inbox_cards(self, cards: list[CompoundCard]) -> None:

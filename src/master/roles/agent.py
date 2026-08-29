@@ -241,6 +241,12 @@ class Agent:
         )
         self._adapter = adapter
         self._tokens_flushed = (0, 0)
+
+        async def _on_tool_use():
+            await self._flush_tokens(adapter, task.id)
+
+        if hasattr(adapter, "on_activity"):
+            adapter.on_activity = _on_tool_use
         try:
             await self._set_status(task.id, TaskStatus.PLANNING)
 
