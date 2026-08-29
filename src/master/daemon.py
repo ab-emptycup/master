@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import os
+import signal
 import subprocess
 from contextlib import suppress
 from pathlib import Path
@@ -195,6 +196,9 @@ class MasterDaemon:
 
     async def run(self) -> None:
         await self.start()
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            loop.add_signal_handler(sig, self.request_shutdown)
         try:
             if self._router:
                 await self._router.start_batching()
