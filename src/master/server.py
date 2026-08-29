@@ -111,7 +111,7 @@ class ClientServer:
             first_msg = None
 
         if first_msg and "command" in first_msg:
-            resp = self.handle_legacy(first_msg.get("command", ""), first_msg)
+            resp = await self.handle_legacy(first_msg.get("command", ""), first_msg)
             writer.write(encode_message(resp))
             await writer.drain()
             writer.close()
@@ -159,11 +159,12 @@ class ClientServer:
             if self._on_disconnect:
                 await self._on_disconnect(client_id)
 
-    def handle_legacy(self, command: str, request: dict) -> dict:
+    async def handle_legacy(self, command: str, request: dict) -> dict:
         if command == "status":
             return {"status": "ok", "clients": len(self._clients)}
         if command == "send":
             return {"status": "queued", "text": request.get("text", "")}
         if command == "stop":
+            await self._on_message("", {"type": "stop"})
             return {"status": "stopping"}
         return {"error": f"unknown command: {command}"}
