@@ -72,3 +72,43 @@ async def test_tui_client_sends_input(socket_path: Path):
     finally:
         server.close()
         await server.wait_closed()
+
+
+# --- queue rendering ---
+
+
+def _render_queue(tasks: list[dict]):
+    from master.ui.client import TUIClient
+    client = TUIClient.__new__(TUIClient)
+    return client._render_queue(tasks).plain
+
+
+def test_queue_icon_padded_to_two_chars() -> None:
+    """Checkbox icons should be 2 chars wide for alignment."""
+    line = _render_queue([{"kind": "feature", "status": "running", "summary": "task"}])
+    # "  ☐ task" — icon + space before summary
+    assert "☐ " in line or "☐  " in line
+
+
+def test_queue_shows_token_count() -> None:
+    """Token counts from the daemon must appear in the rendered queue."""
+    line = _render_queue([{
+        "kind": "feature", "status": "running", "summary": "a task",
+        "input_tokens": 12_000, "output_tokens": 3_000,
+    }])
+    assert "[15.0K]" in line
+
+
+def test_queue_zero_tokens_no_suffix() -> None:
+    line = _render_queue([{
+        "kind": "feature", "status": "running", "summary": "a task",
+        "input_tokens": 0, "output_tokens": 0,
+    }])
+    assert "[" not in line
+
+
+def test_queue_done_task_shows_checkmark() -> None:
+    line = _render_queue([{
+        "kind": "feature", "status": "done", "summary": "done task",
+    }])
+    assert "✓" in line

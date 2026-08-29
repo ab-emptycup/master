@@ -161,31 +161,54 @@ class TUIClient:
         elif msg_type == "pong":
             pass
 
+    @staticmethod
+    def _format_tokens(n: int) -> str:
+        if n <= 0:
+            return ""
+        if n < 1000:
+            return f" [{n}]"
+        if n < 1_000_000:
+            return f" [{n / 1000:.1f}K]"
+        return f" [{n / 1_000_000:.1f}M]"
+
     def _render_queue(self, lines: list[dict]) -> Text:
         if not lines:
             return Text("  (no tasks)", style="dim")
 
         _KIND_ICONS = {
-            "feature": "☐", "research": "🔍", "bug": "🐛", "chore": "🔧",
+            "feature": "☐ ", "research": "🔍", "bug": "🐛", "chore": "🔧",
         }
         _STATUS_STYLES = {
             "queued": "dim", "planning": "cyan", "running": "green",
             "reviewing": "yellow", "waiting": "yellow", "integrating": "cyan",
+            "done": "green", "failed": "red", "cancelled": "dim",
         }
 
         result = Text()
         for task in lines:
-            icon = _KIND_ICONS.get(task.get("kind", ""), "☐")
             status = task.get("status", "queued")
+            kind = task.get("kind", "") or "feature"
             style = _STATUS_STYLES.get(status, "")
             summary = task.get("summary", "")[:60]
             workers = task.get("active_workers", 0)
             orphaned = task.get("orphaned", False)
+            token_count = task.get("input_tokens", 0) + task.get("output_tokens", 0)
+            tokens = self._format_tokens(token_count)
+
+            if status in ("done", "failed", "cancelled"):
+                icon = "✓ " if status == "done" else "✗ "
+            else:
+                icon = _KIND_ICONS.get(kind, "☐ ")
 
             line = f"  {icon} {summary}"
             if workers:
                 line += f" [{workers}w]"
             if orphaned:
                 line += " (orphaned)"
-            result.append(line + "\n", style=style)
+            line += tokens
+
+            task_text = Text(line + "\n", style=style, no_wrap=True)
+            if tokens:
+                task_text.stylize("grey50", len(line) - len(tokens))
+            result.append_text(task_text)
         return result
