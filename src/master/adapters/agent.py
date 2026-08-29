@@ -98,13 +98,14 @@ class AgentAdapter(ModelAdapter):
         """Send a prompt to the SDK client, collect text response."""
         await self._client.query(prompt)
         text_parts: list[str] = []
+        got_turn_usage = False
         async for message in self._client.receive_response():
             cls_name = type(message).__name__
             if cls_name == "AssistantMessage":
                 for block in message.content:
                     if type(block).__name__ == "TextBlock":
                         text_parts.append(block.text)
-            elif cls_name == "ResultMessage":
+                # Per-turn usage enables live token updates between tool calls
                 usage = getattr(message, "usage", None)
                 if usage:
                     self._input_tokens += _usage_get(usage, "input_tokens")
@@ -112,8 +113,19 @@ class AgentAdapter(ModelAdapter):
                     self._cache_read_tokens += _usage_get(
                         usage, "cache_read_input_tokens",
                     )
-                else:
-                    logger.debug("ResultMessage has no usage data: %r", message)
+                    got_turn_usage = True
+            elif cls_name == "ResultMessage":
+                if not got_turn_usage:
+                    # Fallback: older CLIs without per-turn AssistantMessage usage
+                    usage = getattr(message, "usage", None)
+                    if usage:
+                        self._input_tokens += _usage_get(usage, "input_tokens")
+                        self._output_tokens += _usage_get(usage, "output_tokens")
+                        self._cache_read_tokens += _usage_get(
+                            usage, "cache_read_input_tokens",
+                        )
+                    else:
+                        logger.debug("ResultMessage has no usage data: %r", message)
         return "\n".join(text_parts)
 
     async def _handle_tool_permission(self, tool_name, input_data, context):

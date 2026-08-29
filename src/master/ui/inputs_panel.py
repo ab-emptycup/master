@@ -80,6 +80,8 @@ class InputsPanel(Widget):
         self._other_text: dict[int, str] = {}
         self._submit_armed = False
         self._editing_notes = False
+        # Per-card draft storage: card_id → (tab, selections, multi, notes, other)
+        self._drafts: dict[str, tuple[int, dict, dict, dict, dict]] = {}
         self._collapsed = Static("", id="inputs-collapsed")
         self._active = Static("", id="inputs-active")
 
@@ -87,23 +89,68 @@ class InputsPanel(Widget):
         yield self._collapsed
         yield self._active
 
-    def set_question_cards(self, cards: list[CompoundCard]) -> None:
-        had_cards = bool(self._cards)
-        self._cards = list(cards)
-        if self._cards:
-            self.add_class("has-cards")
-            self._active_index = len(self._cards) - 1
+    def _save_draft(self) -> None:
+        """Snapshot current editing state for the active card."""
+        card = self.active_card
+        if not card:
+            return
+        self._drafts[card.id] = (
+            self._active_tab,
+            dict(self._selections),
+            {k: set(v) for k, v in self._multi_selections.items()},
+            dict(self._notes),
+            dict(self._other_text),
+        )
+
+    def _load_draft(self, card_id: str) -> None:
+        """Restore editing state for a card, or reset to defaults."""
+        if card_id in self._drafts:
+            tab, sel, multi, notes, other = self._drafts[card_id]
+            self._active_tab = tab
+            self._selections = sel
+            self._multi_selections = multi
+            self._notes = notes
+            self._other_text = other
+        else:
             self._active_tab = 0
             self._selections = {}
             self._multi_selections = {}
             self._notes = {}
             self._other_text = {}
-            self._submit_armed = False
-            self._editing_notes = False
-            try:
-                self.focus()
-            except Exception:
-                pass
+
+    def set_question_cards(self, cards: list[CompoundCard]) -> None:
+        # Save draft for the card currently being edited
+        self._save_draft()
+
+        prev_id = self.active_card.id if self.active_card else None
+        had_cards = bool(self._cards)
+        self._cards = list(cards)
+
+        if self._cards:
+            self.add_class("has-cards")
+            # Purge drafts for cards no longer in the list
+            live_ids = {c.id for c in self._cards}
+            self._drafts = {k: v for k, v in self._drafts.items() if k in live_ids}
+
+            # Stay on the same card if it's still present
+            kept = next(
+                (i for i, c in enumerate(self._cards) if c.id == prev_id),
+                None,
+            )
+            if kept is not None:
+                self._active_index = kept
+            else:
+                self._active_index = len(self._cards) - 1
+                self._submit_armed = False
+                self._editing_notes = False
+
+            self._load_draft(self._cards[self._active_index].id)
+
+            if not had_cards:
+                try:
+                    self.focus()
+                except Exception:
+                    pass
             self._refresh_display()
         else:
             self.remove_class("has-cards")
@@ -119,8 +166,11 @@ class InputsPanel(Widget):
     def navigate_card(self, delta: int) -> None:
         if not self._cards:
             return
+        self._save_draft()
         self._active_index = max(0, min(len(self._cards) - 1, self._active_index + delta))
-        self._active_tab = 0
+        self._load_draft(self._cards[self._active_index].id)
+        self._submit_armed = False
+        self._editing_notes = False
         self._refresh_display()
 
     def navigate_question(self, delta: int) -> None:

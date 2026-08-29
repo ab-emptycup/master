@@ -180,8 +180,9 @@ class TextBlock:
 
 
 class AssistantMessage:
-    def __init__(self, content: list) -> None:
+    def __init__(self, content: list, usage=None) -> None:
         self.content = content
+        self.usage = usage
 
 
 class ResultMessage:
@@ -273,6 +274,52 @@ async def test_usage_as_object_not_dict():
     await adapter._query("go")
 
     assert adapter.tokens() == (300, 40)
+
+
+@pytest.mark.asyncio
+async def test_tokens_update_from_assistant_message_usage():
+    """Per-turn usage on AssistantMessage gives live token updates during tool loops."""
+    adapter = _adapter_with([[
+        AssistantMessage([TextBlock("turn 1")], usage={"input_tokens": 500, "output_tokens": 80}),
+        AssistantMessage([TextBlock("turn 2")], usage={"input_tokens": 600, "output_tokens": 90}),
+        ResultMessage({"input_tokens": 1_100, "output_tokens": 170}),
+    ]])
+
+    # After the first AssistantMessage, tokens must already reflect turn 1
+    # (so on_activity callbacks see live values).
+    collected = []
+
+    original_query = adapter._client.receive_response
+
+    async def _intercept():
+        gen = original_query()
+        async for msg in gen:
+            yield msg
+            if type(msg).__name__ == "AssistantMessage":
+                collected.append(adapter.tokens())
+
+    adapter._client.receive_response = _intercept
+
+    await adapter._query("go")
+
+    # tokens() after each AssistantMessage should reflect cumulative per-turn usage
+    assert collected[0] == (500, 80), "turn 1 tokens not visible after first AssistantMessage"
+    assert collected[1] == (1_100, 170), "turn 2 tokens not visible after second AssistantMessage"
+    # final total must match (no double-counting from ResultMessage)
+    assert adapter.tokens() == (1_100, 170)
+
+
+@pytest.mark.asyncio
+async def test_result_message_fallback_when_no_assistant_usage():
+    """When AssistantMessage has no usage, ResultMessage is still the source of truth."""
+    adapter = _adapter_with([[
+        AssistantMessage([TextBlock("hello")]),
+        ResultMessage({"input_tokens": 100, "output_tokens": 20}),
+    ]])
+
+    await adapter._query("go")
+
+    assert adapter.tokens() == (100, 20)
 
 
 def test_session_adapter_reports_zero_tokens():

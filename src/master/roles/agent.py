@@ -471,7 +471,18 @@ class Agent:
                 brief_card = await self._inbox.create_card(
                     task.id, brief_questions, context="Review the findings, add notes if needed.",
                 )
-                await self._inbox.wait_for_answer(brief_card)
+                brief_answers = await self._inbox.wait_for_answer(brief_card)
+
+                # Forward user notes as feedback so the next phase sees them
+                user_notes = [
+                    a.clarification for a in brief_answers
+                    if a.clarification and a.clarification.strip()
+                ]
+                if user_notes and self._adapter:
+                    self._adapter.send_feedback(
+                        "User notes on the brief:\n"
+                        + "\n".join(f"- {n}" for n in user_notes),
+                    )
 
             # Step 2: Ask what to do next
             options = _next_phase_options(last_phase)

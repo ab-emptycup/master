@@ -144,3 +144,74 @@ async def test_scope_expansion_asked_when_exhausted(
         result = await agent.run(task)
 
     assert result.success
+
+
+@pytest.mark.asyncio
+async def test_brief_notes_forwarded_as_feedback(
+    store, bus, inbox, mock_worktrees, project,
+):
+    """Notes the user adds on the brief card must reach the adapter as feedback."""
+    from master.adapters.base import ModelAdapter
+
+    adapter = AsyncMock(spec=ModelAdapter)
+    adapter.explore = AsyncMock(return_value=ExploreResult(summary="## Gaps\nNo cache"))
+    adapter.design = AsyncMock(return_value=DesignResult(summary="design done"))
+    adapter.shutdown = AsyncMock()
+    adapter._pending_feedback = []
+    adapter.send_feedback = MagicMock(side_effect=lambda m: adapter._pending_feedback.append(m))
+
+    task = _make_task(scope=("explore",))
+    await _insert_task(store, task)
+
+    agent = Agent(
+        store, bus, worktrees=mock_worktrees, inbox=inbox, project=project,
+        backend="claude", model="claude-sonnet-5",
+    )
+
+    async def auto_answer_with_notes():
+        answered = set()
+        card_count = 0
+        for _ in range(40):
+            await asyncio.sleep(0.05)
+            cards = await inbox.pending()
+            for card in cards:
+                if card.id in answered:
+                    continue
+                card_count += 1
+                if card_count == 1:
+                    # Brief card — add notes
+                    answers = [
+                        Answer(
+                            question_index=i,
+                            selected_option=None,
+                            clarification="also consider Redis" if i == 0 else "",
+                        )
+                        for i in range(len(card.questions))
+                    ]
+                elif card_count == 2:
+                    # "What next?" card — select "Design a solution"
+                    design_idx = next(
+                        (j for j, q in enumerate(card.questions[0].options)
+                         if "design" in q.lower()),
+                        0,
+                    )
+                    answers = [Answer(question_index=0, selected_option=design_idx)]
+                else:
+                    # Any further cards — pick "Done"
+                    done_idx = next(
+                        (j for j, opt in enumerate(card.questions[0].options)
+                         if "done" in opt.lower()),
+                        0,
+                    )
+                    answers = [Answer(question_index=0, selected_option=done_idx)]
+                await inbox.answer(card.id, answers)
+                answered.add(card.id)
+
+    with patch("master.roles.agent.create_adapter", return_value=adapter):
+        asyncio.create_task(auto_answer_with_notes())
+        result = await agent.run(task)
+
+    # The brief notes must have been forwarded as feedback
+    assert any("also consider Redis" in msg for msg in adapter._pending_feedback), (
+        f"brief notes not forwarded as feedback: {adapter._pending_feedback}"
+    )

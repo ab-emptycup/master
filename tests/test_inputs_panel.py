@@ -382,3 +382,80 @@ def test_editing_notes_preserves_trailing_space() -> None:
     assert _notes_rows(_panel_with_note("a\nb ", editing=True))[-1].endswith("b ▏")
     # no trailing space -> unchanged
     assert _notes_rows(_panel_with_note("hello", editing=True))[-1].endswith("hello▏")
+
+
+# --- draft preservation across card refreshes ---
+
+
+def test_new_card_does_not_preempt_active_card() -> None:
+    """A new card should join the queue, not replace the card being edited."""
+    from master.ui.inputs_panel import InputsPanel
+    panel = InputsPanel()
+    card1 = _make_question_card("c1", "t1")
+    panel.set_question_cards([card1])
+    assert panel.active_card.id == "c1"
+
+    # User starts editing card1
+    panel.select_option(1)
+    panel._notes[0] = "in progress"
+
+    # A second card arrives — set_question_cards is called with both
+    card2 = _make_question_card("c2", "t2")
+    panel.set_question_cards([card1, card2])
+
+    # c1 must remain active (user was editing it)
+    assert panel.active_card.id == "c1"
+
+
+def test_draft_preserved_when_new_card_arrives() -> None:
+    """Selections and notes must survive a set_question_cards refresh."""
+    from master.ui.inputs_panel import InputsPanel
+    panel = InputsPanel()
+    card1 = _make_question_card("c1", "t1")
+    panel.set_question_cards([card1])
+    panel.select_option(1)
+    panel._notes[0] = "my thoughts"
+
+    # Refresh with an additional card
+    card2 = _make_question_card("c2", "t2")
+    panel.set_question_cards([card1, card2])
+
+    # c1 still active, draft intact
+    assert panel.active_card.id == "c1"
+    answers = panel.get_answers()
+    assert answers[0].selected_option == 1
+    assert answers[0].clarification == "my thoughts"
+
+
+def test_draft_survives_card_navigation() -> None:
+    """Switching between cards and back must restore the draft."""
+    from master.ui.inputs_panel import InputsPanel
+    panel = InputsPanel()
+    card1 = _make_question_card("c1", "t1")
+    card2 = _make_question_card("c2", "t2")
+    panel.set_question_cards([card1, card2])
+
+    # Navigate to c1 and make edits
+    panel.navigate_card(-1)
+    assert panel.active_card.id == "c1"
+    panel.select_option(1)
+    panel._notes[0] = "draft on c1"
+
+    # Navigate to c2 and make different edits
+    panel.navigate_card(1)
+    assert panel.active_card.id == "c2"
+    panel.select_option(2)
+    panel._notes[0] = "draft on c2"
+
+    # Navigate back to c1 — draft must be restored
+    panel.navigate_card(-1)
+    assert panel.active_card.id == "c1"
+    answers = panel.get_answers()
+    assert answers[0].selected_option == 1
+    assert answers[0].clarification == "draft on c1"
+
+    # Navigate forward to c2 — that draft must also be intact
+    panel.navigate_card(1)
+    answers = panel.get_answers()
+    assert answers[0].selected_option == 2
+    assert answers[0].clarification == "draft on c2"
