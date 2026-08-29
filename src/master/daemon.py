@@ -329,7 +329,7 @@ class MasterDaemon:
 
     # --- Input handling (adapted from MasterApp) ---
 
-    async def _handle_input(self, client_id: str, text: str) -> None:
+    async def _handle_input(self, client_id: str | None, text: str) -> None:
         stripped = text.strip()
         if stripped.startswith("/"):
             await self._handle_command(client_id, stripped)
@@ -436,7 +436,7 @@ class MasterDaemon:
             parsed = [answer_from_dict(a) if isinstance(a, dict) else a for a in answers]
             await self._inbox.answer(card_id, parsed)
 
-    async def _handle_command(self, client_id: str, command: str) -> None:
+    async def _handle_command(self, client_id: str | None, command: str) -> None:
         cmd = command.split()[0].lower()
         if cmd in ("/quit", "/exit"):
             # Disconnect is a client-local concern — nothing to do server-side
@@ -588,7 +588,7 @@ class MasterDaemon:
                                     self._client_server.clients if self._client_server else {}
                                 )
                                 first_client = next(iter(clients), None)
-                                await self._handle_input(first_client or "__headless__", input_text)
+                                await self._handle_input(first_client, input_text)
                     except Exception:
                         logger.exception("inbox file error: %s", path)
             except asyncio.CancelledError:
@@ -602,22 +602,33 @@ class MasterDaemon:
         if not self._store:
             return
         conn = self._client_server.clients.get(client_id) if self._client_server else None
-        if conn:
-            task_ids = list(conn.owned_task_ids)
-            if task_ids:
-                placeholders = ", ".join("?" for _ in task_ids)
-                await self._store.execute(
-                    "UPDATE tasks SET status = 'cancelled', "
-                    "updated_at = strftime('%Y-%m-%dT%H:%M:%f', 'now') "
-                    f"WHERE id IN ({placeholders}) "
-                    "AND status NOT IN ('done', 'failed', 'cancelled')",
-                    tuple(task_ids),
-                )
-                if self._supervisor:
-                    for tid in task_ids:
-                        with suppress(Exception):
-                            await self._supervisor.cancel_task(tid)
-                conn.owned_task_ids.clear()
+        if not conn:
+            return
+        task_ids = list(conn.owned_task_ids)
+        if not task_ids:
+            return
+        placeholders = ", ".join("?" for _ in task_ids)
+        await self._store.execute(
+            "UPDATE tasks SET status = 'cancelled', "
+            "updated_at = strftime('%Y-%m-%dT%H:%M:%f', 'now') "
+            f"WHERE id IN ({placeholders}) "
+            "AND status NOT IN ('done', 'failed', 'cancelled')",
+            tuple(task_ids),
+        )
+        if self._supervisor:
+            for tid in task_ids:
+                with suppress(Exception):
+                    await self._supervisor.cancel_task(tid)
+        await self._store.execute(
+            "UPDATE inbox SET status = 'expired', "
+            "updated_at = strftime('%Y-%m-%dT%H:%M:%f', 'now') "
+            f"WHERE status = 'pending' AND task_id IN ({placeholders})",
+            tuple(task_ids),
+        )
+        if self._bus:
+            for task_id in task_ids:
+                await self._bus.emit(EventType.TASK_CANCELLED, task_id=task_id)
+        conn.owned_task_ids.clear()
 
     async def _send_event(self, client_id: str, text: str) -> None:
         if self._client_server:
@@ -760,6 +771,9 @@ class MasterDaemon:
         if self._supervisor:
             with suppress(Exception):
                 await self._supervisor.cancel_task(task["id"])
+        if self._worktrees:
+            with suppress(Exception):
+                await self._worktrees.cleanup(task["id"])
         if self._bus:
             await self._bus.emit(EventType.TASK_CANCELLED, task_id=task["id"])
 
