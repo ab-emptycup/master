@@ -19,8 +19,8 @@ from contextlib import contextmanager, nullcontext, suppress
 from pathlib import Path
 
 from master import __version__
-from master.app import MasterApp
 from master.config import MASTER_COMPACTION_CONFIG, MIN_OPENCODE_VERSION, MasterConfig
+from master.daemon import MasterDaemon, write_pid_file
 from master.tracking.backlog import BacklogStore
 from master.tracking.tasks import Task, TaskKind, TaskSource, TaskState
 
@@ -93,6 +93,7 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command")
 
     subparsers.add_parser("run", help="run the orchestrator")
+    subparsers.add_parser("stop", help="stop the master daemon")
 
     send = subparsers.add_parser("send", help="queue input for a running orchestrator")
     send.add_argument("text", nargs="+", help="input text")
@@ -148,6 +149,98 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _can_connect_to_daemon(data_dir: Path) -> bool:
+    """Check if a daemon is alive and accepting connections."""
+    sock_path = data_dir / "master.sock"
+    if not sock_path.exists():
+        return False
+    try:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(2)
+        sock.connect(str(sock_path))
+        sock.sendall(json.dumps({"command": "status"}).encode() + b"\n")
+        data = sock.recv(4096)
+        sock.close()
+        resp = json.loads(data)
+        return resp.get("status") == "ok"
+    except Exception:
+        return False
+
+
+def _fork_daemon(config: MasterConfig) -> None:
+    """Double-fork the daemon into the background."""
+    pid = os.fork()
+    if pid > 0:
+        sock_path = config.data_dir / "master.sock"
+        for _ in range(50):  # 5 seconds
+            time.sleep(0.1)
+            if sock_path.exists():
+                return
+        raise RuntimeError("daemon did not start within 5 seconds")
+
+    os.setsid()
+    pid2 = os.fork()
+    if pid2 > 0:
+        os._exit(0)
+
+    config.data_dir.mkdir(parents=True, exist_ok=True)
+    log_path = config.data_dir / "master.log"
+    log_fd = os.open(str(log_path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    os.dup2(log_fd, 1)
+    os.dup2(log_fd, 2)
+    dev_null = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(dev_null, 0)
+    os.close(log_fd)
+    os.close(dev_null)
+
+    write_pid_file(config.data_dir)
+
+    daemon = MasterDaemon(config)
+    asyncio.run(daemon.run())
+    os._exit(0)
+
+
+def _run_tui_client(config: MasterConfig) -> None:
+    """Connect a TUI client to the running daemon."""
+    from master.ui.client import TUIClient
+
+    socket_path = config.data_dir / "master.sock"
+    client = TUIClient(socket_path)
+
+    async def _run() -> None:
+        await client.connect()
+        try:
+            head = subprocess.run(
+                ["git", "rev-parse", "--short", "HEAD"],
+                cwd=config.root, capture_output=True, text=True,
+            )
+            version = head.stdout.strip() if head.returncode == 0 else "unknown"
+        except Exception:
+            version = "unknown"
+
+        await client.run(
+            projects=tuple(p.name for p in config.projects),
+            version=version,
+        )
+
+    asyncio.run(_run())
+
+
+def _stop_daemon(config: MasterConfig) -> int:
+    """Send stop command to running daemon."""
+    if not _can_connect_to_daemon(config.data_dir):
+        print("No daemon running.")
+        return 1
+    sock_path = config.data_dir / "master.sock"
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.connect(str(sock_path))
+    sock.sendall(json.dumps({"command": "stop"}).encode() + b"\n")
+    sock.recv(4096)
+    sock.close()
+    print("Daemon stopping.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -155,11 +248,14 @@ def main(argv: list[str] | None = None) -> int:
         config = MasterConfig.load(args.config)
         command = args.command or "run"
         if command == "run":
-            app = MasterApp(config)
+            if not _can_connect_to_daemon(config.data_dir):
+                _fork_daemon(config)
             terminal_guard = preserve_terminal_input() if sys.stdin.isatty() else nullcontext()
             with terminal_guard:
-                asyncio.run(app.run())
+                _run_tui_client(config)
             return 0
+        if command == "stop":
+            return _stop_daemon(config)
         if command == "send":
             path = _enqueue_input(config, " ".join(args.text))
             print(f"queued {path.name}")

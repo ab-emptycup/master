@@ -31,20 +31,17 @@ class Config:
     auto_restart = False
     data_dir = Path(tempfile.mkdtemp())
 
-class Application:
-    def __init__(self, config):
-        pass
-
-    async def run(self):
-        tty.setraw(sys.stdin.fileno())
-        os.write(sys.stdout.fileno(), b"RAW\\n")
-        if mode == "error":
-            raise RuntimeError("original failure")
-        if mode == "signal":
-            await asyncio.Event().wait()
+def fake_run_tui_client(config):
+    tty.setraw(sys.stdin.fileno())
+    os.write(sys.stdout.fileno(), b"RAW\\n")
+    if mode == "error":
+        raise RuntimeError("original failure")
+    if mode == "signal":
+        asyncio.run(asyncio.Event().wait())
 
 cli.MasterConfig.load = lambda path: Config()
-cli.MasterApp = Application
+cli._can_connect_to_daemon = lambda data_dir: True
+cli._run_tui_client = fake_run_tui_client
 raise SystemExit(cli.main(["run"]))
 """
 
