@@ -373,6 +373,7 @@ class MasterApp:
             path=project_cfg.path,
             aliases=project_cfg.aliases,
             max_workers=project_cfg.max_workers,
+            cli=project_cfg.cli,
             bootstrap=project_cfg.bootstrap,
         )
         return Agent(
@@ -419,6 +420,9 @@ class MasterApp:
             return
         if cmd == "/revert":
             await self._handle_revert(command)
+            return
+        if cmd == "/set":
+            await self._handle_set(command)
             return
         if self._bus:
             await self._bus.emit(
@@ -570,8 +574,14 @@ class MasterApp:
             if not branch:
                 branch = "main"
 
+        # Auto-detect project CLI and bootstrap
+        from master.config import detect_project_cli, detect_bootstrap
+        cli = detect_project_cli(path)
+        bootstrap = detect_bootstrap(path)
+
         project = ProjectConfig(
             name=name, path=path,
+            cli=cli, bootstrap=bootstrap,
             default_branch=branch, branches=(branch,),
         )
         self._config = self._config.add_project(project)
@@ -587,8 +597,17 @@ class MasterApp:
         toml_path = self._config.root / "master.toml"
         self._config.save(toml_path)
 
+        details = []
+        if cli:
+            details.append(f"cli: {cli}")
+        if bootstrap:
+            details.append("bootstrap: auto-detected")
+        detail_str = f" ({', '.join(details)})" if details else ""
+
         if self._tui:
-            self._tui.add_event(None, f"✓ added project '{name}' ({path}, branch: {branch})")
+            self._tui.add_event(
+                None, f"✓ added project '{name}' (branch: {branch}{detail_str})",
+            )
 
     async def _add_branch(self, project_name: str, branch: str | None) -> None:
         if not branch:
@@ -621,6 +640,42 @@ class MasterApp:
 
         if self._tui:
             self._tui.add_event(None, f"✓ {project.name}:{branch} — set as default branch")
+
+    async def _handle_set(self, command: str) -> None:
+        """Handle /set <project>.<field> <value>."""
+        parts = command.split(maxsplit=2)
+        if len(parts) < 3:
+            if self._tui:
+                self._tui.add_event(
+                    None,
+                    "usage: /set <project>.<field> <value>"
+                    "  (fields: bootstrap, cli)",
+                )
+            return
+        key, value = parts[1], parts[2]
+        if "." not in key:
+            if self._tui:
+                self._tui.add_event(None, f"✗ expected <project>.<field>, got: {key}")
+            return
+        project_name, field_name = key.split(".", 1)
+        project = self._find_project(project_name)
+        if not project:
+            if self._tui:
+                self._tui.add_event(None, f"✗ unknown project: {project_name}")
+            return
+        if field_name not in ("bootstrap", "cli"):
+            if self._tui:
+                self._tui.add_event(None, f"✗ unknown field: {field_name}")
+            return
+        self._config = self._config.update_project(
+            project.name, **{field_name: value},
+        )
+        toml_path = self._config.root / "master.toml"
+        self._config.save(toml_path)
+        if self._tui:
+            self._tui.add_event(
+                None, f"✓ {project.name}.{field_name} = {value}",
+            )
 
     async def _handle_cancel(self, command: str) -> None:
         parts = command.split(maxsplit=1)

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import shutil
+import subprocess as _subprocess
 import tomllib
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -23,12 +24,96 @@ MASTER_COMPACTION_CONFIG: dict[str, object] = {
 }
 
 
+def _find_console_scripts(project_path: Path) -> list[str]:
+    """Extract CLI entry point names from pyproject.toml or setup.py."""
+    names: list[str] = []
+    # pyproject.toml: [project.scripts] section
+    pyproject = project_path / "pyproject.toml"
+    if pyproject.exists():
+        try:
+            data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+            scripts = data.get("project", {}).get("scripts", {})
+            names.extend(scripts.keys())
+        except Exception:
+            pass
+    # setup.py: console_scripts in entry_points (simple regex)
+    setup_py = project_path / "setup.py"
+    if setup_py.exists():
+        import re
+        try:
+            text = setup_py.read_text(encoding="utf-8")
+            # Match "name=module:func" patterns inside console_scripts
+            for m in re.finditer(r'"(\w+)\s*=\s*[\w.]+:\w+"', text):
+                name = m.group(1)
+                if name not in names:
+                    names.append(name)
+        except Exception:
+            pass
+    # Also check cli/ subdirectory for its own setup.py
+    cli_setup = project_path / "cli" / "setup.py"
+    if cli_setup.exists():
+        import re
+        try:
+            text = cli_setup.read_text(encoding="utf-8")
+            for m in re.finditer(r'"(\w+)\s*=\s*[\w.]+:\w+"', text):
+                name = m.group(1)
+                if name not in names:
+                    names.append(name)
+        except Exception:
+            pass
+    return names
+
+
+def detect_project_cli(project_path: Path) -> str | None:
+    """Find a project CLI that has 'worktree create' support."""
+    venv_bin = project_path / ".venv" / "bin"
+    if not venv_bin.is_dir():
+        return None
+    candidates = _find_console_scripts(project_path)
+    for name in candidates:
+        cli_bin = venv_bin / name
+        if not cli_bin.exists():
+            continue
+        try:
+            result = _subprocess.run(
+                [str(cli_bin), "worktree", "create", "--help"],
+                capture_output=True, text=True, timeout=5,
+            )
+            if result.returncode == 0:
+                return name
+        except Exception:
+            continue
+    return None
+
+
+def detect_bootstrap(project_path: Path) -> str | None:
+    """Auto-detect a bootstrap command from project structure."""
+    parts: list[str] = []
+    # Python venv + deps
+    has_pyproject = (project_path / "pyproject.toml").exists()
+    has_setup_py = (project_path / "setup.py").exists()
+    has_requirements = (project_path / "requirements.txt").exists()
+    if has_pyproject or has_setup_py or has_requirements:
+        parts.append("python -m venv .venv")
+        if has_pyproject:
+            parts.append(".venv/bin/pip install -e '.[dev]' 2>/dev/null || .venv/bin/pip install -e .")
+        elif has_setup_py:
+            parts.append(".venv/bin/pip install -e .")
+        if has_requirements:
+            parts.append(".venv/bin/pip install -r requirements.txt")
+    # Node deps
+    if (project_path / "package.json").exists():
+        parts.append("npm install")
+    return " && ".join(parts) if parts else None
+
+
 @dataclass(frozen=True, slots=True)
 class ProjectConfig:
     name: str
     path: Path
     aliases: tuple[str, ...] = ()
     max_workers: int = 4
+    cli: str | None = None
     bootstrap: str | None = None
     branches: tuple[str, ...] = ()
     default_branch: str | None = None
@@ -119,6 +204,7 @@ class MasterConfig:
                 path=(base / str(row["path"])).resolve(),
                 aliases=tuple(str(alias) for alias in row.get("aliases", [])),
                 max_workers=max(1, int(row.get("max_workers", 4))),
+                cli=row.get("cli"),
                 bootstrap=row.get("bootstrap"),
                 branches=tuple(str(b) for b in row.get("branches", [])),
                 default_branch=row.get("default_branch"),
@@ -254,6 +340,8 @@ class MasterConfig:
                 lines.append(f"aliases = [{aliases}]")
             if p.max_workers != 4:
                 lines.append(f"max_workers = {p.max_workers}")
+            if p.cli:
+                lines.append(f'cli = "{p.cli}"')
             if p.bootstrap:
                 lines.append(f'bootstrap = "{p.bootstrap}"')
             if p.branches:

@@ -51,29 +51,51 @@ class WorktreeManager:
         task_id: str,
         base_ref: str = "HEAD",
         project_name: str | None = None,
+        cli: str | None = None,
         bootstrap: str | None = None,
     ) -> Path:
         wt_path = self.worktree_path(project_path, task_id, project_name)
         wt_path.parent.mkdir(parents=True, exist_ok=True)
         branch = self.branch_name(task_id, 0)
+
+        # Prefer project CLI's worktree create if available
+        if cli:
+            cli_bin = project_path / ".venv" / "bin" / cli
+            if cli_bin.exists():
+                async with self._lock:
+                    await self._run_shell(
+                        f"{cli_bin} worktree create {task_id}",
+                        cwd=project_path, task_id=task_id,
+                    )
+                return wt_path
+
+        # Fallback: plain git worktree + bootstrap
         async with self._lock:
             await run_git(
                 "worktree", "add", "-b", branch, str(wt_path), base_ref,
                 cwd=project_path,
             )
         if bootstrap:
-            proc = await asyncio.create_subprocess_shell(
-                bootstrap, cwd=wt_path,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            _, stderr = await proc.communicate()
-            if proc.returncode != 0:
-                await self._bus.emit(
-                    EventType.ROUTE_FAILED, task_id=task_id,
-                    data={"reason": f"bootstrap failed: {stderr.decode().strip()[:200]}"},
-                )
+            await self._run_shell(bootstrap, cwd=wt_path, task_id=task_id)
         return wt_path
+
+    async def _run_shell(
+        self, cmd: str, *, cwd: Path, task_id: str | None = None,
+    ) -> bool:
+        proc = await asyncio.create_subprocess_shell(
+            cmd, cwd=cwd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        _, stderr = await proc.communicate()
+        if proc.returncode != 0:
+            msg = stderr.decode().strip()[:200]
+            await self._bus.emit(
+                EventType.ROUTE_FAILED, task_id=task_id,
+                data={"reason": f"bootstrap failed: {msg}"},
+            )
+            return False
+        return True
 
     async def exists(self, task_id: str) -> bool:
         row = await self._store.fetch_one(
