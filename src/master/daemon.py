@@ -479,8 +479,8 @@ class MasterDaemon:
                 data={"reason": f"unknown command: {cmd}"},
             )
 
-    async def _send_status(self, client_id: str) -> None:
-        if not self._store or not self._client_server:
+    async def _send_status(self, client_id: str | None) -> None:
+        if client_id is None or not self._store or not self._client_server:
             return
         active_tasks = await self._store.fetch_val(
             "SELECT COUNT(*) FROM tasks WHERE status NOT IN ('done', 'failed', 'cancelled')"
@@ -630,7 +630,9 @@ class MasterDaemon:
                 await self._bus.emit(EventType.TASK_CANCELLED, task_id=task_id)
         conn.owned_task_ids.clear()
 
-    async def _send_event(self, client_id: str, text: str) -> None:
+    async def _send_event(self, client_id: str | None, text: str) -> None:
+        if client_id is None:
+            return  # headless input — no client to reply to; task still runs
         if self._client_server:
             await self._client_server.send_to(client_id, {"type": "event", "text": text})
 

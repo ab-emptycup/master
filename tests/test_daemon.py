@@ -320,3 +320,27 @@ async def test_daemon_headless_input_has_null_owner(config: MasterConfig):
             assert row["owner_client_id"] is None
         finally:
             await daemon.stop()
+
+
+@pytest.mark.asyncio
+async def test_daemon_headless_command_no_crash(config: MasterConfig):
+    from master.daemon import MasterDaemon
+
+    with patch("master.daemon.SessionPool") as mock_pool_cls, \
+         patch("master.daemon.create_routing_backend"), \
+         patch("master.daemon.StartupRecovery") as mock_recovery_cls, \
+         patch("master.daemon.Orchestrator") as mock_orch_cls:
+        mock_pool_cls.return_value = MagicMock(
+            warmup=AsyncMock(), shutdown=AsyncMock(), reap_idle=AsyncMock(),
+        )
+        mock_recovery_cls.return_value.scan = AsyncMock(return_value=[])
+        mock_orch_cls.return_value.start = AsyncMock()
+        mock_orch_cls.return_value.stop = AsyncMock()
+
+        daemon = MasterDaemon(config)
+        await daemon.start()
+
+        try:
+            await daemon._handle_command(None, "/status")
+        finally:
+            await daemon.stop()
