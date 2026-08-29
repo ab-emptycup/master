@@ -71,27 +71,15 @@ def tokens(self) -> tuple[int, int]:
 ### `src/master/roles/agent.py`
 
 - Add `self._tokens_flushed = (0, 0)` in `__init__`.
-- Add:
-
-```python
-async def _flush_tokens(self, adapter, task_id: str) -> None:
-    inp, out = adapter.tokens()
-    d_in, d_out = inp - self._tokens_flushed[0], out - self._tokens_flushed[1]
-    if d_in <= 0 and d_out <= 0:
-        return
-    self._tokens_flushed = (inp, out)
-    await self._store.execute(
-        "UPDATE tasks SET input_tokens = input_tokens + ?, "
-        "output_tokens = output_tokens + ? WHERE id = ?",
-        (max(0, d_in), max(0, d_out), task_id),
-    )
-```
-
-- Call it at the end of each `for phase in phases` iteration in `_run_phases`,
-  and before each early `return` inside that loop.
-- Call it in `run()`'s `except asyncio.CancelledError` and `except BaseException`
-  handlers, wrapped in `contextlib.suppress(Exception)`, so cancelled and failed
-  tasks still record spend.
+- Add `_flush_tokens(adapter, task_id)`: read `adapter.tokens()`, write the delta
+  since the last flush, then advance `_tokens_flushed` only once the write lands
+  so a transient store error is retried rather than dropped. The whole body is
+  wrapped in `except Exception` — token telemetry must never fail a task.
+- Rename the existing `_run_phases` body to `_walk_phases`, and make `_run_phases`
+  a thin wrapper that calls it in a `try` and flushes in a `finally`. That covers
+  early returns and exceptions without reindenting the phase loop.
+- Also flush at the end of each `for phase in phases` iteration, so the queue
+  number moves between phases rather than only at the end.
 
 ### `src/master/app.py`
 
@@ -141,12 +129,16 @@ sequence, `Agent._run_phases` driven directly.
 
 ### Verification
 
-`pytest` (864 existing must stay green), `ruff check .`, then `master run` and
-confirm a live task's queue row grows a dim `[N]` suffix after its first phase.
+`pytest`, `ruff check .`, then `master run` and confirm a live task's queue row
+grows a dim `[N]` suffix after its first phase.
+
+The venv's editable install points at `/Users/ab/work/master/src`, so tests in a
+worktree must run as `PYTHONPATH=$PWD/src python3 -m pytest` or they exercise the
+main repo instead.
 
 ## Risk
 
-The `usage` payload shape from `claude-agent-sdk` is unverified against a live
-`ResultMessage`. The `_usage_get` helper covers dict and attribute forms; if
-both miss, `tokens()` stays `(0, 0)` and the indicator stays blank — same as
-today, no regression.
+`ResultMessage.usage` is typed `dict[str, Any] | None` in the installed SDK, so
+the dict path is the live one; `_usage_get` also covers the attribute form in
+case a future version changes it. If both miss, `tokens()` stays `(0, 0)` and
+the indicator stays blank — same as today, no regression.
