@@ -144,3 +144,27 @@ async def test_agent_adapter_tokens_reach_the_task_row(
         await agent._run_phases(adapter, ("explore", "design"), task, Path("/tmp"))
 
     assert await _tokens_on_task(store) == (4_500, 1_000)
+
+
+async def test_failed_write_is_retried_on_next_flush(
+    store: Store, agent: Agent, task: Task,
+) -> None:
+    """A transient store error must not permanently drop that phase's tokens."""
+    adapter = _StubAdapter([(1_000, 200), (1_000, 200)])
+    real_execute = store.execute
+    calls = {"n": 0}
+
+    async def flaky(sql, params=()):
+        if "input_tokens = input_tokens" in sql:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("db locked")
+        return await real_execute(sql, params)
+
+    store.execute = flaky
+    try:
+        await agent._run_phases(adapter, ("explore", "design"), task, Path("/tmp"))
+    finally:
+        store.execute = real_execute
+
+    assert await _tokens_on_task(store) == (1_000, 200)

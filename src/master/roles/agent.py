@@ -146,12 +146,12 @@ class Agent:
             delta_out = out - self._tokens_flushed[1]
             if delta_in <= 0 and delta_out <= 0:
                 return
-            self._tokens_flushed = (inp, out)
             await self._store.execute(
                 "UPDATE tasks SET input_tokens = input_tokens + ?, "
                 "output_tokens = output_tokens + ? WHERE id = ?",
                 (max(0, delta_in), max(0, delta_out), task_id),
             )
+            self._tokens_flushed = (inp, out)
         except Exception:
             logger.debug("token flush failed for task %s", task_id, exc_info=True)
 
